@@ -1167,17 +1167,21 @@ final class GoosePanel: NSPanel {
                         rows.append("VISION_BROWSER_CAT_\(GooseBrain.category(mixedContext) == "cats" ? "OK":"FAIL"): \(mixedEvidence.visualSubjects)")
                     }
                 }else{rows.append("VISION_IMAGE_UNAVAILABLE")}
+                func checkpoint(){try? rows.joined(separator:"\n").write(to:URL(fileURLWithPath:"/tmp/goose-subject-context-result.txt"),atomically:true,encoding:.utf8)}
+                checkpoint()
                 let article=ScreenContext(app:"Browser",title:"Статья о котиках",text:"Кошки мурлыкают, котята играют. Статья и фотографии.")
                 for tip in [false,true] {
                     let remark=await GooseBrain.generate(context:article,forceMeme:false,spicy:false,russian:true,tip:tip,sarcasmLevel:2)
-                    let valid=remark.category=="cats" && remark.searchTerms.first=="cat" && GooseBrain.captionMatchesSubject(remark.text,evidence:GooseBrain.evidence(article))
+                    let valid=remark.category=="cats" && remark.searchTerms.first=="cat" && GooseBrain.captionMatchesAction(remark.text,evidence:GooseBrain.evidence(article),tip:tip)
                     rows.append("CONTEXT_\(tip ? "TIP":"JOKE")_\(valid ? "OK":"FAIL"): \(remark.source) | \(remark.text)")
+                    checkpoint()
                 }
                 let media=MemeProvider()
                 do {
                     let meme=try await media.fetch(category:"cats",searchTerms:["cat","thinking"])
                     rows.append("CAT_MEME_\(!meme.isAnimated && MemeProvider.metadataMatches("cat",name:meme.name) ? "OK":"FAIL"): \(meme.name)")
                 }catch{rows.append("CAT_MEME_UNAVAILABLE")}
+                checkpoint()
                 do {
                     let gif=try await media.fetchTrending(category:"cats",searchTerms:["cat","thinking"])
                     rows.append("CAT_GIF_\(gif.isAnimated && MemeProvider.metadataMatches("cat",name:gif.name) ? "OK":"FAIL"): \(gif.name)")
@@ -1757,6 +1761,7 @@ final class GoosePanel: NSPanel {
             ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Article",text:"A long article",centerText:"A long article",peripheralText:"cat")) != "cats","peripheral incidental word ignored")
             ensure(GooseBrain.fixedVisualTags(["tabby_cat","golden_retriever","private_user_email"])==["cat","dog"],"only fixed allowlisted visual tags")
             ensure(GooseBrain.captionMatchesSubject("Гусь смотрит на котиков.",evidence:GooseBrain.evidence(catsArticle)) && !GooseBrain.captionMatchesSubject("Гусь читает статью.",evidence:GooseBrain.evidence(catsArticle)),"caption must mention recognized subject")
+            ensure(!GooseBrain.captionMatchesAction("Почему кошки спят? Потому что гусь!",evidence:GooseBrain.evidence(catsArticle),tip:true) && GooseBrain.captionMatchesAction("Котикам полезно давать безопасные игрушки.",evidence:GooseBrain.evidence(catsArticle),tip:true),"topical advice rejects punchlines and accepts recommendations")
             ensure(GooseBrain.fallback(catsArticle,meme:true,spicy:true).searchTerms.first=="cat","cat fallback search priority")
             let catPayload=GooseExternalContext.request(context:ScreenContext(app:"PrivateFixtureApp",title:"Cute cat",text:"Cat SecretFixtureValue"),forceMeme:true,spicy:true,tip:false,sarcasmLevel:3)
             ensure(catPayload.evidence.terms==["cat"] && !catPayload.messages[0].content.contains("SecretFixtureValue") && !catPayload.messages[0].content.contains("PrivateFixtureApp"),"external cats context is fixed labels only")

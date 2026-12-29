@@ -151,7 +151,7 @@ enum GooseExternalContext {
         let instructions="""
         You are a cute mischievous desktop goose. The only context provided is a broad activity label, NOT the user's actual screen or identity. Make a short Russian joke or simple practical tip about the supplied activity or specific subject. If the subject is cats, dogs, birds or another concrete topic, explicitly mention that subject; do not make generic browsing jokes. Do not invent specific screen content, people, companies, accounts, names, locations, URLs, numbers, filenames, private details, or claim to see anything. Never use tools or request data. Tease harmless choices, never identity or vulnerabilities. Return exactly one JSON object with four strings: caption (one sentence, 4–150 characters), presentation (SAY or MEME), activity (choose only one of the locally listed tags), reaction (choose only one of the allowed reaction tags). No Markdown or extra fields.
         """
-        let action=tip ? "SAY; one simple practical tip, not a joke":forceMeme ? "MEME; short meme caption":"SAY or MEME; according to the joke"
+        let action=tip ? "SAY; one actionable practical recommendation, no jokes, riddles or questions":forceMeme ? "MEME; short meme caption":"SAY or MEME; according to the joke"
         let sample="""
         Broad activity category: \(e.category)
         Broad activity: \(e.english)
@@ -242,7 +242,7 @@ enum GooseExternalContext {
             guard !text.contains(":"),!text.contains("|"),!text.contains("["),!text.contains("]") else{return nil}
             caption=text;kind=forceMeme ? "MEME":"SAY";activity=request.evidence.terms.first ?? "computer";reaction=GooseBrain.reactionForCaption(text)
         }
-        guard safeCaption(caption,context:context),GooseBrain.captionMatchesSubject(caption,evidence:request.evidence) else{return nil}
+        guard safeCaption(caption,context:context),GooseBrain.captionMatchesAction(caption,evidence:request.evidence,tip:tip) else{return nil}
         let terms=GooseBrain.searchTerms(for:request.evidence,activity:activity,reaction:reaction,caption:caption)
         return GooseBrain.normalize(caption,forceMeme:!tip && (forceMeme || kind=="MEME"),source:source,
                                     contextSummary:request.evidence.summary,searchTerms:terms,category:request.evidence.category)
