@@ -24,6 +24,7 @@ import Combine
     var automaticGIF: Bool
     var internet: Bool
     var observing: Bool
+    var observationPermissionPending: Bool
     var screenPermission: Bool
     var layer: Int
     var size: Int
@@ -54,7 +55,8 @@ import Combine
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
         activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode; contentPriority = app.contentPriority
         automaticMemes = app.autoMemesEnabled; automaticGIF = app.autoGIFEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
-        observing = app.observing; screenPermission = CGPreflightScreenCaptureAccess()
+        observing = app.observing; observationPermissionPending = app.observationPermissionPending
+        screenPermission = CGPreflightScreenCaptureAccess()
         layer = app.layerMode; size = Int((app.sizeFactor * 100).rounded())
         textFrequency = app.textFrequency.rawValue; memeFrequency = app.memeFrequency.rawValue
         adviceFrequency = app.adviceFrequency.rawValue; gifFrequency = app.gifFrequency.rawValue
@@ -86,6 +88,7 @@ import Combine
     private weak var app: GooseApp?
     @Published private(set) var state: GooseSettingsState
     @Published var tab: GooseSettingsTab = .behaviour
+    @Published var observationNavigationRequest: UUID?
     @Published var logSection: Int = 0
     @Published var funSection: Int = 0
     @Published var selectedConversationID: UUID?
@@ -102,6 +105,11 @@ import Combine
         // The timer must never overwrite an unsaved edit in the multiline field.
         if current.role != state.role && roleDraft == state.role { roleDraft = current.role }
         if current != state { state = current }
+    }
+
+    func navigateToObservation() {
+        tab = .intelligence
+        observationNavigationRequest = UUID()
     }
 
     var roleDirty: Bool { roleDraft != state.role }
@@ -397,30 +405,41 @@ private struct GooseLevelSlider: View {
                 Rectangle().fill(GoosePalette.stroke).frame(width: 1)
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 13) {
-                            switch tab {
-                            case .behaviour: behaviour
-                            case .fun: fun
-                            case .sounds: sounds
-                            case .audio: audio
-                            case .intelligence: intelligence
-                            case .activity: activity
-                            case .conversations: GooseConversationsView(model: model)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 13) {
+                                switch tab {
+                                case .behaviour: behaviour
+                                case .fun: fun
+                                case .sounds: sounds
+                                case .audio: audio
+                                case .intelligence: intelligence
+                                case .activity: activity
+                                case .conversations: GooseConversationsView(model: model)
+                                }
                             }
+                            .padding(.horizontal, 27).padding(.top, 6).padding(.bottom, 24)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
-                        .padding(.horizontal, 27).padding(.top, 6).padding(.bottom, 24)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .id(tab.rawValue + (tab == .conversations ? (model.selectedConversationID?.uuidString ?? "list") : ""))
+                        .scrollIndicators(.visible)
+                        .task(id: model.observationNavigationRequest) {
+                            guard tab == .intelligence, let request = model.observationNavigationRequest else { return }
+                            // Let the tab's new scroll content finish its first layout.
+                            try? await Task.sleep(for: .milliseconds(120))
+                            guard !Task.isCancelled, tab == .intelligence,
+                                  model.observationNavigationRequest == request else { return }
+                            proxy.scrollTo("observation-settings", anchor: .top)
+                            model.observationNavigationRequest = nil
+                        }
                     }
-                    .id(tab.rawValue + (tab == .conversations ? (model.selectedConversationID?.uuidString ?? "list") : ""))
-                    .scrollIndicators(.visible)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(GoosePalette.canvas)
             }
             footer
         }
-        .frame(minWidth: 758, idealWidth: 790, minHeight: 580, idealHeight: 620)
+        .frame(minWidth: 758, idealWidth: 1185, minHeight: 580, idealHeight: 930)
         .background(GoosePalette.canvas)
         .tint(GoosePalette.sage)
         .foregroundStyle(GoosePalette.ink)
@@ -892,10 +911,14 @@ private struct GooseLevelSlider: View {
                         .padding(.top, 3)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(model.state.observationStatus.label)
+                        Text(model.state.observationPermissionPending
+                             ? (model.state.screenPermission ? "Разрешение выдано" : "Ожидаю разрешение macOS")
+                             : model.state.observationStatus.label)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(GoosePalette.ink)
-                        Text(model.state.observationStatus.detail)
+                        Text(model.state.observationPermissionPending
+                             ? "После подтверждения macOS гусь включит наблюдение автоматически. Если потребуется перезапуск, вернёт тебя сюда. Можно отменить ожидание."
+                             : model.state.observationStatus.detail)
                             .font(.system(size: 11))
                             .foregroundStyle(GoosePalette.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -912,7 +935,28 @@ private struct GooseLevelSlider: View {
                     .font(.system(size: 12)).foregroundStyle(GoosePalette.muted).padding(.top, 5)
                 Text("Для смены области необходимо отдельное подтверждение.").font(.system(size: 11)).foregroundStyle(GoosePalette.muted).padding(.top, 4).padding(.bottom, 12)
                 GooseSeparator()
-                toggle("Наблюдение", "Включается вручную на каждый сеанс, обрабатывается на Mac.", model.toggle(\.observing) { $0.toggleObserve() })
+                GooseContextProviderSettingsView(localAvailable: model.state.aiAvailable) {
+                    model.perform { $0.cancelContextProviderAction() }
+                }
+                GooseSeparator()
+                if model.state.observationPermissionPending {
+                    GooseSettingRow("Наблюдение", "Выключено до получения разрешения. Ожидание не захватывает экран.") {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Ожидаю разрешение")
+                    }
+                    Button {
+                        model.perform { $0.toggleObserve() }
+                    } label: {
+                        Label("Отменить включение", systemImage: "xmark.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoosePalette.orange)
+                            .padding(.bottom, 10)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    toggle("Наблюдение", "Включается вручную на каждый сеанс, обрабатывается на Mac.", model.toggle(\.observing) { $0.toggleObserve() })
+                }
                 GooseSeparator()
                 GooseSettingRow("Запись экрана", model.state.screenPermission ? "Разрешение macOS выдано." : "Необходим доступ в системных настройках.") {
                     HStack(spacing: 7) {
@@ -940,8 +984,9 @@ private struct GooseLevelSlider: View {
                         .padding(.top, 9).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .id("observation-settings")
             GooseSettingsCard("ПРИВАТНОСТЬ", icon: "hand.raised.fill") {
-                Text("Содержимое экрана обрабатывается только на Mac: гусь не хранит снимки и не отправляет наблюдения в сеть. Чувствительные данные по возможности скрываются. Автоматические шутки и советы обрабатываются локальной моделью Apple Intelligence. Если выбран удалённый провайдер ручных бесед, введённый текст, роль и необходимые предыдущие реплики могут отправляться ему после твоего подтверждения. Сохранённые беседы можно удалить. История наблюдений за этот сеанс содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста.")
+                Text("Снимки экрана и исходный OCR-текст обрабатываются только на Mac и не сохраняются. По умолчанию контекстные шутки, советы, мемы и GIF готовятся локально. При отдельном согласии на этот сеанс выбранный контекстный провайдер получает только обобщённые категории и разрешённые теги — не изображение, текст, название окна или приложения, роль и переписку. Если выбран удалённый провайдер ручных бесед, введённый текст, роль и необходимые предыдущие реплики могут отправляться ему после твоего подтверждения. Сохранённые беседы можно удалить. История наблюдений за этот сеанс содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста.")
                     .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
@@ -962,7 +1007,7 @@ private struct GooseLevelSlider: View {
             Text("Кто я?")
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                 .padding(.top, 4)
-            Text("Опиши, кто такой гусь: его роль, способности и то, как он помогает. Это повлияет на диалоги, шутки и советы.")
+            Text("Опиши, кто такой гусь: его роль, способности и то, как он помогает. Это влияет на диалоги и локальные шутки и советы; роль не передаётся провайдеру контекста.")
                 .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 5).padding(.bottom, 10)
@@ -1190,6 +1235,151 @@ private struct GooseLevelSlider: View {
 
 }
 
+// Context generation is independent of the provider for typed chats. Only the
+// locally reduced allowlist payload can leave the Mac after explicit consent.
+@MainActor private final class GooseContextProviderSettingsUI: ObservableObject {
+    static let shared = GooseContextProviderSettingsUI()
+    @Published var choosing = false
+    @Published var error: String?
+}
+
+@MainActor private struct GooseContextProviderSettingsView: View {
+    let localAvailable: Bool
+    let cancelRunningAction: () -> Void
+    @ObservedObject private var context = GooseContextProviderStore.shared
+    @ObservedObject private var providers = GooseProviderStore.shared
+    @ObservedObject private var chat = GooseProviderSettingsModel.shared
+    @ObservedObject private var ui = GooseContextProviderSettingsUI.shared
+
+    private func available(_ profile: GooseProviderProfile) -> Bool {
+        switch profile.kind {
+        case .apple: return true
+        case .chatgpt: return chat.authConnected && !profile.modelID.isEmpty
+        case .compatible: return !profile.baseURL.isEmpty && !profile.modelID.isEmpty
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Провайдер контекста").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                if ui.choosing { ProgressView().controlSize(.small) }
+                if context.selectedID != GooseProviderProfile.apple.id {
+                    Label("Только этот сеанс", systemImage: "clock")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(GoosePalette.orange)
+                }
+            }
+            Text("Для шуток, советов, поиска мемов и GIF по контексту. Ручные беседы настраиваются отдельно.")
+                .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Menu {
+                ForEach(providers.profiles) { profile in
+                    Button {
+                        choose(profile)
+                    } label: {
+                        if profile.id == context.selectedID {
+                            Label(profile.name, systemImage: "checkmark")
+                        } else {
+                            Text(profile.name + (available(profile) ? "" : " · настрой вверху"))
+                        }
+                    }
+                    .disabled(!available(profile))
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: context.selectedProfile.kind == .apple ? "desktopcomputer" : "network")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(context.selectedProfile.name).font(.system(size: 13, weight: .semibold))
+                        if !context.selectedProfile.modelID.isEmpty {
+                            Text(context.selectedProfile.modelID).font(.system(size: 10, design: .monospaced))
+                        } else {
+                            Text("Локальная обработка по умолчанию").font(.system(size: 11))
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(GoosePalette.ink)
+                .padding(10)
+                .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(GoosePalette.stroke, lineWidth: 1))
+            }
+            .menuStyle(.borderlessButton)
+            .disabled(ui.choosing || chat.busyLabel != nil)
+            .accessibilityLabel("Провайдер контекста")
+            .accessibilityValue(context.selectedProfile.name)
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: context.selectedProfile.kind == .apple ? "lock.shield.fill" : "clock.badge.checkmark")
+                    .foregroundStyle(context.selectedProfile.kind == .apple && !localAvailable ? GoosePalette.orange : GoosePalette.sage)
+                Text(context.selectedProfile.kind == .apple && !localAvailable
+                     ? "Apple Intelligence недоступна. Контекстные действия могут быть ограничены; доступен локальный запасной вариант, если поддерживается."
+                     : context.status)
+                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            Text("Внешнему провайдеру передаются только обобщённые категории и теги из разрешённого списка. Снимки, OCR-текст, названия окон и приложений, роль гуся и переписка не передаются. Возможен расход лимита подписки или API. Выбор действует до отключения наблюдения, перезапуска или изменения настроек провайдера.")
+                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if context.selectedID != GooseProviderProfile.apple.id {
+                Button {
+                    cancelRunningAction()
+                    context.resetToLocal()
+                    ui.error = nil
+                } label: {
+                    Label("Вернуть локальную обработку", systemImage: "arrow.uturn.backward")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(GoosePalette.sage)
+                }
+                .buttonStyle(.plain)
+                .disabled(ui.choosing)
+            }
+            if let error = ui.error {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(GoosePalette.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 12)
+        .onAppear { chat.refreshAuth() }
+    }
+
+    private func choose(_ profile: GooseProviderProfile) {
+        guard !ui.choosing, available(profile), context.selectedID != profile.id else { return }
+        if profile.kind == .apple {
+            cancelRunningAction()
+            context.resetToLocal()
+            ui.error = nil
+            return
+        }
+        let destination = profile.kind == .chatgpt
+            ? "ChatGPT"
+            : (URLComponents(string: profile.baseURL)?.host ?? profile.name)
+        let alert = NSAlert()
+        alert.messageText = "Разрешить контекст через " + profile.name + "?"
+        alert.informativeText = "Провайдер " + destination + " получит только обобщённые категории и теги из разрешённого списка для контекстных действий. Снимки экрана, исходный OCR-текст, названия окон и приложений, роль гуся и переписка не передаются. Запросы могут расходовать лимит подписки или API. Разрешение действует только в этом сеансе, пока наблюдение включено и настройки провайдера не изменились. Смена провайдера ручных бесед отдельна."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Разрешить на сеанс")
+        alert.addButton(withTitle: "Отмена")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        cancelRunningAction()
+        ui.choosing = true; ui.error = nil
+        Task { @MainActor in
+            defer { ui.choosing = false }
+            do {
+                try await context.select(profile)
+            } catch {
+                // Provider failures may contain untrusted endpoint responses.
+                // Never echo those here, or display credential fields.
+                ui.error = "Не удалось выбрать контекстный провайдер. Проверь вход, модель и настройки подключения."
+            }
+        }
+    }
+}
+
 // Provider configuration is kept separate from screen observation. Keys
 // only exist as an ephemeral secure-field draft; saved credentials are never
 // read back into the settings UI.
@@ -1276,7 +1466,7 @@ private struct GooseLevelSlider: View {
         let destination = profile.kind == .chatgpt
             ? "ChatGPT"
             : (URLComponents(string: profile.baseURL)?.host ?? profile.name)
-        popup.informativeText = "В ручной беседе введённый текст, роль гуся и необходимые предыдущие реплики будут отправляться выбранному провайдеру (" + destination + "). Автоматическое наблюдение за экраном, шутки и советы останутся локальными. Смена провайдера не отправляет запросы автоматически."
+        popup.informativeText = "В ручной беседе введённый текст, роль гуся и необходимые предыдущие реплики будут отправляться выбранному провайдеру (" + destination + "). Этот выбор не меняет отдельный провайдер контекста: снимки и OCR всегда обрабатываются локально. Смена провайдера не отправляет запросы автоматически."
         popup.alertStyle = .warning
         popup.addButton(withTitle: "Разрешить")
         popup.addButton(withTitle: "Отмена")
@@ -1324,6 +1514,10 @@ private struct GooseLevelSlider: View {
         }
         let key: String? = clearKey ? "" : (keyDraft.isEmpty ? nil : keyDraft)
         do {
+            if GooseContextProviderStore.shared.selectedID == draft.id &&
+                (endpointChanged || key != nil || updated.modelID != draft.modelID) {
+                GooseContextProviderStore.shared.resetToLocal()
+            }
             try store.upsert(updated, apiKey: key)
             if endpointChanged || key != nil { GooseChatModel.resetRemoteConsent() }
             if testedProfileID == draft.id { testedProfileID = nil }
@@ -1342,6 +1536,9 @@ private struct GooseLevelSlider: View {
         popup.addButton(withTitle: "Отмена")
         guard popup.runModal() == .alertFirstButtonReturn else { return }
         do {
+            if GooseContextProviderStore.shared.selectedID == profile.id {
+                GooseContextProviderStore.shared.resetToLocal()
+            }
             try store.remove(profile.id)
             GooseChatModel.resetRemoteConsent()
             if editing?.id == profile.id { wipeEditor() }
@@ -1364,6 +1561,9 @@ private struct GooseLevelSlider: View {
     func setModel(_ modelID: String, profile: GooseProviderProfile) {
         guard busyLabel == nil, modelID != profile.modelID else { return }
         do {
+            if GooseContextProviderStore.shared.selectedID == profile.id {
+                GooseContextProviderStore.shared.resetToLocal()
+            }
             try store.setModel(modelID, for: profile.id)
             GooseChatModel.resetRemoteConsent()
             result("Модель выбрана.")
@@ -1386,6 +1586,10 @@ private struct GooseLevelSlider: View {
     }
 
     func signIn(newAccount: Bool = false) {
+        guard busyLabel == nil else { return }
+        if GooseContextProviderStore.shared.selectedID == GooseProviderProfile.chatGPT.id {
+            GooseContextProviderStore.shared.resetToLocal()
+        }
         let previous = chatAccounts.first(where: { $0.active })?.id
         run(newAccount ? "Добавляем аккаунт ChatGPT…" : "Вход в ChatGPT…") { [weak self] in
             guard let self else { return }
@@ -1415,6 +1619,10 @@ private struct GooseLevelSlider: View {
     }
 
     func switchAccount(_ id: String) {
+        guard busyLabel == nil else { return }
+        if GooseContextProviderStore.shared.selectedID == GooseProviderProfile.chatGPT.id {
+            GooseContextProviderStore.shared.resetToLocal()
+        }
         run("Переключаем аккаунт…") { [weak self] in
             guard let self else { return }
             try await GooseChatGPT.shared.switchAccount(id: id)
@@ -1439,6 +1647,9 @@ private struct GooseLevelSlider: View {
         popup.addButton(withTitle: "Отключить")
         popup.addButton(withTitle: "Отмена")
         guard popup.runModal() == .alertFirstButtonReturn else { return }
+        if GooseContextProviderStore.shared.selectedID == GooseProviderProfile.chatGPT.id {
+            GooseContextProviderStore.shared.resetToLocal()
+        }
         run("Отключаем аккаунт…") { [weak self] in
             guard let self else { return }
             do { try await GooseChatGPT.shared.signOut() }
@@ -1464,6 +1675,25 @@ private struct GooseLevelSlider: View {
             guard let self else { return }
             let count = try await self.fetchChatGPTModels()
             self.result(count == 0 ? "ChatGPT не вернул доступных моделей." : "Найдено моделей: " + String(count) + ".")
+        }
+    }
+
+    func testChatGPTResponse(_ profile: GooseProviderProfile) {
+        guard authConnected, !profile.modelID.isEmpty,
+              let accountID = chatAccounts.first(where: { $0.active && $0.connected })?.id else { return }
+        run("Проверяем ответ ChatGPT…") { [weak self] in
+            guard let self else { return }
+            let reply = try await GooseChatGPT.shared.respond(
+                model: profile.modelID,
+                instructions: "Return a short test response.",
+                messages: [GooseProviderMessage(role: "user", content: "Reply with exactly: OK.")],
+                expectedAccountID: accountID
+            )
+            if reply.trimmingCharacters(in: .whitespacesAndNewlines) == "OK" {
+                self.result("Тест ответа: OK. Модель доступна.")
+            } else {
+                self.result("Модель вернула ответ, но не следовала тестовой инструкции дословно.")
+            }
         }
     }
 
@@ -1513,7 +1743,7 @@ private struct GooseLevelSlider: View {
 
     private var providerList: some View {
         GooseSettingsCard("ПРОВАЙДЕР РУЧНЫХ БЕСЕД", icon: "sparkles") {
-            Text("Выбери, кто отвечает в диалоге. Наблюдение за экраном, автоматические шутки и советы всегда остаются на Mac.")
+            Text("Выбери, кто отвечает в ручном диалоге. Для контекстных действий есть отдельный выбор в области наблюдения.")
                 .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 6)
@@ -1618,7 +1848,7 @@ private struct GooseLevelSlider: View {
                                 : localStatus) {
                 statusPill(localAvailable ? "Доступно" : "Недоступно", good: localAvailable)
             }
-            Text("Беседы и автоматические действия остаются на твоём Mac. Это исходный провайдер.")
+            Text("Ручные беседы остаются на твоём Mac. Это исходный провайдер; контекст настраивается отдельно.")
                 .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 4)
@@ -1664,9 +1894,17 @@ private struct GooseLevelSlider: View {
             }
             GooseSeparator()
             modelPicker(profile)
-            actionButton("Получить доступные модели", icon: "arrow.clockwise") { ui.loadChatGPTModels(profile) }
-                .disabled(!ui.authConnected)
-                .padding(.vertical, 5)
+            HStack(spacing: 7) {
+                actionButton("Получить доступные модели", icon: "arrow.clockwise") { ui.loadChatGPTModels(profile) }
+                    .disabled(!ui.authConnected)
+                actionButton("Тест ответа", icon: "checkmark.bubble") { ui.testChatGPTResponse(profile) }
+                    .disabled(!ui.authConnected || profile.modelID.isEmpty || !ui.chatAccounts.contains { $0.active && $0.connected })
+                    .help("Один короткий тестовый запрос; расходует небольшой лимит подписки.")
+            }
+            .padding(.vertical, 5)
+            Text("Тест ответа отправляет лишь короткую фиксированную команду «OK», не историю, роль или экран; расходует небольшой лимит подписки.")
+                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
             GooseSeparator().padding(.top, 5)
             Button { ui.openUsage() } label: {
                 Label("Использование и лимиты ChatGPT ↗", systemImage: "chart.bar.xaxis")
@@ -2076,13 +2314,26 @@ private struct GooseLevelSlider: View {
 
     var isVisible: Bool { window?.isVisible == true }
 
+    // The settings window is wider and taller by default, but never demands
+    // more desktop space than the screen containing the pointer can provide.
+    private static func defaultFrame(in visible: NSRect) -> NSRect {
+        let marginX = min(20, max(0, (visible.width - 758) / 2))
+        let marginY = min(20, max(0, (visible.height - 580) / 2))
+        let usable = visible.insetBy(dx: marginX, dy: marginY)
+        let width = min(1185, usable.width)
+        let height = min(930, usable.height)
+        return NSRect(x: usable.midX - width / 2, y: usable.midY - height / 2,
+                      width: width, height: height).integral
+    }
+
     func windowWillClose(_ notification: Notification) {
         GooseProviderSettingsModel.shared.wipeEditor()
     }
 
-    func open(for app: GooseApp, tab: GooseSettingsTab? = nil) {
+    func open(for app: GooseApp, tab: GooseSettingsTab? = nil, observation: Bool = false) {
         if let window, let model {
             if let tab { model.tab = tab; if tab == .activity { model.logSection = 0 } }
+            if observation { model.navigateToObservation() }
             model.refresh()
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
@@ -2090,10 +2341,15 @@ private struct GooseLevelSlider: View {
         }
         let model = GooseSettingsModel(app)
         if let tab { model.tab = tab; if tab == .activity { model.logSection = 0 } }
+        if observation { model.navigateToObservation() }
         let host = NSHostingController(rootView: GooseSettingsView(model: model))
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let initialFrame = Self.defaultFrame(in: visible)
+        let mask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 790, height: 620),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            contentRect: NSWindow.contentRect(forFrameRect: initialFrame, styleMask: mask),
+            styleMask: mask,
             backing: .buffered,
             defer: false
         )
@@ -2106,7 +2362,10 @@ private struct GooseLevelSlider: View {
         window.minSize = NSSize(width: 758, height: 580)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.center()
+        // Set the frame after assigning the SwiftUI host, whose ideal size is
+        // independent of the chosen display. Reopening reuses this window and
+        // preserves the size/location last chosen by the user.
+        window.setFrame(initialFrame, display: false)
         self.model = model; self.window = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -2118,6 +2377,10 @@ private struct GooseLevelSlider: View {
 @MainActor extension GooseApp {
     @objc func openSettings() {
         GooseSettingsController.shared.open(for: self)
+    }
+
+    @objc func openObservationSettings() {
+        GooseSettingsController.shared.open(for: self, tab: .intelligence, observation: true)
     }
 
     @objc func openQueue() {

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import AVFoundation
 import FoundationModels
 import CoreGraphics
@@ -28,6 +29,41 @@ struct GooseTemperament {
     var grabChance:Double {[0.10,0.18,0.27,0.32,0.38,0.43][level]}
     var muddyInterval:ClosedRange<Double> {[150...260,95...180,48...100,32...70,20...45,12...30][level]}
     static func contextProbability(_ attention:Int)->Double {[0.10,0.25,0.45,0.65,0.82,0.95][max(0,min(5,attention))]}
+}
+/// One-shot consent ticket used only when macOS screen permission was not
+/// available after the user's explicit "Разрешить". Never a persistent
+/// preference enabling observation on ordinary launches.
+struct PendingObservationConsent {
+    static let key="pendingObservationPermission.v1"
+    static let lifetime:TimeInterval=15*60
+    let issuedAt:TimeInterval
+    let scope:Int
+    enum Decision:Equatable {case waiting,enable,discard}
+    var storage:[String:Any] {["issuedAt":issuedAt,"scope":scope]}
+    init(at now:TimeInterval,scope:Int){issuedAt=now;self.scope=scope}
+    init?(storage:[String:Any]?) {
+        guard let storage,let issued=storage["issuedAt"] as? Double,
+              let scope=storage["scope"] as? Int,issued.isFinite,(0...1).contains(scope) else{return nil}
+        self.init(at:issued,scope:scope)
+    }
+    func decision(now:TimeInterval,scope currentScope:Int,granted:Bool)->Decision {
+        let age=now-issuedAt
+        guard age.isFinite,age>=0,age<Self.lifetime,scope==currentScope,(0...1).contains(scope) else{return .discard}
+        return granted ? .enable:.waiting
+    }
+    static func fixtureChecks()->Bool {
+        let ticket=Self(at:1000,scope:0)
+        guard let decoded=Self(storage:ticket.storage),
+              decoded.decision(now:1000,scope:0,granted:false) == .waiting,
+              decoded.decision(now:1000,scope:0,granted:true) == .enable,
+              decoded.decision(now:1899,scope:0,granted:true) == .enable,
+              decoded.decision(now:1900,scope:0,granted:true) == .discard,
+              decoded.decision(now:999,scope:0,granted:true) == .discard,
+              decoded.decision(now:1001,scope:1,granted:true) == .discard,
+              Self(storage:nil)==nil,
+              Self(storage:["issuedAt":1000.0,"scope":3])==nil else{return false}
+        return true
+    }
 }
 struct GooseQueuePreview:Identifiable,Equatable {
     let id:UUID;let title:String;let detail:String;let isManual:Bool
@@ -83,6 +119,7 @@ final class GoosePanel: NSPanel {
     var fxPanel:GoosePanel!
     let fxView=GooseFXView()
     var contextThinking=false
+    private var contextSelectionWatch:AnyCancellable?
     var thinkingStage=""
     var actionQueue=GooseActionQueue()
     var pendingActionsCount:Int {actionQueue.count}
@@ -214,7 +251,10 @@ final class GoosePanel: NSPanel {
     var activeTask:Task<Void,Never>?
     var activeStarted=0.0
     var observationScope=0 // 0: active window, 1: active display
-    var observing=false // Explicit consent each launch; never auto-start recording.
+    var observing=false // Explicit consent each launch except a short, one-use pending permission continuation.
+    private var pendingObservationConsent:PendingObservationConsent?
+    var observationPermissionPending:Bool {pendingObservationConsent != nil}
+    private var ordinaryLaunch:Bool {!CommandLine.arguments.dropFirst().contains(where:{$0.hasPrefix("--")})}
     var generation=0
     var hidden=false
     var follow=false
@@ -284,6 +324,9 @@ final class GoosePanel: NSPanel {
         if prankEnabled {nextPrank=scheduleStart+Double.random(in:temperament.prankInterval)}
         setupMenu()
         setupWindows()
+        contextSelectionWatch=GooseContextProviderStore.shared.$selectedID.dropFirst().removeDuplicates().sink { [weak self] _ in
+            self?.cancelContextProviderAction()
+        }
         if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {
             GooseUpdater.shared.beforeAlert = { [weak self] in self?.closeInteractionMenu();self?.releaseCursor() }
             GooseUpdater.shared.start()
@@ -298,6 +341,9 @@ final class GoosePanel: NSPanel {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(screenSleep),name:NSWorkspace.screensDidSleepNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(screenSleep),name:NSWorkspace.sessionDidResignActiveNotification,object:nil)
+        // All panels, menu and timer infrastructure are ready before restoring
+        // the single pending consent after macOS's permission-triggered relaunch.
+        if restoreObservationPermission(){return}
         if CommandLine.arguments.contains("--demo") { show(GooseBrain.fallback(demoContext,meme:true,spicy:true),duration:12) }
         else if aiPreviouslyAvailable==false {
             showLocal(GooseRemark(text:"Apple Intelligence недоступна. Пока я буду шутить локальными заготовками. Проверь настройки.",meme:false,source:"AI недоступна"),duration:12)
@@ -375,23 +421,92 @@ final class GoosePanel: NSPanel {
         add(hidden ? "Показать гуся" : "Спрятать гуся",#selector(toggleHidden),hidden ? "eye":"eye.slash")
         let exitItem=item("Выход",#selector(quit));exitItem.keyEquivalent="g";exitItem.keyEquivalentModifierMask=[.command];m.addItem(exitItem)
     }
+    private func clearObservationPermissionPending() {
+        pendingObservationConsent=nil
+        // Keep the owner's pending grant untouched during synthetic probes.
+        if ordinaryLaunch {
+            prefs.removeObject(forKey:PendingObservationConsent.key)
+            prefs.synchronize()
+        }
+    }
+    private func setObservationPermissionPending(now:TimeInterval) {
+        let ticket=PendingObservationConsent(at:now,scope:observationScope)
+        pendingObservationConsent=ticket
+        if ordinaryLaunch {
+            // Write BEFORE invoking the system prompt: macOS can terminate
+            // and relaunch the application directly from that flow.
+            prefs.set(ticket.storage,forKey:PendingObservationConsent.key)
+            prefs.synchronize()
+        }
+        lastStatus="Ожидаю разрешение записи экрана · до 15 минут"
+    }
+    @discardableResult private func restoreObservationPermission()->Bool {
+        guard ordinaryLaunch else{return false}
+        guard let stored=PendingObservationConsent(storage:prefs.dictionary(forKey:PendingObservationConsent.key)) else{
+            clearObservationPermissionPending();return false
+        }
+        pendingObservationConsent=stored
+        let now=Date().timeIntervalSinceReferenceDate
+        if pollObservationPermission(now:now){return true}
+        guard observationPermissionPending else{return false}
+        lastStatus="Ожидаю разрешение записи экрана · до 15 минут"
+        return true
+    }
+    /// Polls only the documented permission preflight, never screenshots.
+    /// Both the OS permission and matching unexpired explicit consent must
+    /// be present before the observation subsystem can be started.
+    @discardableResult private func pollObservationPermission(now:TimeInterval)->Bool {
+        guard let ticket=pendingObservationConsent else{return false}
+        if hidden || observing {
+            clearObservationPermissionPending();return false
+        }
+        let outcome=ticket.decision(now:now,scope:observationScope,granted:CGPreflightScreenCaptureAccess())
+        switch outcome {
+        case .waiting: return false
+        case .discard:
+            clearObservationPermissionPending()
+            lastStatus="Запрос разрешения истёк или изменена область наблюдения"
+            return false
+        case .enable:
+            return activateObservation(reopenSettings:true)
+        }
+    }
+    @discardableResult private func activateObservation(reopenSettings:Bool)->Bool {
+        guard !observing,!hidden,CGPreflightScreenCaptureAccess() else{return false}
+        // Consume the ticket before enabling; no automatic observation on
+        // subsequent ordinary launches, even when macOS access remains granted.
+        clearObservationPermissionPending()
+        if !reopenSettings {NSApp.deactivate()}
+        observing=true;observer.startTracking();generation+=1
+        statusItem.button?.title="🪿●";lastStatus="Наблюдение включено · локально"
+        lastRemarkTime=Date().timeIntervalSinceReferenceDate
+        resetContentTimers(now:lastRemarkTime)
+        if reopenSettings {openObservationSettings()}
+        show(GooseRemark(text:observationScope==0 ? "Теперь я смотрю активное окно. Га!" : "Теперь я смотрю весь активный экран. Га!",meme:false,source:"Локальное наблюдение"),duration:6)
+        return true
+    }
     @objc func toggleObserve() {
         if observing {pause(reason:"Наблюдение на паузе");return}
+        if observationPermissionPending {
+            clearObservationPermissionPending()
+            lastStatus="Запрос разрешения отменён · наблюдение выключено"
+            return
+        }
         let alert=NSAlert()
         alert.messageText=observationScope==0 ? "Разрешить гусю смотреть активное окно?" : "Разрешить гусю смотреть весь активный экран?"
         alert.informativeText="Гусь делает отдельный снимок "+(observationScope==0 ? "только активного окна": "всего активного экрана, за исключением доступных для исключения приватных и системных окон")+" с указанной частотой, распознаёт текст на устройстве и передаёт обезличенный фрагмент локальной модели Apple Intelligence. Снимки и исходный текст не записываются на диск и не отправляются в сеть. Для медиа отправляются только общие заранее разрешённые слова поиска; история действий хранится в памяти до выхода. Обычные приложения и браузеры, включая страницы входа, доступны. Системные настройки, экран блокировки и системная авторизация исключаются; чувствительные поля, похожие на пароли и ключи, вырезаются перед обработкой, но фильтр не идеален. Можно остановить наблюдение из меню в любой момент."
         alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
         NSApp.activate(ignoringOtherApps:true)
-        guard alert.runModal() == .alertFirstButtonReturn else{return}
-        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        guard CGPreflightScreenCaptureAccess() else {
-            lastStatus="Нужно разрешение записи экрана"
-            show(GooseRemark(text:"Дай разрешение в Настройки → Конфиденциальность → Запись экрана. Потом перезапусти гуся.",meme:false,source:"Снимки не делаются"),duration:12)
-            return
-        }
-        NSApp.deactivate()
-        observing=true;observer.startTracking();generation+=1;statusItem.button?.title="🪿●";lastStatus="Наблюдение включено · локально";lastRemarkTime=Date().timeIntervalSinceReferenceDate
-        show(GooseRemark(text:observationScope==0 ? "Теперь я смотрю активное окно. Га!" : "Теперь я смотрю весь активный экран. Га!",meme:false,source:"Локальное наблюдение"),duration:6)
+        guard alert.runModal() == .alertFirstButtonReturn else{clearObservationPermissionPending();return}
+        if CGPreflightScreenCaptureAccess() {activateObservation(reopenSettings:false);return}
+        setObservationPermissionPending(now:Date().timeIntervalSinceReferenceDate)
+        // CGRequest can return false while System Settings still needs
+        // approval/relaunch. Its result cannot distinguish that from denial.
+        // Never retry the prompt automatically; only preflight while pending.
+        _ = CGRequestScreenCaptureAccess()
+        if pollObservationPermission(now:Date().timeIntervalSinceReferenceDate){return}
+        guard observationPermissionPending else{return}
+        show(GooseRemark(text:"Дай доступ в Настройки → Конфиденциальность → Запись экрана. Если macOS попросит перезапуск, согласись: я продолжу настройку автоматически. Пока я не делаю снимки.",meme:false,source:"Ожидаю разрешение"),duration:12)
     }
     @objc func setObservationScope(_ sender:NSMenuItem){
         let scope=sender.tag==1 ? 1:0
@@ -403,6 +518,10 @@ final class GoosePanel: NSPanel {
             NSApp.activate(ignoringOtherApps:true)
             guard alert.runModal() == .alertFirstButtonReturn else{return}
         }
+        // Changing the approved scope invalidates any pending permission
+        // continuation; enabling the new scope requires a fresh request.
+        clearObservationPermissionPending()
+        GooseContextProviderStore.shared.resetToLocal()
         generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
         actionQueue.remove{ $0.action.requiresObservation }
         lastContextHash=nil;lastContext=nil
@@ -411,6 +530,8 @@ final class GoosePanel: NSPanel {
     }
     @objc func screenSleep() {prankEnabled=false;pause(reason:"Пауза: экран спит или сеанс неактивен");clearTracks();honkPlayer?.stop()}
     func pause(reason:String) {
+        GooseContextProviderStore.shared.resetToLocal()
+        clearObservationPermissionPending()
         closeInteractionMenu();closeGooseChat();if activeTask != nil || journey != nil {recordResult("Приостановлено")}
         actionQueue.clear();observing=false;observer.stopTracking();generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
         cancelDelivery();releaseCursor();endDrag();wakeNap();honkRemaining=0
@@ -420,6 +541,14 @@ final class GoosePanel: NSPanel {
     }
     func enqueue(_ action:GooseAction,manual:Bool=true) {
         actionQueue.push(action,manual:manual)
+    }
+    func cancelContextProviderAction(){
+        actionQueue.remove{!$0.manual && $0.action.requiresObservation}
+        if contextThinking && activeTask != nil {
+            generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;thinkingStage="";goose.thinking=false
+            recordResult("Провайдер контекста изменён")
+        }
+        lastContextHash=nil;lastContext=nil
     }
     @objc func clearActionQueue(){actionQueue.clear()}
     @objc func checkUpdatesNow(){GooseUpdater.shared.checkNow()}
@@ -565,6 +694,7 @@ final class GoosePanel: NSPanel {
             showLocal(GooseRemark(text:"Не успел додумать. Перехожу к следующему делу!",meme:false,source:"Локальный тайм-аут"),duration:8)
         }
         guard !hidden else{return}
+        if observationPermissionPending && pollObservationPermission(now:now){return}
         if observing && !CGPreflightScreenCaptureAccess() {pause(reason:"Пауза: разрешение записи экрана отозвано");return}
         if observing {observer.refreshForegroundIdentity()}
         let available=SystemLanguageModel.default.isAvailable
@@ -633,7 +763,23 @@ final class GoosePanel: NSPanel {
                 if manual || repeatContext || hash != self.lastContextHash {
                     self.lastContextHash=hash
                     self.thinkingStage="Обдумываю"
-                    let r=await GooseBrain.generate(context:context,forceMeme:forceMeme,spicy:self.spicy,russian:true,tip:tip,sarcasmLevel:self.sarcasmLevel+1,role:self.gooseRole)
+                    // Capture remains on this Mac. A separately selected context
+                    // provider can receive only a fixed allowlisted description.
+                    let external=await GooseContextProviderStore.shared.snapshot()
+                    guard self.observing,self.generation==nonce,!Task.isCancelled else{return}
+                    var externalRemark:GooseRemark?
+                    if let external,let window,await self.observer.isCurrent(window),self.observing,self.generation==nonce,!Task.isCancelled {
+                        self.thinkingStage="Обдумываю · внешняя модель"
+                        externalRemark=await GooseExternalContext.generate(context:context,selection:external,forceMeme:forceMeme,spicy:self.spicy,tip:tip,sarcasmLevel:self.sarcasmLevel+1)
+                    }
+                    guard self.observing,self.generation==nonce,!Task.isCancelled else{return}
+                    let r:GooseRemark
+                    if let externalRemark {r=externalRemark}
+                    else {
+                        self.thinkingStage=external == nil ? "Обдумываю":"Обдумываю · локальный резерв"
+                        let local=await GooseBrain.generate(context:context,forceMeme:forceMeme,spicy:self.spicy,russian:true,tip:tip,sarcasmLevel:self.sarcasmLevel+1,role:self.gooseRole)
+                        r=external == nil ? local:GooseRemark(text:local.text,meme:local.meme,source:local.source+" · резерв",contextSummary:local.contextSummary,searchTerms:local.searchTerms,category:local.category)
+                    }
                     guard self.observing,self.generation==nonce,!Task.isCancelled else{return}
                     self.thinkingStage="Проверяю окно"
                     if let window,await self.observer.isCurrent(window),self.observing,self.generation==nonce,!Task.isCancelled {
@@ -656,7 +802,7 @@ final class GoosePanel: NSPanel {
         if r.meme {beginDelivery(r,category:r.category,withNote:!internetMemes);return}
         // Most actual jokes arrive as persistent native notes. Status and
         // permission messages remain immediate balloons.
-        let joke=r.source.contains("Apple Intelligence") || r.source=="Свободная реплика" || r.source=="Локальная шутка"
+        let joke=r.source.contains("Apple Intelligence") || r.source.contains("Внешний контекст") || r.source=="Свободная реплика" || r.source=="Локальная шутка"
         if joke && Double.random(in:0..<1)<0.80 && journey==nil {
             beginDelivery(r,category:"general computer use",withNote:true);return
         }
@@ -950,11 +1096,11 @@ final class GoosePanel: NSPanel {
         if let u=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"){ NSWorkspace.shared.open(u) }
     }
     @objc func privacy(){
-        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Автоматический контекст и фоновые шутки обрабатываются локальной моделью Apple Intelligence на Mac. Обычная беседа по умолчанию локальная. При отдельном согласии и выборе другого AI-провайдера ему могут передаваться введённые сообщения, роль гуся и ограниченный контекст текущей беседы; снимки и текст экрана не передаются. Ключи провайдеров, которым они нужны, хранятся локально. Выбор внешнего провайдера и согласие можно отозвать в настройках. Интернет также используется для публичных шаблонов Imgflip, GIF GIPHY и обновлений GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Снимки не сохраняются; нет аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
+        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Контекст экрана считывается и классифицируется на Mac. По умолчанию контекстные действия локальные. Если отдельно выбрать внешний провайдер контекста, ему будут переданы только заранее разрешённые общие категории и теги, без снимков, исходного OCR, имён приложений, заголовков, роли и диалогов. Выбор действует до паузы или закрытия приложения. Обычная беседа по умолчанию локальная. При отдельном согласии и выборе другого AI-провайдера ему могут передаваться введённые сообщения, роль гуся и ограниченный контекст текущей беседы; снимки и текст экрана не передаются. Ключи провайдеров, которым они нужны, хранятся локально. Выбор внешнего провайдера и согласие можно отозвать в настройках. Интернет также используется для публичных шаблонов Imgflip, GIF GIPHY и обновлений GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Снимки не сохраняются; нет аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
         a.addButton(withTitle:"Понятно");NSApp.activate(ignoringOtherApps:true);a.runModal()
     }
     @objc func quit(){pause(reason:"Выход");NSApp.terminate(nil)}
-    func applicationWillTerminate(_ n:Notification){GooseUpdater.shared.stop();closeInteractionMenu();closeGooseChat();animation?.invalidate();checkTimer?.invalidate();activeTask?.cancel();memeTask?.cancel();hotkey.unregister();releaseCursor();clearTracks();honkPlayer?.stop();synth.stopSpeaking(at:.immediate)}
+    func applicationWillTerminate(_ n:Notification){contextSelectionWatch?.cancel();GooseContextProviderStore.shared.resetToLocal();GooseUpdater.shared.stop();closeInteractionMenu();closeGooseChat();animation?.invalidate();checkTimer?.invalidate();activeTask?.cancel();memeTask?.cancel();hotkey.unregister();releaseCursor();clearTracks();honkPlayer?.stop();synth.stopSpeaking(at:.immediate)}
 }
 
 @main struct Entry {
@@ -988,7 +1134,9 @@ final class GoosePanel: NSPanel {
                 let mock=await GooseChatGPT.mockFixtureChecks()
                 let callback=await GooseChatGPT.loopbackFixtureChecks()
                 let generic=GooseProviderStore.fixtureChecks()
-                let output="PROVIDERS_\(sync && mock && callback && generic ? "OK":"FAIL"): oauth=\(sync), mockResponses=\(mock), loopback=\(callback), generic=\(generic)"
+                let context=GooseExternalContext.fixtureChecks()
+                let contextSelection=await GooseExternalContext.selectionFixtureChecks()
+                let output="PROVIDERS_\(sync && mock && callback && generic && context && contextSelection ? "OK":"FAIL"): oauth=\(sync), mockResponses=\(mock), loopback=\(callback), generic=\(generic), context=\(context), contextSelection=\(contextSelection)"
                 try? output.write(to:URL(fileURLWithPath:"/tmp/goose-v15-provider-fixtures.txt"),atomically:true,encoding:.utf8)
                 app.terminate(nil)
             }
@@ -1533,6 +1681,7 @@ final class GoosePanel: NSPanel {
             // No real screen content, permission request, or overlay. Synthetic test only.
             var checks=0
             func ensure(_ v:Bool,_ s:String){checks+=1;if !v{fputs("FAIL: \(s)\n",stderr);exit(1)}}
+            ensure(PendingObservationConsent.fixtureChecks(),"one-use screen permission consent, expiry, scope and preflight")
             ensure(!GooseBrain.shouldSkip(bundle:"com.apple.mail",title:"Inbox"),"ordinary app allowed")
             ensure(!GooseBrain.shouldSkip(bundle:"browser",title:"Sign in"),"sign-in title allowed")
             ensure(!GooseBrain.shouldSkip(bundle:"browser",title:"Site",text:"Password:"),"do not skip browser")
@@ -1647,6 +1796,7 @@ final class GoosePanel: NSPanel {
             ensure(GooseAIBackend.migrationFixtureChecks(),"legacy AI preference removed; other preferences preserved")
             ensure(GooseProviderStore.fixtureChecks(),"compatible provider profiles, private credentials, migration and URL policy")
             ensure(GooseChatGPT.fixtureChecks(),"official OAuth PKCE, JWT, scope, SSE and credential safety fixtures")
+            ensure(GooseExternalContext.fixtureChecks(),"external context payload only fixed tags; response privacy validation")
             ensure(GooseApp.clampSoundVolume(-1)==0 && GooseApp.clampSoundVolume(2)==1 && GooseApp.clampSoundVolume(0.42)==0.42 && GooseApp.clampSoundVolume(.nan)==1,"safe master sound volume bounds")
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
