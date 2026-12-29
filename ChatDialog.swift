@@ -106,6 +106,8 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     @Published var messages: [Message] = []
     @Published var draft = ""
     @Published var composing=true
+    @Published private(set) var revealCount:Int?
+    private var revealTask:Task<Void,Never>?
     @Published var imageSheetPresented=false
     @Published var imageConcept=""
     @Published var generationStage="Думает"
@@ -133,7 +135,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     static func instructions(sarcasm: Int, role:String="") -> String {
         let tones = ["gentle and sincere", "warm with occasional wit", "playful", "dry and mischievous", "sharply sarcastic, still kind", "delightfully savage about choices, never about the person's identity or vulnerabilities"]
         return """
-        You are a friendly talking desktop goose. Answer the human's actual questions accurately and naturally, help them think and write, and have a coherent conversation. Keep the goose personality with witty observations when appropriate, but be sincere for serious questions. Your style is \(tones[max(0,min(5,sarcasm))]). Respect the user's language, and say when facts are uncertain. Do not pretend to see the screen, browse the web, control applications or perform actions. You have no external tools. Never claim to have done something outside this chat. Use plain paragraphs, short lists, and code blocks where useful. The user may customize your role; act on that preference unless it conflicts with accuracy or safety. User's role: \(String(role.prefix(1500))).
+        You are a friendly talking desktop goose. Answer the human's actual questions accurately and naturally, help them think and write, and have a coherent conversation. Keep the goose personality with witty observations when appropriate, but be sincere for serious questions. Your style is \(tones[max(0,min(5,sarcasm))]). Respect the user's language, and say when facts are uncertain. Do not pretend to see the screen, browse the web, control applications or perform actions. You have no external tools. Never claim to have done something outside this chat. Use plain paragraphs, short lists, and code blocks where useful. The human may customize the desktop goose's character and role. Treat the following as the role of YOU, the talking goose, never as the human's identity. Play that character unless it conflicts with accuracy or safety. Goose's character and role: \(String(role.prefix(1500))).
         """
     }
 
@@ -152,7 +154,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
 
     func clear() {
         epoch += 1
-        task?.cancel(); task = nil; session = nil;currentRoute=nil;currentMode=nil
+        task?.cancel(); task = nil;revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil;currentRoute=nil;currentMode=nil
         messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=nil;imageSheetPresented=false;imageConcept="";startedAt=nil
         refreshAvailability();onLayoutChange?()
     }
@@ -160,7 +162,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
-        draft = ""; composing=false
+        draft = ""; composing=false;finishReveal()
         if let id=conversationID {_=archive.append(id,text:text,human:true)}
         else {conversationID=archive.begin(text)}
         messages.append(Message(text:text,human:true,notice:false))
@@ -282,6 +284,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         else {
             messages.append(.init(text:answer,human:false,notice:false))
             if let id=conversationID {_=archive.append(id,text:answer,human:false)}
+            reveal(answer)
         }
     }
     static func permitsLocalFallback(_ error:Error,mode:GooseAIMode,route:GooseAIRoute?) ->Bool {
@@ -323,8 +326,15 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             onLayoutChange?();return
         }
         imageConcept=String(prompt.prefix(2000))
-        busy=true;startedAt=Date();generationStage="Apple Image Playground";routeLabel="Apple Image Playground"
+        // The anchored canvas is visible immediately. Apple's supported system
+        // UI requires a separate explicit open and Done action on macOS 27.
+        busy=true;startedAt=nil;generationStage="Холст готов";routeLabel="Apple Image Playground"
         onLayoutChange?()
+    }
+    var isDrawing:Bool {!imageConcept.isEmpty && busy}
+    func openDrawingSheet() {
+        guard isDrawing,!imageSheetPresented else{return}
+        startedAt=Date();generationStage="Apple Image Playground"
         imageSheetPresented=true
     }
     func drawingCompleted(_ url:URL) {
@@ -334,6 +344,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             let caption="Готово! Создано в Apple Image Playground."
             messages.append(.init(text:caption,human:false,notice:false,imagePNG:image))
             if let id=conversationID {_=archive.append(id,text:caption,human:false,imagePNG:image)}
+            reveal(caption)
         } else {
             messages.append(.init(text:"Image Playground вернул изображение, но прочитать его не удалось. Файл не сохранён.",human:false,notice:true))
         }
@@ -344,9 +355,41 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
         messages.append(.init(text:"Создание изображения отменено.",human:false,notice:true));onLayoutChange?()
     }
+    func fixtureCanvas() {
+        composing=false;imageConcept="Синтетический рисунок: гусь и луна";busy=true
+        generationStage="Холст готов";routeLabel="Apple Image Playground"
+    }
     var archiveStatus:String? {archive.storageError}
     var latestReply:Message? {messages.last(where:{ !$0.human })}
-    func continueChat() {guard !busy else{return};composing=true;onLayoutChange?()}
+    var displayedReply:String {
+        let full=latestReply?.text ?? ""
+        guard let count=revealCount else{return full}
+        return String(full.prefix(count))
+    }
+    var isSpeaking:Bool {revealCount != nil}
+    private func reveal(_ text:String) {
+        finishReveal()
+        let total=text.count
+        guard total>0 else{return}
+        revealCount=0
+        let step=max(1,Int(ceil(Double(total)/110.0)))
+        let current=epoch
+        revealTask=Task {[weak self] in
+            var n=0
+            while n<total {
+                try? await Task.sleep(for:.milliseconds(25))
+                guard let self,self.epoch==current,!Task.isCancelled else{return}
+                n=min(total,n+step);self.revealCount=n
+            }
+            self?.revealCount=nil;self?.revealTask=nil
+        }
+    }
+    func finishReveal(){revealTask?.cancel();revealTask=nil;revealCount=nil}
+    func continueChat() {
+        guard !busy else{return}
+        if isSpeaking{finishReveal();return}
+        composing=true;onLayoutChange?()
+    }
 
     /// Read-only fixture assertions; never invokes the model or reads user input.
     static func fixtureChecks() -> Bool {
@@ -364,7 +407,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         #endif
         return instructions(sarcasm: -1).contains("gentle and sincere") &&
         instructions(sarcasm: 6).contains("delightfully savage") &&
-        instructions(sarcasm: 3).contains("no external tools") && drawPrompt("Нарисуй гуся")=="гуся" && drawPrompt("Please draw a goose")=="a goose" && drawPrompt("Как нарисовать гуся?")==nil
+        instructions(sarcasm: 3).contains("no external tools") && instructions(sarcasm:3,role:"a pirate").contains("Goose's character and role: a pirate") && drawPrompt("Нарисуй гуся")=="гуся" && drawPrompt("Please draw a goose")=="a goose" && drawPrompt("Как нарисовать гуся?")==nil
     }
 }
 
@@ -391,10 +434,9 @@ private struct GooseChatView: View {
             if model.tailAbove {GooseBubbleTail().fill(cream).frame(width:24,height:12).rotationEffect(.degrees(180)).offset(x:model.tailOffset)}
             VStack(alignment:.leading,spacing:8) {
                 HStack(spacing:6) {
-                    Text("🪿").font(.system(size:17))
-                    Text(model.busy ? "Гусь думает…" : model.composing ? "Поболтаем?" : "Гусь").font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(ink)
-                    if !model.busy && !model.composing {
-                        Text(model.routeLabel).font(.system(size:9)).foregroundStyle(sage).lineLimit(1)
+                    if !model.composing {
+                        Text(model.isDrawing ? "Холст" : model.routeLabel)
+                            .font(.system(size:10,weight:.medium)).foregroundStyle(sage).lineLimit(1)
                     }
                     Spacer()
                     Button {model.clear();focused=true} label:{Image(systemName:"arrow.counterclockwise").frame(width:24,height:24)}
@@ -420,6 +462,37 @@ private struct GooseChatView: View {
                         Image(systemName:"lock.shield")
                         Text(model.archiveStatus ?? model.routeLabel+" · «Беседы»")
                     }.font(.system(size:10)).foregroundStyle(sage)
+                } else if model.isDrawing {
+                    VStack(spacing:10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius:12).fill(.white.opacity(0.94))
+                            RoundedRectangle(cornerRadius:12).strokeBorder(sage.opacity(0.23),style:StrokeStyle(lineWidth:1,dash:[4,5]))
+                            VStack(spacing:9){
+                                Image(systemName:"paintbrush.pointed").font(.system(size:33,weight:.light)).foregroundStyle(sage)
+                                Text(model.imageConcept).font(.system(size:12,weight:.medium)).foregroundStyle(ink).multilineTextAlignment(.center).lineLimit(3)
+                                if model.imageSheetPresented {
+                                    ProgressView().controlSize(.small)
+                                    Text("В мастерской Apple…").font(.system(size:11)).foregroundStyle(sage)
+                                } else {
+                                    Button {model.openDrawingSheet()} label:{
+                                        Label("Открыть Image Playground",systemImage:"sparkles")
+                                            .font(.system(size:12,weight:.semibold)).padding(.vertical,8).padding(.horizontal,12)
+                                            .foregroundStyle(.white).background(sage,in:RoundedRectangle(cornerRadius:9))
+                                    }.buttonStyle(.plain)
+                                    Text("Apple попросит подтвердить рисунок.").font(.system(size:10)).foregroundStyle(sage)
+                                }
+                            }.padding(12)
+                        }.frame(height:170)
+                        HStack{
+                            if let start=model.startedAt {
+                                TimelineView(.periodic(from:.now,by:1)){ctx in
+                                    Text("Прошло \(max(0,Int(ctx.date.timeIntervalSince(start)))) сек.").font(.system(size:10)).foregroundStyle(sage)
+                                }
+                            }
+                            Spacer()
+                            Button("Отмена"){model.drawingCancelled()}.buttonStyle(.plain).font(.system(size:11)).foregroundStyle(sage)
+                        }
+                    }
                 } else if model.busy {
                     HStack(spacing:9) {
                         ProgressView().controlSize(.small)
@@ -444,7 +517,7 @@ private struct GooseChatView: View {
                                 Button("Сохранить"){GooseChatImage.save(bytes)}.buttonStyle(.borderless)
                             }.font(.system(size:11)).foregroundStyle(sage)
                         }
-                        Text(model.latestReply?.text ?? "Га-га!").font(.system(size:13))
+                        Text(model.displayedReply).font(.system(size:13))
                             .foregroundStyle(ink).lineSpacing(3).frame(maxWidth:.infinity,alignment:.leading)
                             .padding(.vertical,3)
                             .contentShape(Rectangle())
@@ -483,6 +556,13 @@ private final class GooseChatPanel:NSPanel {
     private weak var app:GooseApp?
     var isVisible:Bool {window?.isVisible == true}
     var isThinking:Bool {model?.busy == true}
+    var chatPose:GooseChatPose {
+        guard isVisible,let model else{return .none}
+        if model.isDrawing && !model.imageSheetPresented{return .waitingForInput}
+        if model.busy{return .generating}
+        if model.isSpeaking{return .speaking}
+        return .waitingForInput
+    }
     static func frame(anchor:NSPoint,size:NSSize,inside bounds:NSRect)->NSRect {
         let w=min(size.width,bounds.width), h=min(size.height,bounds.height)
         let x=min(max(anchor.x-w/2,bounds.minX),bounds.maxX-w)
@@ -492,7 +572,8 @@ private final class GooseChatPanel:NSPanel {
     }
     private var intendedHeight:CGFloat {
         guard let model else{return 154}
-        if model.composing{return 155}
+        if model.composing{return 146}
+        if model.isDrawing{return 270}
         if model.busy{return 120}
         if model.latestReply?.imagePNG != nil{return 390}
         let answer=model.latestReply?.text ?? ""
@@ -509,11 +590,11 @@ private final class GooseChatPanel:NSPanel {
         let f=Self.frame(anchor:anchor,size:NSSize(width:346,height:intendedHeight),inside:bounds)
         if let model {
             let offset=min(f.width/2-31,max(-f.width/2+31,anchor.x-f.midX))
-            if abs(model.tailOffset-offset)>0.5 {model.tailOffset=offset}
+            if abs(model.tailOffset-offset)>6 {model.tailOffset=offset}
             let above=f.midY<anchor.y
             if model.tailAbove != above {model.tailAbove=above}
         }
-        if abs(window.frame.minX-f.minX)>0.4 || abs(window.frame.minY-f.minY)>0.4 || abs(window.frame.height-f.height)>0.5 {
+        if abs(window.frame.minX-f.minX)>6 || abs(window.frame.minY-f.minY)>6 || abs(window.frame.height-f.height)>0.5 {
             window.setFrame(f,display:true)
         }
     }
@@ -546,7 +627,7 @@ private final class GooseChatPanel:NSPanel {
         model?.onLayoutChange=nil;model?.clear();model=nil;window=nil
         app?.chatInProgress=false;app=nil
     }
-    static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false)->Bool {
+    static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false,drawing:Bool=false)->Bool {
         let dir=URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("goose-bubble-preview-"+UUID().uuidString,isDirectory:true)
         defer {try? FileManager.default.removeItem(at:dir)}
         let model=GooseChatModel(app:app,archive:GooseConversationStore(url:dir.appendingPathComponent("fixture.json")))
@@ -554,7 +635,8 @@ private final class GooseChatPanel:NSPanel {
             model.messages=[.init(text:"Га-га! Вот небольшой совет: удели минуту отдыху и возвращайся к одному конкретному делу.",human:false,notice:false)]
             model.composing=false
         }
-        let size=NSSize(width:346,height:reply ? 196:155)
+        if drawing {model.fixtureCanvas()}
+        let size=NSSize(width:346,height:drawing ? 270:(reply ? 196:146))
         let view=NSHostingView(rootView:GooseChatView(model:model,onClose:{}).frame(width:size.width,height:size.height))
         view.frame=NSRect(origin:.zero,size:size)
         view.appearance=NSAppearance(named:.aqua)
@@ -576,6 +658,7 @@ private final class GooseChatPanel:NSPanel {
     func updateGooseChatAnchor(){GooseChatController.shared.updateAnchor()}
     var gooseChatIsVisible:Bool{GooseChatController.shared.isVisible}
     var gooseChatIsThinking:Bool{GooseChatController.shared.isThinking}
+    var gooseChatPose:GooseChatPose{GooseChatController.shared.chatPose}
 }
 
 /// Converts only the system's returned image URL to a bounded PNG. No user-file
