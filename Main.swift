@@ -153,34 +153,6 @@ final class GoosePanel: NSPanel {
         nextAdviceAt=effectiveAdviceFrequency.next(after:now)
     }
     func resetAutoContentQueue(){actionQueue.remove{!$0.manual && ["text","meme","gif","advice"].contains($0.action.family)}}
-    var aiMode:GooseAIMode = .local
-    private var cloudCache:(time:Double,value:GooseAIAvailability)?
-    private func cachedCloudStatus()->GooseAIAvailability {
-        let now=Date().timeIntervalSinceReferenceDate
-        if let cached=cloudCache,now-cached.time<12{return cached.value}
-        let status=GooseAIBackend.cloudStatus();cloudCache=(now,status);return status
-    }
-    var cloudAIAvailable:Bool {cachedCloudStatus().available}
-    var cloudAIStatus:String {
-        let status=cachedCloudStatus()
-        var text=status.title+" · "+status.detail
-        if let date=status.quotaResetAt {text+=" Сброс: "+date.formatted(date:.omitted,time:.shortened)}
-        return text
-    }
-    @objc func setAIMode(_ sender:NSMenuItem){
-        guard let mode=GooseAIMode(rawValue:sender.tag),mode != aiMode else{return}
-        if mode != .local {
-            releaseCursor();closeInteractionMenu()
-            let alert=NSAlert()
-            alert.messageText=mode == .cloud ? "Использовать Apple Cloud?" : "Разрешить автоматический выбор Apple AI?"
-            alert.informativeText="Если Private Cloud Compute доступен, только твои явно введённые сообщения, недавние реплики и роль из настроек могут обрабатываться на серверах Apple. Автоматическое наблюдение за экраном и фоновая генерация всегда остаются локальными. В режиме «Apple Cloud» при недоступности будет сообщение; «Авто» сможет использовать локальную модель. Изменение режима завершит текущее облачко беседы, архив сохранится."
-            alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
-            NSApp.activate(ignoringOtherApps:true)
-            guard alert.runModal() == .alertFirstButtonReturn else{return}
-        }
-        closeGooseChat()
-        aiMode=mode;prefs.set(mode.rawValue,forKey:"aiMode");cloudCache=nil
-    }
     var gooseRole=""
     func setGooseRole(_ value:String){gooseRole=String(value.prefix(1500));prefs.set(gooseRole,forKey:"gooseRole")}
     // 0 random, 1 context only, 2 both. Disabling observation always enforces random.
@@ -264,7 +236,7 @@ final class GoosePanel: NSPanel {
         frequencyMode=prefs.object(forKey:"frequencyMode") as? Int ?? (prefs.object(forKey:"textFrequency") != nil || prefs.object(forKey:"memeFrequency") != nil || prefs.object(forKey:"adviceFrequency") != nil ? 1:0)
         frequencyMode=frequencyMode==1 ? 1:0
         sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
-        aiMode=GooseAIMode(rawValue:prefs.integer(forKey:"aiMode")) ?? .local
+        GooseAIBackend.migratePreferences(prefs)
         gooseRole=String((prefs.string(forKey:"gooseRole") ?? "").prefix(1500))
         jokeContentMode=prefs.integer(forKey:"jokeContentMode")==1 ? 1:2
         memeContentMode=prefs.integer(forKey:"memeContentMode")==1 ? 1:2
@@ -948,7 +920,7 @@ final class GoosePanel: NSPanel {
         if let u=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"){ NSWorkspace.shared.open(u) }
     }
     @objc func privacy(){
-        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Автоматический контекст и фоновые шутки анализируются локально. При отдельно выбранном Apple Cloud или Авто в явной беседе введённый текст, роль и необходимые предыдущие реплики могут обрабатываться в Apple Private Cloud Compute, если разрешение и квота доступны. Интернет также используется для публичных шаблонов Imgflip, GIF GIPHY и обновлений GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Без API-ключей, сохранения снимков, аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
+        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Автоматический контекст, фоновые шутки и беседы обрабатываются локальной моделью Apple Intelligence на Mac. Интернет также используется для публичных шаблонов Imgflip, GIF GIPHY и обновлений GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Без API-ключей, сохранения снимков, аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
         a.addButton(withTitle:"Понятно");NSApp.activate(ignoringOtherApps:true);a.runModal()
     }
     @objc func quit(){pause(reason:"Выход");NSApp.terminate(nil)}
@@ -979,19 +951,16 @@ final class GoosePanel: NSPanel {
             try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-3d-result.txt"),atomically:true,encoding:.utf8)
             return
         }
-        if CommandLine.arguments.contains("--probe-v12") {
+        if CommandLine.arguments.contains("--probe-local-ai") {
             app.setActivationPolicy(.prohibited)
-            let status=GooseAIBackend.status()
-            let auto=(try? GooseAIBackend.makeSession(mode:.auto,instructions:"Synthetic no request"))?.route
-            var cloudBlocked=false
-            do {_=try GooseAIBackend.makeSession(mode:.cloud,instructions:"Synthetic no request")}
-            catch {cloudBlocked=true}
-            let safe=GooseAIBackend.route(mode:.cloud,purpose:.automaticContext,localAvailable:true,cloudAvailable:true) == .local
+            let status=GooseAIBackend.localStatus()
+            let sessionCreated=(try? GooseAIBackend.makeSession(instructions:"Synthetic no request")) != nil
+            let migrated=GooseAIBackend.migrationFixtureChecks()
             let archive=GooseConversationStore.fixtureChecks()
             let image=GooseChatModel.fixtureChecks()
-            let expected = !status.cloud.available ? cloudBlocked && (!status.local.available || auto == .local):auto == .cloud
-            let output="V12_\(expected && safe && archive && image ? "OK":"FAIL"): local=\(status.local.available), cloud=\(status.cloud.title), auto=\(String(describing:auto)), cloudBlocked=\(cloudBlocked), screenLocal=\(safe), imageArchive=\(archive), drawIntent=\(image), imagePlayground=\(ImagePlaygroundViewController.isAvailable)"
-            try? output.write(to:URL(fileURLWithPath:"/tmp/goose-v12-native.txt"),atomically:true,encoding:.utf8)
+            let expected=status.available == sessionCreated && migrated && archive && image
+            let output="LOCAL_AI_\(expected ? "OK":"FAIL"): local=\(status.available), session=\(sessionCreated), migration=\(migrated), imageArchive=\(archive), drawIntent=\(image), imagePlayground=\(ImagePlaygroundViewController.isAvailable)"
+            try? output.write(to:URL(fileURLWithPath:"/tmp/goose-local-ai-native.txt"),atomically:true,encoding:.utf8)
             return
         }
         if CommandLine.arguments.contains("--probe-chat-roundtrip") {
@@ -1002,7 +971,7 @@ final class GoosePanel: NSPanel {
                 let url=folder.appendingPathComponent("conversation.json")
                 let archive=GooseConversationStore(url:url)
                 let fixture=GooseApp()
-                fixture.gooseRole="Answer in simple English, accurately and briefly.";fixture.aiMode = .local
+                fixture.gooseRole="Answer in simple English, accurately and briefly."
                 let chat=GooseChatModel(app:fixture,archive:archive)
                 chat.draft="For this fictional conversation, my pet name is Maple. Please remember it and reply in one sentence.";chat.send()
                 for _ in 0..<100 where chat.busy {try? await Task.sleep(for:.milliseconds(300))}
@@ -1621,12 +1590,7 @@ final class GoosePanel: NSPanel {
             ensure(!GooseApp.choosesContext(2,observing:true,roll:0.5,attention:0) && GooseApp.choosesContext(2,observing:true,roll:0.5,attention:5),"attentiveness affects mixed only")
             ensure(!GooseApp.choosesContext(2,observing:false,roll:0,attention:5),"no observation means random even at oversight")
             ensure(GooseApp.choosesContext(1,observing:true,roll:0.99,attention:0),"context-only overrides temperament")
-            ensure(GooseAIBackend.route(mode:.local,purpose:.typedChat,localAvailable:true,cloudAvailable:true) == .local,"local explicit route")
-            ensure(GooseAIBackend.route(mode:.cloud,purpose:.typedChat,localAvailable:true,cloudAvailable:false) == nil,"cloud-only does not silently fallback")
-            ensure(GooseAIBackend.route(mode:.auto,purpose:.typedChat,localAvailable:true,cloudAvailable:false) == .local,"auto fallback local")
-            ensure(GooseAIBackend.route(mode:.auto,purpose:.typedChat,localAvailable:true,cloudAvailable:true) == .cloud,"auto prefers available cloud")
-            ensure(GooseAIBackend.route(mode:.cloud,purpose:.automaticContext,localAvailable:true,cloudAvailable:true) == .local,"screen processing stays local")
-            ensure(GooseAIBackend.route(mode:.auto,purpose:.automaticContext,localAvailable:false,cloudAvailable:true) == nil,"no screen fallback to cloud")
+            ensure(GooseAIBackend.migrationFixtureChecks(),"legacy AI preference removed; other preferences preserved")
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
             ensure(GooseConversationStore.fixtureChecks(),"legacy archive and image attachment roundtrip")

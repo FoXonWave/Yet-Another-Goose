@@ -367,7 +367,7 @@ enum GooseBrain {
         """
         do {
             // Screen context is deliberately bound to the local backend.
-            let session=try GooseAIBackend.makeSession(mode:.local,instructions:instructions,purpose:.automaticContext).session
+            let session=try GooseAIBackend.makeSession(instructions:instructions)
             let fields:[DynamicGenerationSchema.Property]=[
                 .init(name:"caption",description:"One short, specific goose joke or practical tip, no private details",schema:.init(type:String.self)),
                 .init(name:"presentation",description:"SAY or MEME",schema:.init(type:String.self,guides:[.anyOf(["SAY","MEME"])])),

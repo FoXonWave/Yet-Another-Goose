@@ -125,8 +125,6 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     private var session: LanguageModelSession?
     private var currentRole=""
     private var currentTone = -1
-    private var currentRoute:GooseAIRoute?
-    private var currentMode:GooseAIMode?
     private var epoch = 0
     private weak var app: GooseApp?
 
@@ -140,21 +138,15 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     }
 
     func refreshAvailability() {
-        let mode=app?.aiMode ?? .local
-        let state=GooseAIBackend.status()
-        available=state.available(for:mode)
-        switch mode {
-        case .local: status=state.local.detail;routeLabel=GooseAIRoute.local.label
-        case .cloud: status=state.cloud.detail;routeLabel=GooseAIRoute.cloud.label
-        case .auto:
-            status=state.cloud.available ? state.cloud.detail:state.local.detail
-            routeLabel=state.cloud.available ? GooseAIRoute.cloud.label:GooseAIRoute.local.label
-        }
+        let state=GooseAIBackend.localStatus()
+        available=state.available
+        status=state.detail
+        routeLabel="На устройстве"
     }
 
     func clear() {
         epoch += 1
-        task?.cancel(); task = nil;revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil;currentRoute=nil;currentMode=nil
+        task?.cancel(); task = nil;revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil
         messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=nil;imageSheetPresented=false;imageConcept="";startedAt=nil
         refreshAvailability();onLayoutChange?()
     }
@@ -173,7 +165,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         }
         refreshAvailability()
         guard available else {
-            messages.append(Message(text: "Сейчас выбранная модель недоступна. \(status) Это сообщение о состоянии, не ответ AI.", human: false, notice: true))
+            messages.append(Message(text: "Сейчас локальная модель недоступна. \(status) Это сообщение о состоянии, не ответ AI.", human: false, notice: true))
             onLayoutChange?(); return
         }
         guard text.count <= 6000 else {
@@ -190,28 +182,18 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         }.joined(separator:"\n")
         let sarcasm = app?.sarcasmLevel ?? 2
         let role = app?.gooseRole ?? ""
-        let mode=app?.aiMode ?? .local
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.epoch == current { self.busy = false; self.task = nil;self.startedAt=nil; let label=self.routeLabel;self.refreshAvailability();self.routeLabel=label;self.onLayoutChange?() }
+                if self.epoch == current { self.busy = false; self.task = nil;self.startedAt=nil;self.refreshAvailability();self.onLayoutChange?() }
             }
-            let status=GooseAIBackend.status()
-            let route=GooseAIBackend.route(mode:mode,purpose:.typedChat,localAvailable:status.local.available,cloudAvailable:status.cloud.available)
             do {
-                if self.session == nil || self.currentRole != role || self.currentTone != sarcasm || self.currentMode != mode || self.currentRoute != route {
-                    let translatedRole=await self.effectiveRole(role,route:route,epoch:current)
+                if self.session == nil || self.currentRole != role || self.currentTone != sarcasm {
+                    let translatedRole=await self.effectiveRole(role,epoch:current)
                     guard self.epoch == current,!Task.isCancelled else{return}
-                    var choice=try GooseAIBackend.makeSession(mode:mode,instructions:Self.instructions(sarcasm:sarcasm,role:translatedRole))
-                    if route != .local && choice.route == .local {
-                        let localRole=await self.effectiveRole(role,route:.local,epoch:current)
-                        guard self.epoch == current,!Task.isCancelled else{return}
-                        choice=try GooseAIBackend.makeSession(mode:.local,instructions:Self.instructions(sarcasm:sarcasm,role:localRole))
-                    }
-                    self.session=choice.session;self.currentRoute=choice.route;self.currentMode=mode
+                    self.session=try GooseAIBackend.makeSession(instructions:Self.instructions(sarcasm:sarcasm,role:translatedRole))
                     self.currentRole=role;self.currentTone=sarcasm
                 }
-                self.routeLabel=self.currentRoute?.label ?? mode.label
             } catch {
                 guard self.epoch == current,!Task.isCancelled else{return}
                 self.messages.append(.init(text:error.localizedDescription,human:false,notice:true))
@@ -221,33 +203,13 @@ struct GooseConversation: Identifiable, Equatable, Codable {
                 try await self.respond(text:text,recent:recent,epoch:current)
             } catch {
                 guard self.epoch == current,!Task.isCancelled else{return}
-                // Only documented transport/quota/availability errors permit
-                // an Auto retry. Refusals, guardrails, unknown errors never do.
-                if Self.permitsLocalFallback(error,mode:mode,route:self.currentRoute),
-                   GooseAIBackend.localStatus().available {
-                    self.messages.append(.init(text:"Apple Cloud временно недоступен. Авто: продолжаю на устройстве.",human:false,notice:true))
-                    self.routeLabel="На устройстве · резерв"
-                    let translatedRole=await self.effectiveRole(role,route:.local,epoch:current)
-                    guard self.epoch == current,!Task.isCancelled else{return}
-                    do {
-                        let fallback=try GooseAIBackend.makeSession(mode:.local,instructions:Self.instructions(sarcasm:sarcasm,role:translatedRole))
-                        self.session=fallback.session;self.currentRoute=fallback.route;self.currentMode=mode
-                        self.currentRole=role;self.currentTone=sarcasm
-                        try await self.respond(text:text,recent:recent,epoch:current)
-                    } catch {
-                        guard self.epoch == current,!Task.isCancelled else{return}
-                        self.messages.append(.init(text:"Локальная резервная модель тоже не смогла ответить.",human:false,notice:true))
-                    }
-                    return
-                }
-                self.messages.append(.init(text:"Выбранная модель не смогла закончить ответ. Попробуй переформулировать запрос. Если диалог стал длинным, очисти его и начни заново.",human:false,notice:true))
+                self.messages.append(.init(text:"Локальная модель не смогла закончить ответ. Попробуй переформулировать запрос. Если диалог стал длинным, очисти его и начни заново.",human:false,notice:true))
             }
-
         }
     }
 
-    private func effectiveRole(_ role:String,route:GooseAIRoute?,epoch current:Int) async ->String {
-        guard route == .local,GooseBrain.containsCyrillic(role),!GooseBrain.supportsRussian() else{return role}
+    private func effectiveRole(_ role:String,epoch current:Int) async ->String {
+        guard GooseBrain.containsCyrillic(role),!GooseBrain.supportsRussian() else{return role}
         if let translated=await GooseBrain.localTranslation(role,from:"ru",to:"en"){return translated}
         if epoch == current,!Task.isCancelled {
             messages.append(.init(text:"Русская настройка роли не поддерживается локальной моделью: установи пакет локального перевода. Сейчас используется обычная роль гуся.",human:false,notice:true))
@@ -256,7 +218,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     }
     private func respond(text:String,recent:String,epoch current:Int) async throws {
         guard epoch == current,!Task.isCancelled,let localSession=session else{return}
-        let needsTranslation = currentRoute == .local && GooseBrain.containsCyrillic(text) && !GooseBrain.supportsRussian()
+        let needsTranslation = GooseBrain.containsCyrillic(text) && !GooseBrain.supportsRussian()
         var prompt=text
         if needsTranslation {
             guard let translated=await GooseBrain.localTranslation(text,from:"ru",to:"en") else {
@@ -267,7 +229,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             prompt=translated
         }
         var recap=recent
-        if currentRoute == .local && !GooseBrain.supportsRussian() && GooseBrain.containsCyrillic(recent) {
+        if !GooseBrain.supportsRussian() && GooseBrain.containsCyrillic(recent) {
             recap=await GooseBrain.localTranslation(recent,from:"ru",to:"en") ?? ""
         }
         guard epoch == current,!Task.isCancelled else{return}
@@ -287,27 +249,6 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             reveal(answer)
         }
     }
-    static func permitsLocalFallback(_ error:Error,mode:GooseAIMode,route:GooseAIRoute?) ->Bool {
-        guard mode == .auto,route == .cloud else{return false}
-        #if compiler(>=6.4)
-        if #available(macOS 27.0,*) {
-            if let pcc=error as? PrivateCloudComputeLanguageModel.Error {
-                switch pcc {
-                case .networkFailure,.quotaLimitReached,.serviceUnavailable:return true
-                @unknown default:return false
-                }
-            }
-            if let model=error as? LanguageModelError {
-                switch model {
-                case .rateLimited,.timeout:return true
-                default:return false
-                }
-            }
-        }
-        #endif
-        return false
-    }
-
     /// Explicit command only; don't infer image creation from an ordinary question.
     static func drawPrompt(_ text:String)->String? {
         let trimmed=text.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -393,18 +334,6 @@ struct GooseConversation: Identifiable, Equatable, Codable {
 
     /// Read-only fixture assertions; never invokes the model or reads user input.
     static func fixtureChecks() -> Bool {
-        #if compiler(>=6.4)
-        if #available(macOS 27.0,*) {
-            let network=PrivateCloudComputeLanguageModel.Error.networkFailure(.init(debugDescription:"fixture"))
-            let quota=PrivateCloudComputeLanguageModel.Error.quotaLimitReached(.init(debugDescription:"fixture"))
-            let safety=LanguageModelError.guardrailViolation(.init(debugDescription:"fixture"))
-            guard permitsLocalFallback(network,mode:.auto,route:.cloud),
-                  permitsLocalFallback(quota,mode:.auto,route:.cloud),
-                  !permitsLocalFallback(network,mode:.cloud,route:.cloud),
-                  !permitsLocalFallback(safety,mode:.auto,route:.cloud),
-                  !permitsLocalFallback(NSError(domain:"fixture",code:1),mode:.auto,route:.cloud) else{return false}
-        }
-        #endif
         return instructions(sarcasm: -1).contains("gentle and sincere") &&
         instructions(sarcasm: 6).contains("delightfully savage") &&
         instructions(sarcasm: 3).contains("no external tools") && instructions(sarcasm:3,role:"a pirate").contains("Goose's character and role: a pirate") && drawPrompt("Нарисуй гуся")=="гуся" && drawPrompt("Please draw a goose")=="a goose" && drawPrompt("Как нарисовать гуся?")==nil
