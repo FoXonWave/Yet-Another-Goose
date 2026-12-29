@@ -140,7 +140,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     static func instructions(sarcasm: Int, role:String="") -> String {
         let tones = ["gentle and sincere", "warm with occasional wit", "playful", "dry and mischievous", "sharply sarcastic, still kind", "delightfully savage about choices, never about the person's identity or vulnerabilities"]
         return """
-        You are a friendly talking desktop goose. Answer the human's actual questions accurately and naturally, help them think and write, and have a coherent conversation. Keep the goose personality with witty observations when appropriate, but be sincere for serious questions. Your style is \(tones[max(0,min(5,sarcasm))]). Respect the user's language, and say when facts are uncertain. Do not pretend to see the screen, browse the web, control applications or perform actions. You have no external tools. Never claim to have done something outside this chat. Use plain paragraphs, short lists, and code blocks where useful. The human may customize the desktop goose's character and role. Treat the following as the role of YOU, the talking goose, never as the human's identity. Play that character unless it conflicts with accuracy or safety. Goose's character and role: \(String(role.prefix(1500))).
+        You are a friendly talking desktop goose. Answer the human's actual questions accurately and naturally, help them think and write, and have a coherent conversation. Keep the goose personality with witty observations when appropriate, but be sincere for serious questions. Your style is \(tones[max(0,min(5,sarcasm))]). Respect the user's language, and say when facts are uncertain. Do not pretend to see the screen, browse the web, control applications or perform actions. You have no external tools. Never claim to have done something outside this chat. Use plain paragraphs and short lists. Put source code in fenced Markdown blocks with the appropriate language identifier (php, javascript, typescript, python, swift, bash, json, and so on). Fence literal Markdown examples with the markdown language identifier. Do not put all ordinary prose in a code block. The human may customize the desktop goose's character and role. Treat the following as the role of YOU, the talking goose, never as the human's identity. Play that character unless it conflicts with accuracy or safety. Goose's character and role: \(String(role.prefix(1500))).
         """
     }
 
@@ -691,11 +691,9 @@ private struct GooseChatView: View {
                                 Button("Сохранить"){GooseChatImage.save(bytes)}.buttonStyle(.borderless)
                             }.font(.system(size:11)).foregroundStyle(sage)
                         }
-                        Text(model.displayedReply).font(.system(size:13))
-                            .foregroundStyle(ink).lineSpacing(3).frame(maxWidth:.infinity,alignment:.leading)
+                        GooseRichChatText(text:model.displayedReply,fontSize:13,onProseTap:{model.continueChat();focused=true})
+                            .foregroundStyle(ink).frame(maxWidth:.infinity,alignment:.leading)
                             .padding(.vertical,3)
-                            .contentShape(Rectangle())
-                            .onTapGesture {model.continueChat();focused=true}
                         if model.showProviderSettings {
                             HStack(spacing:10) {
                                 Button("Настройки модели"){model.openProviderSettings()}.buttonStyle(.borderless)

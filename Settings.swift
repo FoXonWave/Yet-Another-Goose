@@ -2322,10 +2322,9 @@ private struct GooseLevelSlider: View {
                     dateLabel(message.date)
                 }
                 if !message.text.isEmpty {
-                    Text(message.text).font(.system(size: 13))
+                    GooseRichChatText(text:message.text,fontSize:13)
                         .foregroundStyle(GoosePalette.ink)
                         .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let data = message.imagePNG {
