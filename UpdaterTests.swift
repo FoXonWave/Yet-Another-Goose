@@ -64,7 +64,9 @@ struct UpdaterTests {
             let root=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
             let md=try Data(contentsOf:root.appendingPathComponent("update-manifest.json"))
             let sig=try Data(contentsOf:root.appendingPathComponent("update-manifest.sig"))
-            let m=try GooseUpdateManifest.verify(bytes:md,signature:sig,version:GooseUpdateVersion("0.9.0")!)
+            let rawManifest=try JSONDecoder().decode(GooseUpdateManifest.self,from:md)
+            guard let artifactVersion=GooseUpdateVersion(rawManifest.version) else {fatalError("Invalid release version")}
+            let m=try GooseUpdateManifest.verify(bytes:md,signature:sig,version:artifactVersion)
             try m.verifyFile(root.appendingPathComponent(m.asset));passed+=2
             if CommandLine.arguments.count==3 {
                 // Exercise HFS+ read-only mounting, staged code-sign verification,
