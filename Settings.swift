@@ -1092,7 +1092,7 @@ private struct GooseLevelSlider: View {
                 .buttonStyle(.plain).disabled(store.conversations.isEmpty)
             }
             .padding(.vertical, 8)
-            Text("Сохраняются только сообщения из диалога с гусём. Данные наблюдения за экраном сюда не попадают.")
+            Text("Сохраняются только сообщения и изображения из диалога с гусём. Данные наблюдения за экраном сюда не попадают.")
                 .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
             if store.conversations.isEmpty {
@@ -1130,7 +1130,7 @@ private struct GooseLevelSlider: View {
                         Spacer(minLength: 7)
                         dateLabel(conversation.createdAt)
                     }
-                    Text(conversation.messages.last?.text ?? "Нет сообщений")
+                    Text(conversation.messages.last.map { $0.text.isEmpty && $0.imagePNG != nil ? "Изображение" : $0.text } ?? "Нет сообщений")
                         .font(.system(size: 11)).foregroundStyle(GoosePalette.muted).lineLimit(2)
                     Text("Сообщений: \(conversation.messages.count)")
                         .font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.sage)
@@ -1181,15 +1181,16 @@ private struct GooseLevelSlider: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(conversation.messages) { message in
-                        messageBubble(text: message.text, human: message.human, date: message.date)
+                        messageBubble(message)
                     }
                 }
             }
         }
     }
 
-    private func messageBubble(text: String, human: Bool, date: Date) -> some View {
-        HStack(alignment: .top, spacing: 5) {
+    private func messageBubble(_ message: GooseConversationMessage) -> some View {
+        let human = message.human
+        return HStack(alignment: .top, spacing: 5) {
             if human { Spacer(minLength: 24) }
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
@@ -1197,13 +1198,18 @@ private struct GooseLevelSlider: View {
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(GoosePalette.sage)
                     Spacer(minLength: 12)
-                    dateLabel(date)
+                    dateLabel(message.date)
                 }
-                Text(text).font(.system(size: 13))
-                    .foregroundStyle(GoosePalette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !message.text.isEmpty {
+                    Text(message.text).font(.system(size: 13))
+                        .foregroundStyle(GoosePalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let data = message.imagePNG {
+                    conversationImage(data)
+                }
             }
             .padding(12)
             .frame(maxWidth: 440, alignment: .leading)
@@ -1212,6 +1218,42 @@ private struct GooseLevelSlider: View {
             .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(GoosePalette.stroke, lineWidth: 1))
             if !human { Spacer(minLength: 24) }
         }
+    }
+
+    private func conversationImage(_ data: Data) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let image = NSImage(data: data) {
+                Button {
+                    GooseChatImage.open(data)
+                } label: {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 345, maxHeight: 220, alignment: .leading)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Открыть прикреплённое изображение")
+                HStack(spacing: 14) {
+                    Button { GooseChatImage.open(data) } label: {
+                        Label("Открыть", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("Открыть изображение")
+                    Button { GooseChatImage.save(data) } label: {
+                        Label("Сохранить PNG", systemImage: "square.and.arrow.down")
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("Сохранить изображение PNG")
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(GoosePalette.sage)
+            } else {
+                Label("Изображение не удалось открыть", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(GoosePalette.orange)
+            }
+        }
+        .padding(.top, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func dateLabel(_ date: Date) -> some View {
