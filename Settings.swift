@@ -486,8 +486,21 @@ private struct GooseLevelSlider: View {
             .buttonStyle(.plain)
             .accessibilityHint("Открыть список действий")
             Spacer(minLength: 5)
-            Image(systemName: "command").font(.system(size: 10, weight: .medium))
-            Text("G · Закрыть гуся").font(.system(size: 11))
+            Button {
+                model.perform { $0.quit() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "power").font(.system(size: 11, weight: .semibold))
+                    Text("Выйти из приложения").font(.system(size: 11, weight: .semibold))
+                    Text("⌘G").font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(GoosePalette.orange)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(GoosePalette.orangeWash, in: RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Выйти из приложения")
+            .accessibilityHint("Полностью закрыть гуся")
         }
         .foregroundStyle(GoosePalette.muted)
         .padding(.horizontal, 20).padding(.vertical, 12)
