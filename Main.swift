@@ -82,6 +82,7 @@ final class GoosePanel: NSPanel {
     var fxPanel:GoosePanel!
     let fxView=GooseFXView()
     var contextThinking=false
+    var thinkingStage=""
     var actionQueue=GooseActionQueue()
     var pendingActionsCount:Int {actionQueue.count}
     var manualPrankExpires=0.0
@@ -531,13 +532,15 @@ final class GoosePanel: NSPanel {
         }
         let nonce=generation
         activeStarted=Date().timeIntervalSinceReferenceDate
+        contextThinking=true;thinkingStage="Придумываю"
+        if actualUnder {applyLayer(forceFront:true)}
         let theme=["bread crumbs and mischief","being a self-important goose","absurd desktop chaos","a goose pretending to supervise work","unearned confidence","taking a ridiculous break"].randomElement()!
         activeTask=Task{[weak self] in
             guard let self else{return}
             let fake=ScreenContext(app:"Desktop goose",title:tip ? "Free tip (no screen context)":"Free joke (no screen context)",text:(tip ? "Make a practical, helpful goose tip about healthy routines or focus.":"Make a mischievous random goose joke about "+theme)+". Nothing about the user's actual screen or activity is known.")
             let r=await GooseBrain.generate(context:fake,forceMeme:false,spicy:self.spicy,russian:true,tip:tip,sarcasmLevel:self.sarcasmLevel+1,role:self.gooseRole)
             guard self.generation==nonce,!Task.isCancelled else{return}
-            self.activeTask=nil
+            self.activeTask=nil;self.contextThinking=false;self.thinkingStage=""
             self.memeCategory="general computer use"
             let fresh=tip || r.source.contains("Apple Intelligence") ? r:self.randomRemark()
             self.recordResult(fresh.source)
@@ -608,7 +611,7 @@ final class GoosePanel: NSPanel {
         let nonce=generation
         activeStarted=Date().timeIntervalSinceReferenceDate
         if manual,NSWorkspace.shared.frontmostApplication?.processIdentifier==ProcessInfo.processInfo.processIdentifier {NSApp.deactivate()}
-        contextThinking=true
+        contextThinking=true;thinkingStage="Считываю окно"
         if actualUnder {applyLayer(forceFront:true)}
         activeTask=Task{ [weak self] in
             guard let self else{return}
@@ -629,8 +632,10 @@ final class GoosePanel: NSPanel {
                 let hash=(context.app+"\n"+context.title+"\n"+context.text).hashValue
                 if manual || repeatContext || hash != self.lastContextHash {
                     self.lastContextHash=hash
+                    self.thinkingStage="Обдумываю"
                     let r=await GooseBrain.generate(context:context,forceMeme:forceMeme,spicy:self.spicy,russian:true,tip:tip,sarcasmLevel:self.sarcasmLevel+1,role:self.gooseRole)
                     guard self.observing,self.generation==nonce,!Task.isCancelled else{return}
+                    self.thinkingStage="Проверяю окно"
                     if let window,await self.observer.isCurrent(window),self.observing,self.generation==nonce,!Task.isCancelled {
                         self.lastSource=r.source
                         self.memeCategory=r.category
@@ -642,7 +647,7 @@ final class GoosePanel: NSPanel {
                 }
             }
             guard self.generation==nonce else{return}
-            self.activeTask=nil;self.contextThinking=false;self.nextLayer=Date().timeIntervalSinceReferenceDate+20
+            self.activeTask=nil;self.contextThinking=false;self.thinkingStage="";self.nextLayer=Date().timeIntervalSinceReferenceDate+20
 
         }
     }
