@@ -501,14 +501,52 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     }
 }
 
-private struct GooseBubbleTail: Shape {
+/// Shared dialogue geometry: two separated dots, larger toward the card and
+/// smaller toward the projected beak. The tail and its shadow are visual only.
+private enum GooseChatBubbleLayout {
+    static let width:CGFloat=346, padding:CGFloat=8, tailHeight:CGFloat=22, tailWidth:CGFloat=24
+    static let corner:CGFloat=17, tailInset:CGFloat=31
+    static let addedTailRoom:CGFloat=10
+
+    static func placement(anchor:CGPoint,size:CGSize,inside bounds:CGRect)->(frame:CGRect,tailAbove:Bool) {
+        let width=max(0,min(size.width,bounds.width)),height=max(0,min(size.height,bounds.height))
+        let x=min(max(anchor.x-width/2,bounds.minX),bounds.maxX-width)
+        let aboveSpace=bounds.maxY-anchor.y,belowSpace=anchor.y-bounds.minY
+        // Above the goose by default. If it cannot fit, use the side with
+        // more room; the tail remains on the edge facing the goose.
+        let tailAbove=aboveSpace<height && (belowSpace>=height || belowSpace>aboveSpace)
+        let desiredY=tailAbove ? anchor.y-height:anchor.y
+        let y=min(max(desiredY,bounds.minY),bounds.maxY-height)
+        return (CGRect(x:x,y:y,width:width,height:height),tailAbove)
+    }
+    static func tailOffset(anchorX:CGFloat,frame:CGRect)->CGFloat {
+        let limit=max(0,frame.width/2-tailInset)
+        return min(limit,max(-limit,anchorX-frame.midX))
+    }
+    /// Native window coordinates (origin bottom left), excluding all
+    /// transparent padding, rounded corners, shadow and both tail dots.
+    static func bodyRect(frame:CGRect,tailAbove:Bool)->CGRect {
+        CGRect(x:frame.minX+padding,y:frame.minY+padding+(tailAbove ? 0:tailHeight),
+               width:max(0,frame.width-2*padding),height:max(0,frame.height-2*padding-tailHeight))
+    }
+    static func containsBody(_ point:CGPoint,frame:CGRect,tailAbove:Bool)->Bool {
+        let body=bodyRect(frame:frame,tailAbove:tailAbove)
+        guard body.width>0,body.height>0 else{return false}
+        let radius=min(corner,min(body.width,body.height)/2)
+        return NSBezierPath(roundedRect:body,xRadius:radius,yRadius:radius).contains(point)
+    }
+    static func dotRects(in rect:CGRect)->[CGRect] {
+        let center=rect.midX
+        // Match the existing speech balloon (8 and 5 point circles).
+        return [CGRect(x:center-4,y:rect.minY+3,width:8,height:8),
+                CGRect(x:center-0.5,y:rect.minY+14.5,width:5,height:5)]
+    }
+}
+private struct GooseBubbleTail:Shape {
     func path(in rect:CGRect)->Path {
-        var p=Path()
-        p.move(to:CGPoint(x:0,y:0))
-        p.addLine(to:CGPoint(x:rect.width/2,y:rect.height))
-        p.addLine(to:CGPoint(x:rect.width,y:0))
-        p.closeSubpath()
-        return p
+        var path=Path()
+        for dot in GooseChatBubbleLayout.dotRects(in:rect) {path.addEllipse(in:dot)}
+        return path
     }
 }
 private struct GooseChatView: View {
@@ -521,7 +559,9 @@ private struct GooseChatView: View {
     private let green=Color(red:0.87,green:0.91,blue:0.84)
     var body:some View {
         VStack(spacing:0) {
-            if model.tailAbove {GooseBubbleTail().fill(cream).frame(width:24,height:12).rotationEffect(.degrees(180)).offset(x:model.tailOffset)}
+            if model.tailAbove {GooseBubbleTail().fill(cream)
+                .frame(width:GooseChatBubbleLayout.tailWidth,height:GooseChatBubbleLayout.tailHeight)
+                .rotationEffect(.degrees(180)).offset(x:model.tailOffset).allowsHitTesting(false)}
             VStack(alignment:.leading,spacing:8) {
                 HStack(spacing:6) {
                     if !model.composing {
@@ -627,11 +667,14 @@ private struct GooseChatView: View {
                 }
             }
             .padding(12)
-            .background(cream,in:RoundedRectangle(cornerRadius:17))
-            .overlay(RoundedRectangle(cornerRadius:17).strokeBorder(sage.opacity(0.24),lineWidth:1))
-            if !model.tailAbove {GooseBubbleTail().fill(cream).frame(width:24,height:12).offset(x:model.tailOffset)}
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .background(cream,in:RoundedRectangle(cornerRadius:GooseChatBubbleLayout.corner))
+            .overlay(RoundedRectangle(cornerRadius:GooseChatBubbleLayout.corner).strokeBorder(sage.opacity(0.24),lineWidth:1))
+            if !model.tailAbove {GooseBubbleTail().fill(cream)
+                .frame(width:GooseChatBubbleLayout.tailWidth,height:GooseChatBubbleLayout.tailHeight)
+                .offset(x:model.tailOffset).allowsHitTesting(false)}
         }
-        .padding(8)
+        .padding(GooseChatBubbleLayout.padding)
         .shadow(color:ink.opacity(0.16),radius:5,y:2)
         .onAppear{focused=model.composing}
         .onChange(of:model.composing){_,value in focused=value}
@@ -660,39 +703,45 @@ private final class GooseChatPanel:NSPanel {
         return .waitingForInput
     }
     static func frame(anchor:NSPoint,size:NSSize,inside bounds:NSRect)->NSRect {
-        let w=min(size.width,bounds.width), h=min(size.height,bounds.height)
-        let x=min(max(anchor.x-w/2,bounds.minX),bounds.maxX-w)
-        let desiredY = anchor.y+h+4 <= bounds.maxY ? anchor.y+4 : anchor.y-h-4
-        let y=min(max(desiredY,bounds.minY),bounds.maxY-h)
-        return NSRect(x:x,y:y,width:w,height:h)
+        GooseChatBubbleLayout.placement(anchor:anchor,size:size,inside:bounds).frame
     }
     private var intendedHeight:CGFloat {
-        guard let model else{return 154}
-        if model.composing{return 146}
-        if model.isDrawing{return 270}
-        if model.busy{return 120}
-        if model.latestReply?.imagePNG != nil{return 390}
+        // Reserve ten additional points for the separated circles without
+        // changing the actual compact card/canvas dimensions.
+        let extra=GooseChatBubbleLayout.addedTailRoom
+        guard let model else{return 154+extra}
+        if model.composing{return 146+extra}
+        if model.isDrawing{return 270+extra}
+        if model.busy{return 120+extra}
+        if model.latestReply?.imagePNG != nil{return 390+extra}
         let answer=model.latestReply?.text ?? ""
         let paragraph=NSMutableParagraphStyle();paragraph.lineSpacing=3
         let measured=(answer as NSString).boundingRect(with:CGSize(width:300,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:NSFont.systemFont(ofSize:13),.paragraphStyle:paragraph])
-        return min(340,max(148,ceil(measured.height)+116))
+        return min(340,max(148,ceil(measured.height)+116))+extra
     }
     func updateAnchor() {
         guard let window,let app else{return}
         let local=app.goose.beakAnchor
-        let anchor=CGPoint(x:app.position.x+local.x,y:app.position.y+local.y+9*app.sizeFactor)
+        // Keep the card where it was visually, but move the smaller outer
+        // circle closer to the beak than the old triangular tail.
+        let anchor=CGPoint(x:app.position.x+local.x,y:app.position.y+local.y+4*app.sizeFactor)
         let screen=NSScreen.screens.first{$0.visibleFrame.contains(anchor)} ?? NSScreen.main
         guard let bounds=screen?.visibleFrame.insetBy(dx:8,dy:8) else{return}
-        let f=Self.frame(anchor:anchor,size:NSSize(width:346,height:intendedHeight),inside:bounds)
-        if let model {
-            let offset=min(f.width/2-31,max(-f.width/2+31,anchor.x-f.midX))
-            if abs(model.tailOffset-offset)>6 {model.tailOffset=offset}
-            let above=f.midY<anchor.y
-            if model.tailAbove != above {model.tailAbove=above}
-        }
-        if abs(window.frame.minX-f.minX)>6 || abs(window.frame.minY-f.minY)>6 || abs(window.frame.height-f.height)>0.5 {
+        let placement=GooseChatBubbleLayout.placement(anchor:anchor,size:NSSize(width:GooseChatBubbleLayout.width,height:intendedHeight),inside:bounds)
+        let f=placement.frame
+        if abs(window.frame.minX-f.minX)>3 || abs(window.frame.minY-f.minY)>3 ||
+            abs(window.frame.height-f.height)>0.5 || abs(window.frame.width-f.width)>0.5 {
             window.setFrame(f,display:true)
         }
+        if let model {
+            let offset=GooseChatBubbleLayout.tailOffset(anchorX:anchor.x,frame:window.frame)
+            if abs(model.tailOffset-offset)>1.5 {model.tailOffset=offset}
+            if model.tailAbove != placement.tailAbove {model.tailAbove=placement.tailAbove}
+        }
+        // The panel's clear margins and the two tail dots must not capture
+        // clicks from other apps. Preserve an existing click/drag until release.
+        let inside=GooseChatBubbleLayout.containsBody(NSEvent.mouseLocation,frame:window.frame,tailAbove:placement.tailAbove)
+        if NSEvent.pressedMouseButtons==0,window.ignoresMouseEvents==inside {window.ignoresMouseEvents = !inside}
     }
     func open(for app:GooseApp) {
         if let window {NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil);model?.continueChat();return}
@@ -703,7 +752,7 @@ private final class GooseChatPanel:NSPanel {
         }
         app.chatInProgress=true;app.bubble.orderOut(nil);app.bubbleUntil=0;self.app=app
         let model=GooseChatModel(app:app);self.model=model
-        let panel=GooseChatPanel(contentRect:NSRect(x:0,y:0,width:346,height:155),
+        let panel=GooseChatPanel(contentRect:NSRect(x:0,y:0,width:GooseChatBubbleLayout.width,height:155+GooseChatBubbleLayout.addedTailRoom),
                                  styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.backgroundColor = .clear
         panel.isOpaque=false;panel.hasShadow=false;panel.hidesOnDeactivate=false
@@ -723,7 +772,7 @@ private final class GooseChatPanel:NSPanel {
         model?.onLayoutChange=nil;model?.clear();model=nil;window=nil
         app?.chatInProgress=false;app=nil
     }
-    static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false,drawing:Bool=false)->Bool {
+    static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false,drawing:Bool=false,tailAbove:Bool=false,tailOffset:CGFloat=0)->Bool {
         let dir=URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("goose-bubble-preview-"+UUID().uuidString,isDirectory:true)
         defer {try? FileManager.default.removeItem(at:dir)}
         let model=GooseChatModel(app:app,archive:GooseConversationStore(url:dir.appendingPathComponent("fixture.json")),fixtureLocal:true)
@@ -732,7 +781,8 @@ private final class GooseChatPanel:NSPanel {
             model.composing=false
         }
         if drawing {model.fixtureCanvas()}
-        let size=NSSize(width:346,height:drawing ? 270:(reply ? 196:146))
+        model.tailAbove=tailAbove;model.tailOffset=tailOffset
+        let size=NSSize(width:GooseChatBubbleLayout.width,height:(drawing ? 270:(reply ? 196:146))+GooseChatBubbleLayout.addedTailRoom)
         let view=NSHostingView(rootView:GooseChatView(model:model,onClose:{}).frame(width:size.width,height:size.height))
         view.frame=NSRect(origin:.zero,size:size)
         view.appearance=NSAppearance(named:.aqua)
@@ -744,8 +794,24 @@ private final class GooseChatPanel:NSPanel {
     }
     static func fixtureChecks()->Bool {
         let bounds=CGRect(x:-1000,y:-200,width:1000,height:800)
-        let f=frame(anchor:CGPoint(x:-999,y:599),size:NSSize(width:346,height:155),inside:bounds)
-        return bounds.contains(f) && GooseConversationStore.fixtureChecks()
+        let size=CGSize(width:346,height:156)
+        let bottomAnchor=CGPoint(x:-500,y:0),topAnchor=CGPoint(x:-999,y:599)
+        let upper=GooseChatBubbleLayout.placement(anchor:bottomAnchor,size:size,inside:bounds)
+        let lower=GooseChatBubbleLayout.placement(anchor:topAnchor,size:size,inside:bounds)
+        let dots=GooseChatBubbleLayout.dotRects(in:CGRect(x:0,y:0,width:24,height:22))
+        let upperBody=GooseChatBubbleLayout.bodyRect(frame:upper.frame,tailAbove:false)
+        let lowerBody=GooseChatBubbleLayout.bodyRect(frame:lower.frame,tailAbove:true)
+        let tail=GooseChatBubbleLayout.tailOffset(anchorX:topAnchor.x,frame:lower.frame)
+        return bounds.contains(upper.frame) && bounds.contains(lower.frame) &&
+            !upper.tailAbove && lower.tailAbove && upper.frame.minY==bottomAnchor.y &&
+            lower.frame.maxY==topAnchor.y && tail == -(size.width/2-GooseChatBubbleLayout.tailInset) &&
+            dots.count==2 && dots[0].width==8 && dots[1].width==5 && dots[0].maxY<dots[1].minY &&
+            GooseChatBubbleLayout.containsBody(CGPoint(x:upperBody.midX,y:upperBody.midY),frame:upper.frame,tailAbove:false) &&
+            GooseChatBubbleLayout.containsBody(CGPoint(x:lowerBody.midX,y:lowerBody.midY),frame:lower.frame,tailAbove:true) &&
+            !GooseChatBubbleLayout.containsBody(CGPoint(x:upper.frame.midX,y:upper.frame.minY+15),frame:upper.frame,tailAbove:false) &&
+            !GooseChatBubbleLayout.containsBody(CGPoint(x:lower.frame.midX,y:lower.frame.maxY-15),frame:lower.frame,tailAbove:true) &&
+            !GooseChatBubbleLayout.containsBody(CGPoint(x:upperBody.minX+1,y:upperBody.minY+1),frame:upper.frame,tailAbove:false) &&
+            GooseConversationStore.fixtureChecks()
     }
 }
 @MainActor extension GooseApp {
