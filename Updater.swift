@@ -342,6 +342,9 @@ final class GooseUpdater {
     private var busy=false
     private(set) var statusText="Обновления ещё не проверялись"
     var beforeAlert: (() -> Void)?
+    var beforeInstall: ((String,URL) -> Void)?
+    var installFailed: (() -> Void)?
+    private(set) var isInstalling=false
     private(set) var isPresentingAlert=false
     private init() {}
 
@@ -410,13 +413,17 @@ final class GooseUpdater {
                 if Task.isCancelled {try? FileManager.default.removeItem(at:dmg.deletingLastPathComponent());return}
                 let destination=Bundle.main.bundleURL
                 self.statusText="Проверяю установку…"
+                self.isInstalling=true
+                self.beforeInstall?(version.description,destination)
                 do {
                     let backup=try await Task.detached(priority:.utility){
                         try GooseUpdateInstaller.install(dmg,manifest:manifest,destination:destination,oldVersion:current.description)
                     }.value
                     self.statusText="Установлена версия \(version)"
                     self.relaunch(destination:destination,backup:backup,dmg:dmg)
+                    self.isInstalling=false
                 } catch {
+                    self.isInstalling=false;self.installFailed?()
                     self.statusText="Версия \(version) загружена и проверена"
                     let answer=self.alert("Гусь принёс новый дом",error.localizedDescription+"\n\nПодписанный DMG проверен. Перетащи новую версию в Applications и запусти её.",buttons:["Открыть DMG","Позже"])
                     if answer == .alertFirstButtonReturn {

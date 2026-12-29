@@ -131,10 +131,73 @@ final class Goose3DView: NSView {
     var idleRoutineProgress:CGFloat=0
     private var idleYawOffset:CGFloat=0
     private var plumageMaterial:SCNMaterial?
-    static let plumageColors:[UInt32] = [0xffffff,0x969ba2,0xe2be83,0x936849,0x35363b,0x829cb7]
+    private var billMaterial:SCNMaterial?
+    private var lowerBillMaterial:SCNMaterial?
+    private var feetMaterial:SCNMaterial?
+    private var eyeMaterial:SCNMaterial?
+    private var nostrilMaterial:SCNMaterial?
+    private static var patternedPlumage:[Int:CGImage]=[:]
+    static let plumageColors:[UInt32] = [0xffffff,0xd4d7da,0xffd33a,0x938981,0x9d8a70,0x252629]
+    static let plumageNames=["Белый","Светло-серый","Жёлтый","Селезень","Канадский гусь","Чёрный"]
+    // The texture follows the neutral loft's local spine and is skinned
+    // with that single mesh. Its bands remain fixed to the bird while
+    // the head, neck and body bend, never projected in world coordinates.
+    private static func smoothMask(_ edge:Float,_ width:Float,_ t:Float)->Float {
+        let v=max(0,min(1,(t-edge+width)/(2*width)));return v*v*(3-2*v)
+    }
+    private static func rgb(_ hex:UInt32)->SIMD3<Float> {
+        SIMD3(Float((hex>>16)&255),Float((hex>>8)&255),Float(hex&255))/255
+    }
+    static func plumageRGB(index:Int,spine:Float,side:Float)->SIMD3<Float> {
+        func blend(_ a:SIMD3<Float>,_ b:SIMD3<Float>,_ amount:Float)->SIMD3<Float>{a*(1-amount)+b*amount}
+        if index==3 {
+            let body=rgb(0x9b958d),breast=rgb(0x80604a),green=rgb(0x195744),white=rgb(0xf8f5ea)
+            let chest=smoothMask(5.2,0.7,spine)
+            let head=smoothMask(9.08,0.13,spine)
+            let band=smoothMask(8.65,0.10,spine)*(1-smoothMask(9.06,0.10,spine))
+            return blend(blend(blend(body,breast,chest),green,head),white,band)
+        }
+        if index==4 {
+            let tan=rgb(0x98866f),cream=rgb(0xcbbaa2),black=rgb(0x242628),cheek=rgb(0xf4eee0)
+            let underside=1-smoothMask(0.39,0.16,side)
+            let neck=smoothMask(6.70,0.22,spine)
+            let ellipse=pow((spine-11.23)/1.40,2)+pow((side-0.45)/0.35,2)
+            let patch=1-smoothMask(1,0.12,ellipse)
+            return blend(blend(blend(tan,cream,underside*0.85),black,neck),cheek,patch)
+        }
+        return rgb(plumageColors[max(0,min(plumageColors.count-1,index))])
+    }
+    private static func plumageTexture(index:Int)->CGImage? {
+        if let existing=patternedPlumage[index]{return existing}
+        let w=192,h=512;var pixels=[UInt8]();pixels.reserveCapacity(w*h*4)
+        for y in 0..<h {
+            let spine=Float(y)/Float(h-1)*13
+            for x in 0..<w {
+                let c=plumageRGB(index:index,spine:spine,side:Float(x)/Float(w-1))
+                pixels.append(UInt8(clamping:Int((c.x*255).rounded())))
+                pixels.append(UInt8(clamping:Int((c.y*255).rounded())))
+                pixels.append(UInt8(clamping:Int((c.z*255).rounded())))
+                pixels.append(255)
+            }
+        }
+        guard let provider=CGDataProvider(data:Data(pixels) as CFData),
+              let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else{return nil}
+        patternedPlumage[index]=image;return image
+    }
     func setPlumage(index:Int) {
         let i=max(0,min(Self.plumageColors.count-1,index))
-        plumageMaterial?.diffuse.contents=Self.color(Self.plumageColors[i])
+        if (i==3 || i==4),let texture=Self.plumageTexture(index:i){
+            plumageMaterial?.diffuse.contents=texture
+            plumageMaterial?.diffuse.wrapS = .clamp
+            plumageMaterial?.diffuse.wrapT = .clamp
+        }else{plumageMaterial?.diffuse.contents=Self.color(Self.plumageColors[i])}
+        let bill:UInt32=i==3 ? 0xf6d34b : i==4 ? 0x2b2c2d : 0xff8b20
+        let under:UInt32=i==3 ? 0xd5ae32 : i==4 ? 0x202122 : 0xf17d12
+        billMaterial?.diffuse.contents=Self.color(bill);lowerBillMaterial?.diffuse.contents=Self.color(under)
+        feetMaterial?.diffuse.contents=Self.color(i==4 ? 0x333437 : 0xff8b20)
+        eyeMaterial?.diffuse.contents=Self.color(i==5 ? 0xffffff : 0x171b1c)
+        nostrilMaterial?.diffuse.contents=Self.color(i==3 ? 0xa78423 : i==4 ? 0x161719 : 0xd36b16)
         rendererView.needsDisplay=true
     }
     /// Open bill and stretch the neck, driven by the caller in 0...1.
@@ -273,11 +336,12 @@ final class Goose3DView: NSView {
     /// Continuous rounded tube whose local X/Y/Z samples express a true
     /// three-dimensional silhouette. Neighbouring rings share normals.
     private static func loft(_ points: [SIMD3<Float>], radii: [SIMD2<Float>],
-                             sides: Int = 28, material: SCNMaterial) -> SCNGeometry {
+                             sides: Int = 28, material: SCNMaterial, skinUV:Bool=false) -> SCNGeometry {
         precondition(points.count == radii.count && points.count > 1)
         var vertices = [SCNVector3]()
         var normals = [SCNVector3]()
         var indices = [Int32]()
+        var uv=[CGPoint]()
         for j in points.indices {
             let a = points[max(0, j - 1)]
             let b = points[min(points.count - 1, j + 1)]
@@ -299,6 +363,7 @@ final class Goose3DView: NSView {
                 let n = simd_normalize(normal * (co / r0) + binormal * (si / r1))
                 vertices.append(SCNVector3(CGFloat(v.x), CGFloat(v.y), CGFloat(v.z)))
                 normals.append(SCNVector3(CGFloat(n.x), CGFloat(n.y), CGFloat(n.z)))
+                if skinUV {uv.append(CGPoint(x:CGFloat((co+1)/2),y:CGFloat(j)/CGFloat(points.count-1)))}
             }
         }
         for j in 0..<(points.count - 1) {
@@ -312,7 +377,9 @@ final class Goose3DView: NSView {
         }
         // Endcaps are hidden inside the body/head or rounded to fine tips.
         let n = SCNGeometrySource(normals: normals)
-        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), n],
+        var sources=[SCNGeometrySource(vertices:vertices),n]
+        if skinUV{sources.append(SCNGeometrySource(textureCoordinates:uv))}
+        let geometry = SCNGeometry(sources: sources,
                                    elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
         geometry.firstMaterial = material
         return geometry
@@ -397,7 +464,7 @@ final class Goose3DView: NSView {
         points.append(control.last!)
         radii.append(sections.last!)
         spineSample.append(Float(control.count-1))
-        let geometry = Self.loft(points, radii:radii, sides:sides, material:material)
+        let geometry = Self.loft(points, radii:radii, sides:sides, material:material,skinUV:true)
 
         // Bind-pose bones. The eye, bill, mandible and paper attach to
         // HeadPivot; the visible skin shares the same moving head.
@@ -461,6 +528,7 @@ final class Goose3DView: NSView {
         let pupil = Self.material("Small black eye", 0x171b1c)
         pupil.lightingModel = .constant
         let nostril = Self.material("Nostril", 0xd36b16)
+        billMaterial=beakOrange;lowerBillMaterial=lowerOrange;feetMaterial=feetOrange;eyeMaterial=pupil;nostrilMaterial=nostril
 
         world.rootNode.addChildNode(yawRoot)
         yawRoot.name = "FacingRoot"

@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 APP="$PWD/dist/Yet Another Goose.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/Info.plist"
-cp Resources/honk.wav Resources/quack.wav Resources/honk-low.wav Resources/honk-high.wav Resources/SOUND_CREDITS.md "$APP/Contents/Resources/"
+cp Resources/honk.wav Resources/quack.wav Resources/honk-low.wav Resources/honk-high.wav Resources/SOUND_CREDITS.md Resources/Plumage-*.png "$APP/Contents/Resources/"
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -module-cache-path /tmp/context-goose-module-cache GooseAIBackend.swift ExternalProviders.swift ChatGPTProvider.swift ContextProviders.swift Brain.swift ScreenObserver.swift Art.swift Goose3D.swift Antics.swift PublicTrending.swift GooseBehaviour.swift ExtraAntics.swift ActionQueue.swift Settings.swift Updater.swift RichChatText.swift ChatDialog.swift InteractionMenu.swift Main.swift -o /tmp/context-goose-release
 /tmp/context-goose-release --render-preview
 /tmp/context-goose-release --self-test
@@ -27,5 +27,15 @@ for tag,name in [('icp4','icon_16x16.png'),('icp5','icon_32x32.png'),('icp6','ic
 payload=b''.join(chunks)
 Path(sys.argv[1]).write_bytes(b'icns'+struct.pack('>I',len(payload)+8)+payload)
 PYICON
-codesign --force --sign - --timestamp=none "$APP"
+# Apple Developer ID provides a stable designated requirement across releases.
+# Never auto-select a signing identity, especially a work/development identity.
+if [[ -n "${GOOSE_SIGN_IDENTITY:-}" ]]; then
+  if ! security find-identity -v -p codesigning | grep -F ""$GOOSE_SIGN_IDENTITY"" | grep -q 'Developer ID Application:'; then
+    echo "GOOSE_SIGN_IDENTITY must name an installed, valid Developer ID Application certificate." >&2
+    exit 1
+  fi
+  codesign --force --sign "$GOOSE_SIGN_IDENTITY" --options runtime --timestamp "$APP"
+else
+  codesign --force --sign - --timestamp=none "$APP"
+fi
 codesign --verify --deep --strict "$APP"

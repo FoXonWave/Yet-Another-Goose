@@ -669,14 +669,14 @@ private struct GooseLevelSlider: View {
         }
     }
 
-    private let plumageOptions: [(name: String, color: Color)] = [
-        ("Белый", Color(red: 1, green: 1, blue: 1)),
-        ("Серый", Color(red: 150/255, green: 155/255, blue: 162/255)),
-        ("Песочный", Color(red: 226/255, green: 190/255, blue: 131/255)),
-        ("Коричневый", Color(red: 147/255, green: 104/255, blue: 73/255)),
-        ("Чёрный", Color(red: 53/255, green: 54/255, blue: 59/255)),
-        ("Голубой", Color(red: 130/255, green: 156/255, blue: 183/255))
-    ]
+    private var plumageOptions: [(name: String, color: Color)] {
+        zip(Goose3DView.plumageNames,Goose3DView.plumageColors).map { name,hex in
+            (name,Color(red:Double((hex>>16)&255)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255))
+        }
+    }
+    private func plumageImage(_ index:Int)->NSImage? {
+        Bundle.main.url(forResource:"Plumage-\(index)",withExtension:"png").flatMap{NSImage(contentsOf:$0)}
+    }
 
     private var appearance: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -694,8 +694,12 @@ private struct GooseLevelSlider: View {
                         } label: {
                             VStack(spacing: 7) {
                                 ZStack(alignment: .bottomTrailing) {
-                                    Circle().fill(item.color).frame(width: 42, height: 42)
-                                        .overlay { Circle().strokeBorder(GoosePalette.stroke, lineWidth: 1.5) }
+                                    if let modelImage=plumageImage(index){
+                                        Image(nsImage:modelImage).resizable().scaledToFit().frame(width:84,height:64)
+                                    }else{
+                                        Circle().fill(item.color).frame(width:42,height:42)
+                                            .overlay{Circle().strokeBorder(GoosePalette.stroke,lineWidth:1.5)}
+                                    }
                                     if active {
                                         Image(systemName: "checkmark.circle.fill")
                                             .font(.system(size: 17, weight: .semibold))
@@ -704,6 +708,7 @@ private struct GooseLevelSlider: View {
                                     }
                                 }
                                 Text(item.name).font(.system(size: 11, weight: active ? .semibold : .medium))
+                                    .lineLimit(1).minimumScaleFactor(0.74)
                                     .foregroundStyle(GoosePalette.ink)
                             }
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
@@ -736,8 +741,7 @@ private struct GooseLevelSlider: View {
                         ZStack {
                             RoundedRectangle(cornerRadius: 18).fill(GoosePalette.lightSage)
                                 .frame(width: 100, height: 86)
-                            if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
-                               let icon = NSImage(contentsOf: path) {
+                            if let icon = plumageImage(model.state.gooseColorIndex) {
                                 Image(nsImage: icon).resizable().scaledToFit()
                                     .frame(width: min(94, CGFloat(model.state.size) * 0.62),
                                            height: min(84, CGFloat(model.state.size) * 0.62))
@@ -1045,10 +1049,10 @@ private struct GooseLevelSlider: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    toggle("Наблюдение", "Включается вручную на каждый сеанс, обрабатывается на Mac.", model.toggle(\.observing) { $0.toggleObserve() })
+                    toggle("Наблюдение", "Обычный запуск — вручную. После встроенного обновления прежний режим восстановится, если macOS сохранила доступ.", model.toggle(\.observing) { $0.toggleObserve() })
                 }
                 GooseSeparator()
-                GooseSettingRow("Запись экрана", model.state.screenPermission ? "Разрешение macOS выдано." : "Необходим доступ в системных настройках.") {
+                GooseSettingRow("Запись экрана", model.state.screenPermission ? "Разрешение macOS выдано." : "Подтверди доступ в системных настройках. При обновлении ad-hoc сборок macOS может запросить его повторно.") {
                     HStack(spacing: 7) {
                         Circle().fill(model.state.screenPermission ? GoosePalette.sage : GooseObservationStatus.noPermission.color).frame(width: 7, height: 7)
                         Text(model.state.screenPermission ? "Разрешено" : "Нет доступа").font(.system(size: 11, weight: .semibold))

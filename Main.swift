@@ -65,6 +65,44 @@ struct PendingObservationConsent {
         return true
     }
 }
+/// A one-use continuation for an explicitly accepted in-app update only.
+    /// It is not a permission grant and never survives an ordinary reboot.
+struct ObservationUpdateContinuation {
+    static let key="observationUpdateContinuation.v1"
+    static let lifetime:TimeInterval=15*60
+    let version:String
+    let path:String
+    let issuedAt:TimeInterval
+    let scope:Int
+    var storage:[String:Any]{["version":version,"path":path,"issuedAt":issuedAt,"scope":scope]}
+    init(version:String,path:String,issuedAt:TimeInterval,scope:Int){self.version=version;self.path=path;self.issuedAt=issuedAt;self.scope=scope}
+    init?(storage:[String:Any]?) {
+        guard let v=storage?["version"] as? String,GooseUpdateVersion(v) != nil,
+              let p=storage?["path"] as? String,p.hasPrefix("/"),p.count<=2048,
+              let t=storage?["issuedAt"] as? Double,t.isFinite,
+              let s=storage?["scope"] as? Int,(0...1).contains(s) else{return nil}
+        self.init(version:v,path:p,issuedAt:t,scope:s)
+    }
+    enum Decision:Equatable{case discard,restore,needsSystemPermission}
+    func decision(now:TimeInterval,version:String,path:String,scope:Int,granted:Bool)->Decision {
+        let age=now-issuedAt
+        guard age.isFinite,age>=0,age<Self.lifetime,self.version==version,self.path==path,self.scope==scope else{return .discard}
+        return granted ? .restore:.needsSystemPermission
+    }
+    static func fixtureChecks()->Bool{
+        let p="/Applications/Yet Another Goose.app"
+        let ticket=Self(version:"0.20.0",path:p,issuedAt:1000,scope:0)
+        guard let t=Self(storage:ticket.storage) else{return false}
+        return t.decision(now:1005,version:"0.20.0",path:p,scope:0,granted:true) == .restore &&
+            t.decision(now:1005,version:"0.20.0",path:p,scope:0,granted:false) == .needsSystemPermission &&
+            t.decision(now:1005,version:"0.19.0",path:p,scope:0,granted:true) == .discard &&
+            t.decision(now:1005,version:"0.20.0",path:p,scope:1,granted:true) == .discard &&
+            t.decision(now:1005,version:"0.20.0",path:"/tmp/Other.app",scope:0,granted:true) == .discard &&
+            t.decision(now:1900,version:"0.20.0",path:p,scope:0,granted:true) == .discard &&
+            t.decision(now:999,version:"0.20.0",path:p,scope:0,granted:true) == .discard &&
+            Self(storage:nil)==nil
+    }
+}
 struct GooseQueuePreview:Identifiable,Equatable {
     let id:UUID;let title:String;let detail:String;let isManual:Bool
 }
@@ -308,7 +346,10 @@ final class GoosePanel: NSPanel {
         contentPriority=max(0,min(4,prefs.integer(forKey:"contentPriority")))
         if let saved=prefs.array(forKey:"contentPriorities") as? [Int],saved.count==4 {contentPriorities=saved.map{max(0,min(4,$0))}}
         else if (1...4).contains(contentPriority){contentPriorities[contentPriority-1]=3}
-        gooseColorIndex=max(0,min(5,prefs.integer(forKey:"gooseColorIndex")))
+        gooseColorIndex=Self.migratedPlumageIndex(prefs.integer(forKey:"gooseColorIndex"),version:prefs.integer(forKey:"plumagePaletteVersion"))
+        if prefs.integer(forKey:"plumagePaletteVersion")<2 && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}){
+            prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
+        }
         settingsTheme=max(0,min(2,prefs.integer(forKey:"settingsTheme")))
         sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
         GooseAIBackend.migratePreferences(prefs)
@@ -352,6 +393,8 @@ final class GoosePanel: NSPanel {
         }
         if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {
             GooseUpdater.shared.beforeAlert = { [weak self] in self?.closeInteractionMenu();self?.releaseCursor() }
+            GooseUpdater.shared.beforeInstall = { [weak self] version,destination in self?.prepareObservationForUpdate(version:version,path:destination.standardizedFileURL.path) }
+            GooseUpdater.shared.installFailed = { [weak self] in self?.clearObservationUpdateContinuation() }
             GooseUpdater.shared.start()
         }
         aiPreviouslyAvailable=SystemLanguageModel.default.isAvailable
@@ -366,7 +409,8 @@ final class GoosePanel: NSPanel {
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(screenSleep),name:NSWorkspace.sessionDidResignActiveNotification,object:nil)
         // All panels, menu and timer infrastructure are ready before restoring
         // the single pending consent after macOS's permission-triggered relaunch.
-        if restoreObservationPermission(){return}
+        if restoreObservationPermission(){clearObservationUpdateContinuation();return}
+        if restoreObservationAfterUpdate(){return}
         if CommandLine.arguments.contains("--demo") { show(GooseBrain.fallback(demoContext,meme:true,spicy:true),duration:12) }
         else if aiPreviouslyAvailable==false {
             showLocal(GooseRemark(text:"Га! Я тут теперь живу. Правая кнопка мыши на гусе подозрительно полезна… Apple Intelligence пока недоступна.",meme:false,source:"AI недоступна"),duration:12)
@@ -444,6 +488,33 @@ final class GoosePanel: NSPanel {
         add(hidden ? "Показать гуся" : "Спрятать гуся",#selector(toggleHidden),hidden ? "eye":"eye.slash")
         let exitItem=item("Выход",#selector(quit));exitItem.keyEquivalent="g";exitItem.keyEquivalentModifierMask=[.command];m.addItem(exitItem)
     }
+    private func clearObservationUpdateContinuation(){
+        if ordinaryLaunch {prefs.removeObject(forKey:ObservationUpdateContinuation.key);prefs.synchronize()}
+    }
+    private func prepareObservationForUpdate(version:String,path:String){
+        clearObservationUpdateContinuation()
+        guard ordinaryLaunch,observing,!hidden,CGPreflightScreenCaptureAccess(),GooseUpdateVersion(version) != nil else{return}
+        let ticket=ObservationUpdateContinuation(version:version,path:path,issuedAt:Date().timeIntervalSinceReferenceDate,scope:observationScope)
+        prefs.set(ticket.storage,forKey:ObservationUpdateContinuation.key);prefs.synchronize()
+    }
+    @discardableResult private func restoreObservationAfterUpdate()->Bool{
+        guard ordinaryLaunch else{return false}
+        let ticket=ObservationUpdateContinuation(storage:prefs.dictionary(forKey:ObservationUpdateContinuation.key))
+        clearObservationUpdateContinuation() // consume before any action, even if invalid
+        guard let ticket,let version=Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else{return false}
+        switch ticket.decision(now:Date().timeIntervalSinceReferenceDate,version:version,path:Bundle.main.bundleURL.standardizedFileURL.path,scope:observationScope,granted:CGPreflightScreenCaptureAccess()) {
+        case .discard:return false
+        case .restore:
+            // The same approved local scope resumes; external context remains
+            // session-only and must be separately selected again.
+            return activateObservation(reopenSettings:false)
+        case .needsSystemPermission:
+            lastStatus="macOS отозвала доступ после обновления. Включи наблюдение повторно и подтверди запись экрана. До этого снимков нет."
+            openObservationSettings()
+            showLocal(GooseRemark(text:"Га! После обновления macOS снова просит разрешение записи экрана. Я открыл настройки; пока ничего не снимаю.",meme:false,source:"Доступ после обновления"),duration:12)
+            return true
+        }
+    }
     private func clearObservationPermissionPending() {
         pendingObservationConsent=nil
         // Keep the owner's pending grant untouched during synthetic probes.
@@ -509,6 +580,7 @@ final class GoosePanel: NSPanel {
         return true
     }
     @objc func toggleObserve() {
+        clearObservationUpdateContinuation()
         if observing {pause(reason:"Наблюдение на паузе");return}
         if observationPermissionPending {
             clearObservationPermissionPending()
@@ -544,6 +616,7 @@ final class GoosePanel: NSPanel {
         // Changing the approved scope invalidates any pending permission
         // continuation; enabling the new scope requires a fresh request.
         clearObservationPermissionPending()
+        clearObservationUpdateContinuation()
         GooseContextProviderStore.shared.resetToLocal()
         generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
         actionQueue.remove{ $0.action.requiresObservation }
@@ -552,7 +625,8 @@ final class GoosePanel: NSPanel {
         lastStatus=observing ? (scope==0 ? "Активное окно · локально":"Весь экран · локально") : "Наблюдение выключено"
     }
     @objc func screenSleep() {prankEnabled=false;pause(reason:"Пауза: экран спит или сеанс неактивен");clearTracks();honkPlayer?.stop()}
-    func pause(reason:String) {
+    func pause(reason:String,preserveUpdateContinuation:Bool=false) {
+        if !preserveUpdateContinuation {clearObservationUpdateContinuation()}
         GooseContextProviderStore.shared.resetToLocal()
         clearObservationPermissionPending()
         closeInteractionMenu();closeGooseChat();if activeTask != nil || journey != nil {recordResult("Приостановлено")}
@@ -611,8 +685,13 @@ final class GoosePanel: NSPanel {
         contentPriorities[family-1]=value;prefs.set(contentPriorities,forKey:"contentPriorities")
         if frequencyMode==0 {resetContentTimers(now:Date().timeIntervalSinceReferenceDate);resetAutoContentQueue()}
     }
+    static func migratedPlumageIndex(_ index:Int,version:Int)->Int {
+        let i=max(0,min(5,index))
+        if version<2 {return i==4 ? 5 : i==5 ? 0 : i}
+        return i
+    }
     func setGooseColor(_ index:Int){
-        gooseColorIndex=max(0,min(5,index));prefs.set(gooseColorIndex,forKey:"gooseColorIndex")
+        gooseColorIndex=max(0,min(5,index));prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         goose.setPlumage(index:gooseColorIndex)
     }
     func setSettingsTheme(_ theme:Int){settingsTheme=max(0,min(2,theme));prefs.set(settingsTheme,forKey:"settingsTheme")}
@@ -745,7 +824,7 @@ final class GoosePanel: NSPanel {
         }
         guard !hidden else{return}
         if observationPermissionPending && pollObservationPermission(now:now){return}
-        if observing && !CGPreflightScreenCaptureAccess() {pause(reason:"Пауза: разрешение записи экрана отозвано");return}
+        if observing && !CGPreflightScreenCaptureAccess() {pause(reason:"Пауза: разрешение записи экрана отозвано",preserveUpdateContinuation:GooseUpdater.shared.isInstalling);return}
         if observing {observer.refreshForegroundIdentity()}
         let available=SystemLanguageModel.default.isAvailable
         if aiPreviouslyAvailable != available {
@@ -1228,7 +1307,7 @@ final class GoosePanel: NSPanel {
             fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
             let saved=fixture.prefs
             let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==4 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
-            let visuals=GooseSettingsFixture.render(app:fixture)
+            let visuals=GooseSettingsFixture.render(app:fixture) && (0...5).allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil}
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
                 return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1
@@ -1832,6 +1911,7 @@ final class GoosePanel: NSPanel {
             // No real screen content, permission request, or overlay. Synthetic test only.
             var checks=0
             func ensure(_ v:Bool,_ s:String){checks+=1;if !v{fputs("FAIL: \(s)\n",stderr);exit(1)}}
+            ensure(ObservationUpdateContinuation.fixtureChecks(),"one-use version/path/scope/expiry-bound update continuation; OS preflight required")
             ensure(PendingObservationConsent.fixtureChecks(),"one-use screen permission consent, expiry, scope and preflight")
             ensure(!GooseBrain.shouldSkip(bundle:"com.apple.mail",title:"Inbox"),"ordinary app allowed")
             ensure(!GooseBrain.shouldSkip(bundle:"browser",title:"Sign in"),"sign-in title allowed")
@@ -1971,6 +2051,11 @@ final class GoosePanel: NSPanel {
             ensure(GooseChatGPT.fixtureChecks(),"official OAuth PKCE, JWT, scope, SSE and credential safety fixtures")
             ensure(GooseExternalContext.fixtureChecks(),"external context payload only fixed tags; response privacy validation")
             ensure(GooseApp.clampSoundVolume(-1)==0 && GooseApp.clampSoundVolume(2)==1 && GooseApp.clampSoundVolume(0.42)==0.42 && GooseApp.clampSoundVolume(.nan)==1,"safe master sound volume bounds")
+            ensure((0...5).map{GooseApp.migratedPlumageIndex($0,version:1)} == [0,1,2,3,5,0] && (0...5).map{GooseApp.migratedPlumageIndex($0,version:2)} == Array(0...5),"old black preserved and removed blue returns to white")
+            let mallardHead=Goose3DView.plumageRGB(index:3,spine:11,side:0.5),mallardRing=Goose3DView.plumageRGB(index:3,spine:8.86,side:0.5),mallardBody=Goose3DView.plumageRGB(index:3,spine:3,side:0.5)
+            ensure(mallardHead.y>mallardHead.x*2 && mallardRing.x>0.9 && mallardRing.y>0.9 && mallardBody.x>0.5,"mallard green head, white ring and gray-brown body")
+            let canadaNeck=Goose3DView.plumageRGB(index:4,spine:8,side:0.5),canadaCheek=Goose3DView.plumageRGB(index:4,spine:11.23,side:0.45)
+            ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==6,"Canada goose black neck and white cheeks")
             ensure(GooseIdleMotion.fixtureChecks(),"five bounded rare idle bone animations")
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
