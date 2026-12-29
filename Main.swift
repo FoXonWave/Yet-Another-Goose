@@ -1134,13 +1134,21 @@ final class GoosePanel: NSPanel {
                 let mock=await GooseChatGPT.mockFixtureChecks()
                 let callback=await GooseChatGPT.loopbackFixtureChecks()
                 let generic=GooseProviderStore.fixtureChecks()
+                let discovery=await GooseProviderStore.modelDiscoveryFixtureChecks()
                 let context=GooseExternalContext.fixtureChecks()
                 let contextSelection=await GooseExternalContext.selectionFixtureChecks()
-                let output="PROVIDERS_\(sync && mock && callback && generic && context && contextSelection ? "OK":"FAIL"): oauth=\(sync), mockResponses=\(mock), loopback=\(callback), generic=\(generic), context=\(context), contextSelection=\(contextSelection)"
+                let output="PROVIDERS_\(sync && mock && callback && generic && discovery && context && contextSelection ? "OK":"FAIL"): oauth=\(sync), mockResponses=\(mock), loopback=\(callback), generic=\(generic), discovery=\(discovery), context=\(context), contextSelection=\(contextSelection)"
                 try? output.write(to:URL(fileURLWithPath:"/tmp/goose-v15-provider-fixtures.txt"),atomically:true,encoding:.utf8)
                 app.terminate(nil)
             }
             app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-playground") {
+            app.setActivationPolicy(.prohibited)
+            let passed=GooseChatModel.playgroundFixtureChecks()
+            let output="PLAYGROUND_\(passed ? "OK":"FAIL"): native window, close, cancel, reopen, clear, PNG import, provider styles, system theme"
+            try? output.write(to:URL(fileURLWithPath:"/tmp/goose-playground-fixture.txt"),atomically:true,encoding:.utf8)
+            return
         }
         if CommandLine.arguments.contains("--probe-local-ai") {
             app.setActivationPolicy(.prohibited)
@@ -1801,6 +1809,7 @@ final class GoosePanel: NSPanel {
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
             ensure(GooseConversationStore.fixtureChecks(),"legacy archive and image attachment roundtrip")
+            ensure(GooseRichTextFixtures.failures().isEmpty,"Markdown/code source preservation, lexer and preview safety")
             print("PASS \(checks)/\(checks); \(GooseBrain.availabilityText())")
             return
         }
