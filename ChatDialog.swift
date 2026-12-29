@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 import FoundationModels
+import ImagePlayground
+import ImageIO
+import UniformTypeIdentifiers
 
 // Only explicit chat text and genuine model replies enter this archive.
 // It does not contain observations, inferred context, prompts or notices.
@@ -9,8 +12,9 @@ struct GooseConversationMessage: Identifiable, Equatable, Codable {
     let date: Date
     let text: String
     let human: Bool
-    init(id:UUID=UUID(), date:Date=Date(), text:String, human:Bool) {
-        self.id=id; self.date=date; self.text=text; self.human=human
+    let imagePNG:Data?
+    init(id:UUID=UUID(), date:Date=Date(), text:String, human:Bool, imagePNG:Data?=nil) {
+        self.id=id; self.date=date; self.text=text; self.human=human;self.imagePNG=imagePNG
     }
 }
 struct GooseConversation: Identifiable, Equatable, Codable {
@@ -56,10 +60,10 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         _=save([conv]+conversations)
         return id
     }
-    @discardableResult func append(_ id:UUID,text:String,human:Bool)->Bool {
+    @discardableResult func append(_ id:UUID,text:String,human:Bool,imagePNG:Data?=nil)->Bool {
         guard let i=conversations.firstIndex(where:{$0.id==id}) else{return false}
         var next=conversations
-        next[i].messages.append(GooseConversationMessage(text:text,human:human))
+        next[i].messages.append(GooseConversationMessage(text:text,human:human,imagePNG:imagePNG))
         return save(next)
     }
     func delete(_ id:UUID) {_=save(conversations.filter{$0.id != id})}
@@ -76,6 +80,13 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         guard reloaded.conversations.count==1,
               reloaded.conversations.first?.messages.map({$0.text})==["Synthetic question","Synthetic answer"],
               reloaded.conversations.first?.messages.map({$0.human})==[true,false] else{return false}
+        // Old archives omit imagePNG; synthesized Optional decoding accepts them.
+        let oldJSON=#"[{"id":"\#(UUID().uuidString)","createdAt":0,"title":"Old","messages":[{"id":"\#(UUID().uuidString)","date":0,"text":"text","human":true}]}]"#
+        guard let legacy=try? JSONDecoder().decode([GooseConversation].self,from:Data(oldJSON.utf8)),legacy.first?.messages.first?.imagePNG==nil else{return false}
+        // Synthetic pixel fixture verifies binary attachments persist and delete.
+        guard let pixel=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ZkAAAAASUVORK5CYII="),
+              reloaded.append(id,text:"Synthetic image",human:false,imagePNG:pixel),
+              GooseConversationStore(url:url).conversations.first?.messages.last?.imagePNG==pixel else{return false}
         reloaded.delete(id)
         return GooseConversationStore(url:url).conversations.isEmpty
     }
@@ -89,11 +100,16 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         let text: String
         let human: Bool
         let notice: Bool
+        var imagePNG:Data?=nil
     }
 
     @Published var messages: [Message] = []
     @Published var draft = ""
     @Published var composing=true
+    @Published var imageSheetPresented=false
+    @Published var imageConcept=""
+    @Published var generationStage="Думает"
+    @Published var startedAt:Date?
     @Published var tailOffset:CGFloat=0
     @Published var tailAbove=false
     var onLayoutChange:(()->Void)?
@@ -101,15 +117,18 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     private let archive:GooseConversationStore
     @Published private(set) var busy = false
     @Published private(set) var status = GooseBrain.availabilityText()
+    @Published private(set) var routeLabel="На устройстве"
     @Published private(set) var available = SystemLanguageModel.default.isAvailable
     private var task: Task<Void, Never>?
     private var session: LanguageModelSession?
     private var currentRole=""
     private var currentTone = -1
+    private var currentRoute:GooseAIRoute?
+    private var currentMode:GooseAIMode?
     private var epoch = 0
     private weak var app: GooseApp?
 
-    init(app:GooseApp, archive:GooseConversationStore? = nil) {self.app=app; self.archive=archive ?? .shared}
+    init(app:GooseApp, archive:GooseConversationStore? = nil) {self.app=app; self.archive=archive ?? .shared;refreshAvailability()}
 
     static func instructions(sarcasm: Int, role:String="") -> String {
         let tones = ["gentle and sincere", "warm with occasional wit", "playful", "dry and mischievous", "sharply sarcastic, still kind", "delightfully savage about choices, never about the person's identity or vulnerabilities"]
@@ -119,14 +138,22 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     }
 
     func refreshAvailability() {
-        available = SystemLanguageModel.default.isAvailable
-        status = GooseBrain.availabilityText()
+        let mode=app?.aiMode ?? .local
+        let state=GooseAIBackend.status()
+        available=state.available(for:mode)
+        switch mode {
+        case .local: status=state.local.detail;routeLabel=GooseAIRoute.local.label
+        case .cloud: status=state.cloud.detail;routeLabel=GooseAIRoute.cloud.label
+        case .auto:
+            status=state.cloud.available ? state.cloud.detail:state.local.detail
+            routeLabel=state.cloud.available ? GooseAIRoute.cloud.label:GooseAIRoute.local.label
+        }
     }
 
     func clear() {
         epoch += 1
-        task?.cancel(); task = nil; session = nil
-        messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=nil
+        task?.cancel(); task = nil; session = nil;currentRoute=nil;currentMode=nil
+        messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=nil;imageSheetPresented=false;imageConcept="";startedAt=nil
         refreshAvailability();onLayoutChange?()
     }
 
@@ -138,16 +165,20 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         else {conversationID=archive.begin(text)}
         messages.append(Message(text:text,human:true,notice:false))
         onLayoutChange?()
+        if let prompt=Self.drawPrompt(text) {
+            beginDrawing(prompt)
+            return
+        }
         refreshAvailability()
         guard available else {
-            messages.append(Message(text: "Сейчас я не могу ответить через Apple Intelligence. \(status). Проверь «Системные настройки → Apple Intelligence и Siri», а затем попробуй ещё раз. Это сообщение о состоянии, не ответ AI.", human: false, notice: true))
+            messages.append(Message(text: "Сейчас выбранная модель недоступна. \(status) Это сообщение о состоянии, не ответ AI.", human: false, notice: true))
             onLayoutChange?(); return
         }
         guard text.count <= 6000 else {
             messages.append(Message(text: "Сообщение слишком длинное для локальной модели. Раздели его на части до 6000 символов.", human: false, notice: true))
             onLayoutChange?(); return
         }
-        busy = true;onLayoutChange?()
+        busy = true;startedAt=Date();generationStage="Думает";onLayoutChange?()
         let current = epoch
         // Retain the most recent explicit turns as a bounded reminder. The
         // model's session still carries its own context, but a clear recap
@@ -157,69 +188,183 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         }.joined(separator:"\n")
         let sarcasm = app?.sarcasmLevel ?? 2
         let role = app?.gooseRole ?? ""
+        let mode=app?.aiMode ?? .local
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.epoch == current { self.busy = false; self.task = nil; self.refreshAvailability();self.onLayoutChange?() }
+                if self.epoch == current { self.busy = false; self.task = nil;self.startedAt=nil; let label=self.routeLabel;self.refreshAvailability();self.routeLabel=label;self.onLayoutChange?() }
             }
-            let needsTranslation = GooseBrain.containsCyrillic(text) && !GooseBrain.supportsRussian()
-            var prompt = text
-            if needsTranslation {
-                guard let translated = await GooseBrain.localTranslation(text, from: "ru", to: "en") else {
-                    guard self.epoch == current, !Task.isCancelled else { return }
-                    self.messages.append(Message(text: "Локальная модель не поддерживает русский язык, а пакет локального перевода не установлен. Можно написать по-английски или установить русский и английский пакеты в настройках macOS. Никакие данные не отправлены наружу.", human: false, notice: true))
+            let status=GooseAIBackend.status()
+            let route=GooseAIBackend.route(mode:mode,purpose:.typedChat,localAvailable:status.local.available,cloudAvailable:status.cloud.available)
+            do {
+                if self.session == nil || self.currentRole != role || self.currentTone != sarcasm || self.currentMode != mode || self.currentRoute != route {
+                    let translatedRole=await self.effectiveRole(role,route:route,epoch:current)
+                    guard self.epoch == current,!Task.isCancelled else{return}
+                    var choice=try GooseAIBackend.makeSession(mode:mode,instructions:Self.instructions(sarcasm:sarcasm,role:translatedRole))
+                    if route != .local && choice.route == .local {
+                        let localRole=await self.effectiveRole(role,route:.local,epoch:current)
+                        guard self.epoch == current,!Task.isCancelled else{return}
+                        choice=try GooseAIBackend.makeSession(mode:.local,instructions:Self.instructions(sarcasm:sarcasm,role:localRole))
+                    }
+                    self.session=choice.session;self.currentRoute=choice.route;self.currentMode=mode
+                    self.currentRole=role;self.currentTone=sarcasm
+                }
+                self.routeLabel=self.currentRoute?.label ?? mode.label
+            } catch {
+                guard self.epoch == current,!Task.isCancelled else{return}
+                self.messages.append(.init(text:error.localizedDescription,human:false,notice:true))
+                return
+            }
+            do {
+                try await self.respond(text:text,recent:recent,epoch:current)
+            } catch {
+                guard self.epoch == current,!Task.isCancelled else{return}
+                // Only documented transport/quota/availability errors permit
+                // an Auto retry. Refusals, guardrails, unknown errors never do.
+                if Self.permitsLocalFallback(error,mode:mode,route:self.currentRoute),
+                   GooseAIBackend.localStatus().available {
+                    self.messages.append(.init(text:"Apple Cloud временно недоступен. Авто: продолжаю на устройстве.",human:false,notice:true))
+                    self.routeLabel="На устройстве · резерв"
+                    let translatedRole=await self.effectiveRole(role,route:.local,epoch:current)
+                    guard self.epoch == current,!Task.isCancelled else{return}
+                    do {
+                        let fallback=try GooseAIBackend.makeSession(mode:.local,instructions:Self.instructions(sarcasm:sarcasm,role:translatedRole))
+                        self.session=fallback.session;self.currentRoute=fallback.route;self.currentMode=mode
+                        self.currentRole=role;self.currentTone=sarcasm
+                        try await self.respond(text:text,recent:recent,epoch:current)
+                    } catch {
+                        guard self.epoch == current,!Task.isCancelled else{return}
+                        self.messages.append(.init(text:"Локальная резервная модель тоже не смогла ответить.",human:false,notice:true))
+                    }
                     return
                 }
-                prompt = translated
+                self.messages.append(.init(text:"Выбранная модель не смогла закончить ответ. Попробуй переформулировать запрос. Если диалог стал длинным, очисти его и начни заново.",human:false,notice:true))
             }
-            guard self.epoch == current, !Task.isCancelled else { return }
-            if self.session == nil || self.currentRole != role || self.currentTone != sarcasm {
-                self.currentRole=role;self.currentTone=sarcasm
-                self.session = LanguageModelSession(model: SystemLanguageModel.default, instructions: Self.instructions(sarcasm: sarcasm,role:role))
-            }
-            let localSession = self.session!
-            var recap=recent
-            if !recent.isEmpty && needsTranslation {
-                recap = await GooseBrain.localTranslation(recent,from:"ru",to:"en") ?? ""
-            }
-            guard self.epoch == current, !Task.isCancelled else { return }
-            let request=(recap.isEmpty ? "" : "Use these actual previous turns to resolve references and remembered facts. Answer the latest question, not the previous messages.\n<previous-turns>\n"+recap+"\n</previous-turns>\nLatest question:\n") + prompt
-            do {
-                let reply = try await localSession.respond(
-                    to: needsTranslation ? "Answer in English; the answer will be translated locally. \n\n" + request : request,
-                    options: GenerationOptions(temperature: 0.7, maximumResponseTokens: 900)
-                )
-                var answer = reply.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if needsTranslation {
-                    if let translated = await GooseBrain.localTranslation(answer, from: "en", to: "ru") {
-                        answer = translated
-                    } else {
-                        answer += "\n\n[Локальный перевод ответа недоступен.]"
-                    }
-                }
-                guard self.epoch == current, !Task.isCancelled else { return }
-                if answer.isEmpty {
-                    self.messages.append(Message(text: "Гусь не получил ответа от модели. Попробуй переформулировать вопрос.", human: false, notice: true))
-                } else {
-                    self.messages.append(Message(text:answer,human:false,notice:false))
-                    if let id=self.conversationID {_=self.archive.append(id,text:answer,human:false)}
-                }
-            } catch {
-                guard self.epoch == current, !Task.isCancelled else { return }
-                self.messages.append(Message(text: "Локальная модель не смогла закончить ответ. Попробуй переформулировать запрос. Если диалог стал длинным, очисти его и начни заново.", human: false, notice: true))
-            }
+
         }
     }
 
+    private func effectiveRole(_ role:String,route:GooseAIRoute?,epoch current:Int) async ->String {
+        guard route == .local,GooseBrain.containsCyrillic(role),!GooseBrain.supportsRussian() else{return role}
+        if let translated=await GooseBrain.localTranslation(role,from:"ru",to:"en"){return translated}
+        if epoch == current,!Task.isCancelled {
+            messages.append(.init(text:"Русская настройка роли не поддерживается локальной моделью: установи пакет локального перевода. Сейчас используется обычная роль гуся.",human:false,notice:true))
+        }
+        return ""
+    }
+    private func respond(text:String,recent:String,epoch current:Int) async throws {
+        guard epoch == current,!Task.isCancelled,let localSession=session else{return}
+        let needsTranslation = currentRoute == .local && GooseBrain.containsCyrillic(text) && !GooseBrain.supportsRussian()
+        var prompt=text
+        if needsTranslation {
+            guard let translated=await GooseBrain.localTranslation(text,from:"ru",to:"en") else {
+                guard epoch == current,!Task.isCancelled else{return}
+                messages.append(.init(text:"Локальная модель не поддерживает русский язык, а пакет локального перевода не установлен. Можно написать по-английски или установить русский и английский пакеты в настройках macOS.",human:false,notice:true))
+                return
+            }
+            prompt=translated
+        }
+        var recap=recent
+        if currentRoute == .local && !GooseBrain.supportsRussian() && GooseBrain.containsCyrillic(recent) {
+            recap=await GooseBrain.localTranslation(recent,from:"ru",to:"en") ?? ""
+        }
+        guard epoch == current,!Task.isCancelled else{return}
+        generationStage="Генерирует ответ"
+        let request=(recap.isEmpty ? "" : "Use these actual previous turns to resolve references and remembered facts. Answer the latest question, not the previous messages.\n<previous-turns>\n"+recap+"\n</previous-turns>\nLatest question:\n")+prompt
+        let reply=try await localSession.respond(to:needsTranslation ? "Answer in English; the answer will be translated locally. \n\n"+request:request,options:GenerationOptions(temperature:0.7,maximumResponseTokens:900))
+        var answer=reply.content.trimmingCharacters(in:.whitespacesAndNewlines)
+        if needsTranslation {
+            if let translated=await GooseBrain.localTranslation(answer,from:"en",to:"ru"){answer=translated}
+            else {answer+="\n\n[Локальный перевод ответа недоступен.]"}
+        }
+        guard epoch == current,!Task.isCancelled else{return}
+        if answer.isEmpty {messages.append(.init(text:"Гусь не получил ответа от модели. Попробуй переформулировать вопрос.",human:false,notice:true))}
+        else {
+            messages.append(.init(text:answer,human:false,notice:false))
+            if let id=conversationID {_=archive.append(id,text:answer,human:false)}
+        }
+    }
+    static func permitsLocalFallback(_ error:Error,mode:GooseAIMode,route:GooseAIRoute?) ->Bool {
+        guard mode == .auto,route == .cloud else{return false}
+        #if compiler(>=6.4)
+        if #available(macOS 27.0,*) {
+            if let pcc=error as? PrivateCloudComputeLanguageModel.Error {
+                switch pcc {
+                case .networkFailure,.quotaLimitReached,.serviceUnavailable:return true
+                @unknown default:return false
+                }
+            }
+            if let model=error as? LanguageModelError {
+                switch model {
+                case .rateLimited,.timeout:return true
+                default:return false
+                }
+            }
+        }
+        #endif
+        return false
+    }
+
+    /// Explicit command only; don't infer image creation from an ordinary question.
+    static func drawPrompt(_ text:String)->String? {
+        let trimmed=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        let regex=try! NSRegularExpression(pattern:#"(?i)^(?:пожалуйста[,\s]+|please[,\s]+)?(?:нарисуй(?:те)?|изобрази(?:те)?|сгенерируй(?:те)?\s+(?:картинку|изображение|иллюстрацию)|создай(?:те)?\s+(?:картинку|изображение|иллюстрацию)|draw|generate\s+(?:an?\s+)?(?:image|picture|illustration)|create\s+(?:an?\s+)?(?:image|picture|illustration))(?=\s|[,:.!?—–-]|$)"#)
+        guard let match=regex.firstMatch(in:trimmed,range:NSRange(trimmed.startIndex...,in:trimmed)),
+              let range=Range(match.range,in:trimmed) else{return nil}
+        return String(trimmed[range.upperBound...]).trimmingCharacters(in:CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:",:—–-.!?")))
+    }
+    private func beginDrawing(_ prompt:String) {
+        guard !prompt.isEmpty else {
+            messages.append(.init(text:"Что именно нарисовать? Добавь описание после слова «Нарисуй».",human:false,notice:true))
+            onLayoutChange?();return
+        }
+        guard ImagePlaygroundViewController.isAvailable else {
+            messages.append(.init(text:"Image Playground сейчас недоступен на этом Mac. Проверь Apple Intelligence в системных настройках. Изображение не создано, данные не отправлены другому поставщику.",human:false,notice:true))
+            onLayoutChange?();return
+        }
+        imageConcept=String(prompt.prefix(2000))
+        busy=true;startedAt=Date();generationStage="Apple Image Playground";routeLabel="Apple Image Playground"
+        onLayoutChange?()
+        imageSheetPresented=true
+    }
+    func drawingCompleted(_ url:URL) {
+        guard busy,!imageConcept.isEmpty else{return}
+        imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
+        if let image=GooseChatImage.png(from:url) {
+            let caption="Готово! Создано в Apple Image Playground."
+            messages.append(.init(text:caption,human:false,notice:false,imagePNG:image))
+            if let id=conversationID {_=archive.append(id,text:caption,human:false,imagePNG:image)}
+        } else {
+            messages.append(.init(text:"Image Playground вернул изображение, но прочитать его не удалось. Файл не сохранён.",human:false,notice:true))
+        }
+        onLayoutChange?()
+    }
+    func drawingCancelled() {
+        guard !imageConcept.isEmpty else{return}
+        imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
+        messages.append(.init(text:"Создание изображения отменено.",human:false,notice:true));onLayoutChange?()
+    }
     var archiveStatus:String? {archive.storageError}
     var latestReply:Message? {messages.last(where:{ !$0.human })}
     func continueChat() {guard !busy else{return};composing=true;onLayoutChange?()}
 
     /// Read-only fixture assertions; never invokes the model or reads user input.
     static func fixtureChecks() -> Bool {
-        instructions(sarcasm: -1).contains("gentle and sincere") &&
+        #if compiler(>=6.4)
+        if #available(macOS 27.0,*) {
+            let network=PrivateCloudComputeLanguageModel.Error.networkFailure(.init(debugDescription:"fixture"))
+            let quota=PrivateCloudComputeLanguageModel.Error.quotaLimitReached(.init(debugDescription:"fixture"))
+            let safety=LanguageModelError.guardrailViolation(.init(debugDescription:"fixture"))
+            guard permitsLocalFallback(network,mode:.auto,route:.cloud),
+                  permitsLocalFallback(quota,mode:.auto,route:.cloud),
+                  !permitsLocalFallback(network,mode:.cloud,route:.cloud),
+                  !permitsLocalFallback(safety,mode:.auto,route:.cloud),
+                  !permitsLocalFallback(NSError(domain:"fixture",code:1),mode:.auto,route:.cloud) else{return false}
+        }
+        #endif
+        return instructions(sarcasm: -1).contains("gentle and sincere") &&
         instructions(sarcasm: 6).contains("delightfully savage") &&
-        instructions(sarcasm: 3).contains("no external tools")
+        instructions(sarcasm: 3).contains("no external tools") && drawPrompt("Нарисуй гуся")=="гуся" && drawPrompt("Please draw a goose")=="a goose" && drawPrompt("Как нарисовать гуся?")==nil
     }
 }
 
@@ -248,6 +393,9 @@ private struct GooseChatView: View {
                 HStack(spacing:6) {
                     Text("🪿").font(.system(size:17))
                     Text(model.busy ? "Гусь думает…" : model.composing ? "Поболтаем?" : "Гусь").font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(ink)
+                    if !model.busy && !model.composing {
+                        Text(model.routeLabel).font(.system(size:9)).foregroundStyle(sage).lineLimit(1)
+                    }
                     Spacer()
                     Button {model.clear();focused=true} label:{Image(systemName:"arrow.counterclockwise").frame(width:24,height:24)}
                         .buttonStyle(.plain).foregroundStyle(sage).help("Новая беседа")
@@ -270,21 +418,38 @@ private struct GooseChatView: View {
                     }
                     HStack(spacing:4) {
                         Image(systemName:"lock.shield")
-                        Text(model.archiveStatus ?? "Локально · сохраняется в «Беседах»")
+                        Text(model.archiveStatus ?? model.routeLabel+" · «Беседы»")
                     }.font(.system(size:10)).foregroundStyle(sage)
                 } else if model.busy {
                     HStack(spacing:9) {
                         ProgressView().controlSize(.small)
-                        Text("Га… минутку.").font(.system(size:13)).foregroundStyle(sage)
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(model.generationStage+"…").font(.system(size:13)).foregroundStyle(sage)
+                            if let started=model.startedAt {
+                                TimelineView(.periodic(from:.now,by:1)) { ctx in
+                                    Text("\(model.generationStage == "Apple Image Playground" ? "Apple Image Playground":model.routeLabel) · \(max(0,Int(ctx.date.timeIntervalSince(started)))) сек.").font(.system(size:10)).foregroundStyle(sage)
+                                }
+                            }
+                        }
                         Spacer()
                     }.padding(8)
                 } else {
                     ScrollView {
+                        VStack(alignment:.leading,spacing:8) {
+                        if let bytes=model.latestReply?.imagePNG,let art=NSImage(data:bytes) {
+                            Image(nsImage:art).resizable().scaledToFit()
+                                .frame(maxWidth:.infinity,maxHeight:230).clipShape(RoundedRectangle(cornerRadius:10))
+                            HStack(spacing:10) {
+                                Button("Открыть"){GooseChatImage.open(bytes)}.buttonStyle(.borderless)
+                                Button("Сохранить"){GooseChatImage.save(bytes)}.buttonStyle(.borderless)
+                            }.font(.system(size:11)).foregroundStyle(sage)
+                        }
                         Text(model.latestReply?.text ?? "Га-га!").font(.system(size:13))
                             .foregroundStyle(ink).lineSpacing(3).frame(maxWidth:.infinity,alignment:.leading)
                             .padding(.vertical,3)
                             .contentShape(Rectangle())
                             .onTapGesture {model.continueChat();focused=true}
+                        }.frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:.infinity)
                     Button {model.continueChat();focused=true} label:{
                         HStack(spacing:5) {Image(systemName:"bubble.left");Text("Продолжить беседу");Spacer();Image(systemName:"arrow.turn.down.right")}
@@ -301,6 +466,8 @@ private struct GooseChatView: View {
         .shadow(color:ink.opacity(0.16),radius:5,y:2)
         .onAppear{focused=model.composing}
         .onChange(of:model.composing){_,value in focused=value}
+        .imagePlaygroundSheet(isPresented:$model.imageSheetPresented,concepts:[.text(model.imageConcept)],onCompletion:{url in model.drawingCompleted(url)},onCancellation:{model.drawingCancelled()})
+        .imagePlaygroundGenerationStyle(.illustration,in:[.illustration,.animation,.sketch])
     }
 }
 private final class GooseChatPanel:NSPanel {
@@ -326,7 +493,8 @@ private final class GooseChatPanel:NSPanel {
     private var intendedHeight:CGFloat {
         guard let model else{return 154}
         if model.composing{return 155}
-        if model.busy{return 100}
+        if model.busy{return 120}
+        if model.latestReply?.imagePNG != nil{return 390}
         let answer=model.latestReply?.text ?? ""
         let paragraph=NSMutableParagraphStyle();paragraph.lineSpacing=3
         let measured=(answer as NSString).boundingRect(with:CGSize(width:300,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:NSFont.systemFont(ofSize:13),.paragraphStyle:paragraph])
@@ -408,4 +576,29 @@ private final class GooseChatPanel:NSPanel {
     func updateGooseChatAnchor(){GooseChatController.shared.updateAnchor()}
     var gooseChatIsVisible:Bool{GooseChatController.shared.isVisible}
     var gooseChatIsThinking:Bool{GooseChatController.shared.isThinking}
+}
+
+/// Converts only the system's returned image URL to a bounded PNG. No user-file
+/// paths are stored; image bytes live inside the already-private JSON archive.
+@MainActor enum GooseChatImage {
+    static func png(from url:URL)->Data? {
+        guard url.isFileURL,let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1200,kCGImageSourceCreateThumbnailWithTransform:true]
+        guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
+              let png=NSBitmapImageRep(cgImage:cg).representation(using:.png,properties:[:]),
+              png.count<=12*1024*1024 else{return nil}
+        return png
+    }
+    private static var preview:NSWindow?
+    static func open(_ data:Data) {
+        guard let art=NSImage(data:data) else{return}
+        let v=NSImageView(image:art);v.imageScaling = .scaleProportionallyUpOrDown
+        let w=NSWindow(contentRect:CGRect(x:0,y:0,width:600,height:600),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+        w.title="Apple Image Playground";w.isReleasedWhenClosed=false;w.isRestorable=false;w.contentView=v
+        preview?.close();preview=w;w.center();NSApp.activate(ignoringOtherApps:true);w.makeKeyAndOrderFront(nil)
+    }
+    static func save(_ data:Data) {
+        let p=NSSavePanel();p.allowedContentTypes=[.png];p.nameFieldStringValue="Goose-Image.png"
+        if p.runModal() == .OK,let url=p.url {do {try data.write(to:url,options:.atomic)} catch {NSAlert(error:error).runModal()}}
+    }
 }
