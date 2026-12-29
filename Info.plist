@@ -7,12 +7,14 @@
   <key>CFBundleIdentifier</key><string>dev.foxonwave.contextgoose</string>
   <key>CFBundleExecutable</key><string>ContextGoose</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.14.0</string>
-  <key>CFBundleVersion</key><string>14</string>
+  <key>CFBundleShortVersionString</key><string>0.15.0</string>
+  <key>CFBundleVersion</key><string>15</string>
   <key>CFBundleIconFile</key><string>Goose</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSLocalNetworkUsageDescription</key><string>Yet Another Goose connects to an explicitly configured local model server for manual chats.</string>
   <key>NSHumanReadableCopyright</key><string>Yet Another Goose</string>
   <key>NSScreenCaptureUsageDescription</key><string>Yet Another Goose analyses visible text in the active window locally, only when observation is enabled.</string>
 </dict>

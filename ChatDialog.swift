@@ -92,8 +92,8 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     }
 }
 
-/// Explicit conversation with local-only archive and a fresh model session
-/// per open/clear. It never consults the screen observer or network providers.
+/// Explicit conversation with a local-only archive. Remote requests use only
+/// the chosen provider and bounded typed turns; this never consults the screen observer.
 @MainActor final class GooseChatModel: ObservableObject {
     struct Message: Identifiable {
         let id = UUID()
@@ -117,6 +117,9 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     var onLayoutChange:(()->Void)?
     private var conversationID:UUID?
     private let archive:GooseConversationStore
+    private let fixtureLocal:Bool
+    private var statusTask:Task<Void,Never>?
+    private var consentTask:Task<Void,Never>?
     @Published private(set) var busy = false
     @Published private(set) var status = GooseBrain.availabilityText()
     @Published private(set) var routeLabel="На устройстве"
@@ -125,10 +128,13 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     private var session: LanguageModelSession?
     private var currentRole=""
     private var currentTone = -1
+    private var currentProviderKey=""
+    private static var approvedRemote:Set<String>=[]
+    static func resetRemoteConsent(){approvedRemote.removeAll()}
     private var epoch = 0
     private weak var app: GooseApp?
 
-    init(app:GooseApp, archive:GooseConversationStore? = nil) {self.app=app; self.archive=archive ?? .shared;refreshAvailability()}
+    init(app:GooseApp, archive:GooseConversationStore? = nil, fixtureLocal:Bool=false) {self.app=app; self.archive=archive ?? .shared;self.fixtureLocal=fixtureLocal;refreshAvailability()}
 
     static func instructions(sarcasm: Int, role:String="") -> String {
         let tones = ["gentle and sincere", "warm with occasional wit", "playful", "dry and mischievous", "sharply sarcastic, still kind", "delightfully savage about choices, never about the person's identity or vulnerabilities"]
@@ -137,39 +143,102 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         """
     }
 
+    private func selectedProfile()->GooseProviderProfile {
+        if fixtureLocal {return .apple}
+        return GooseProviderStore.shared.selectedProfile
+    }
+    private func configured(_ profile:GooseProviderProfile)->Bool {
+        if profile.kind == .apple{return true}
+        guard GooseCompatibleClient.validModelID(profile.modelID) else{return false}
+        if profile.kind == .compatible {
+            guard (try? GooseCompatibleEndpoint(profile.baseURL)) != nil else{return false}
+        }
+        return true
+    }
     func refreshAvailability() {
-        let state=GooseAIBackend.localStatus()
-        available=state.available
-        status=state.detail
-        routeLabel="На устройстве"
+        statusTask?.cancel();statusTask=nil
+        let profile=selectedProfile()
+        if profile.kind == .apple {
+            let state=GooseAIBackend.localStatus()
+            available=state.available;status=state.detail;routeLabel="Apple Intelligence · на устройстве"
+        } else {
+            routeLabel=Self.providerLabel(profile)
+            available=configured(profile)
+            status=available ? "Готово к отправке":"Настрой адрес и модель в параметрах"
+            if profile.kind == .chatgpt && available {
+                available=false;status="Проверяю подключение ChatGPT…"
+                let key=Self.providerKey(profile)
+                statusTask=Task {[weak self] in
+                    let state=await GooseChatGPT.shared.status()
+                    guard let self,!Task.isCancelled,Self.providerKey(self.selectedProfile())==key else{return}
+                    self.available=state.connected
+                    self.status=state.connected ? "Аккаунт подключён":"Подключи аккаунт ChatGPT"
+                }
+            }
+        }
     }
 
     func clear() {
         epoch += 1
-        task?.cancel(); task = nil;revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil
+        statusTask?.cancel();statusTask=nil
+        consentTask?.cancel();consentTask=nil
+        task?.cancel(); task = nil;revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil;currentProviderKey=""
         messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=nil;imageSheetPresented=false;imageConcept="";startedAt=nil
         refreshAvailability();onLayoutChange?()
     }
 
     func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !busy else { return }
+        let text=draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty,!busy,consentTask==nil else{return}
+        let profile=selectedProfile()
+        let draw=Self.drawPrompt(text)
+        if draw == nil && profile.kind != .apple {
+            guard configured(profile) else {
+                available=false;status="Настрой адрес и модель в параметрах";return
+            }
+            if profile.kind == .chatgpt {
+                let current=epoch
+                consentTask=Task {[weak self] in
+                    let active=await GooseChatGPT.shared.accounts().first(where:{$0.active && $0.connected})
+                    guard let self,self.epoch==current,!Task.isCancelled else{return}
+                    self.consentTask=nil
+                    guard Self.providerKey(self.selectedProfile())==Self.providerKey(profile),self.draft.trimmingCharacters(in:.whitespacesAndNewlines)==text else{return}
+                    guard let account=active else {
+                        self.available=false;self.status="Подключи аккаунт ChatGPT";return
+                    }
+                    self.available=true;self.status="Аккаунт подключён"
+                    if self.confirmRemote(profile,accountID:account.id,accountLabel:account.email) {
+                        self.sendCaptured(text:text,profile:profile,draw:draw,accountID:account.id)
+                    }
+                }
+                return
+            }
+            if !confirmRemote(profile){return}
+        }
+        sendCaptured(text:text,profile:profile,draw:draw,accountID:nil)
+    }
+    private func sendCaptured(text:String,profile:GooseProviderProfile,draw:String?,accountID:String?) {
         draft = ""; composing=false;finishReveal()
         if let id=conversationID {_=archive.append(id,text:text,human:true)}
         else {conversationID=archive.begin(text)}
         messages.append(Message(text:text,human:true,notice:false))
         onLayoutChange?()
-        if let prompt=Self.drawPrompt(text) {
+        if let prompt=draw {
             beginDrawing(prompt)
             return
         }
-        refreshAvailability()
-        guard available else {
+        let label=Self.providerLabel(profile)
+        routeLabel=label
+        if profile.kind == .apple {
+            let state=GooseAIBackend.localStatus()
+            available=state.available;status=state.detail
+        }
+        guard profile.kind != .apple || available else {
             messages.append(Message(text: "Сейчас локальная модель недоступна. \(status) Это сообщение о состоянии, не ответ AI.", human: false, notice: true))
             onLayoutChange?(); return
         }
         guard text.count <= 6000 else {
-            messages.append(Message(text: "Сообщение слишком длинное для локальной модели. Раздели его на части до 6000 символов.", human: false, notice: true))
+            messages.append(Message(text: "Сообщение слишком длинное. Раздели его на части до 6000 символов.", human: false, notice: true))
             onLayoutChange?(); return
         }
         busy = true;startedAt=Date();generationStage="Думает";onLayoutChange?()
@@ -182,10 +251,48 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         }.joined(separator:"\n")
         let sarcasm = app?.sarcasmLevel ?? 2
         let role = app?.gooseRole ?? ""
+        let key=Self.providerKey(profile)
+        if currentProviderKey != key {
+            session=nil
+            currentProviderKey=key
+        }
+        // Only explicit, successfully replied text turns; omit system notices
+        // and previous drawing requests/results. Never send OCR or images.
+        let prior=Self.remoteHistory(messages: Array(messages.dropLast()),latest:text)
+        let apiKey=profile.kind == .compatible ? GooseProviderStore.shared.apiKey(for:profile.id):""
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.epoch == current { self.busy = false; self.task = nil;self.startedAt=nil;self.refreshAvailability();self.onLayoutChange?() }
+                if self.epoch == current {
+                    self.busy=false;self.task=nil;self.startedAt=nil
+                    self.routeLabel=label
+                    self.onLayoutChange?()
+                }
+            }
+            if profile.kind != .apple {
+                do {
+                    self.generationStage="Генерирует ответ"
+                    let instructions=Self.instructions(sarcasm:sarcasm,role:role)
+                    let answer:String
+                    switch profile.kind {
+                    case .compatible:
+                        answer=try await GooseCompatibleClient.chat(profile:profile,apiKey:apiKey,messages:[GooseProviderMessage(role:"system",content:instructions)]+prior)
+                    case .chatgpt:
+                        answer=try await GooseChatGPT.shared.respond(model:profile.modelID,instructions:instructions,messages:prior,expectedAccountID:accountID)
+                    case .apple:return
+                    }
+                    guard self.epoch==current,!Task.isCancelled else{return}
+                    self.acceptAnswer(answer)
+                } catch {
+                    guard self.epoch==current,!Task.isCancelled else{return}
+                    // Never print raw request/response/errors; show a bounded,
+                    // provider-specific failure notice without secret content.
+                    // Provider implementations map authentication/quota/etc
+                    // into safe localised descriptions, not response bodies.
+                    let detail=String(error.localizedDescription.prefix(260))
+                    self.messages.append(.init(text:profile.name+": "+detail+" Другая модель не использовалась.",human:false,notice:true))
+                }
+                return
             }
             do {
                 if self.session == nil || self.currentRole != role || self.currentTone != sarcasm {
@@ -242,6 +349,10 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             else {answer+="\n\n[Локальный перевод ответа недоступен.]"}
         }
         guard epoch == current,!Task.isCancelled else{return}
+        acceptAnswer(answer)
+    }
+    private func acceptAnswer(_ raw:String) {
+        let answer=String(raw.trimmingCharacters(in:.whitespacesAndNewlines).prefix(30_000))
         if answer.isEmpty {messages.append(.init(text:"Гусь не получил ответа от модели. Попробуй переформулировать вопрос.",human:false,notice:true))}
         else {
             messages.append(.init(text:answer,human:false,notice:false))
@@ -249,6 +360,43 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             reveal(answer)
         }
     }
+    static func providerKey(_ p:GooseProviderProfile)->String {
+        p.id.uuidString+"|"+p.kind.rawValue+"|"+p.baseURL+"|"+p.modelID
+    }
+    static func providerLabel(_ p:GooseProviderProfile)->String {
+        if p.kind == .apple {return "Apple Intelligence · на устройстве"}
+        let model=p.models.first(where:{$0.id==p.modelID})?.name ?? p.modelID
+        return p.name+(model.isEmpty ? "":" · "+model)
+    }
+    static func remoteHistory(messages:[Message],latest:String)->[GooseProviderMessage] {
+        var history:[GooseProviderMessage]=[]
+        // A previous user message is sent only when it has a genuine textual
+        // assistant reply: failed/cancelled/drawing commands are not repeated.
+        var pending:String?
+        for m in messages {
+            if m.human {pending=drawPrompt(m.text)==nil ? m.text:nil;continue}
+            if m.notice || m.imagePNG != nil {pending=nil;continue}
+            guard let question=pending else{continue}
+            history.append(.init(role:"user",content:String(question.prefix(1200))))
+            history.append(.init(role:"assistant",content:String(m.text.prefix(1200))))
+            pending=nil
+        }
+        return Array(history.suffix(6))+[.init(role:"user",content:latest)]
+    }
+    private func confirmRemote(_ profile:GooseProviderProfile,accountID:String?=nil,accountLabel:String?=nil)->Bool {
+        let key=Self.providerKey(profile)+"|"+(accountID ?? "")
+        if Self.approvedRemote.contains(key){return true}
+        let alert=NSAlert()
+        alert.messageText="Отправлять беседу выбранной модели?"
+        let destination = profile.kind == .compatible ? profile.baseURL:"OpenAI ChatGPT"
+        alert.informativeText="Поставщик: "+profile.name+"\nМодель: "+profile.modelID+(accountLabel.map{"\nАккаунт: "+$0} ?? "")+"\nАдрес: "+destination+"\nБудут отправляться введённые вручную сообщения, до трёх последних пар сообщений/ответов и настройка характера гуся. Скриншоты, наблюдение, изображения и другие данные с экрана не отправляются. Продолжить?"
+        alert.addButton(withTitle:"Отправлять")
+        alert.addButton(withTitle:"Отмена")
+        NSApp.activate(ignoringOtherApps:true)
+        guard alert.runModal() == .alertFirstButtonReturn else{return false}
+        Self.approvedRemote.insert(key);return true
+    }
+
     /// Explicit command only; don't infer image creation from an ordinary question.
     static func drawPrompt(_ text:String)->String? {
         let trimmed=text.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -302,6 +450,10 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     }
     var archiveStatus:String? {archive.storageError}
     var latestReply:Message? {messages.last(where:{ !$0.human })}
+    var showProviderSettings:Bool {latestReply?.notice == true && routeLabel != Self.providerLabel(.apple) && routeLabel != "Apple Image Playground"}
+    var showChatGPTUsage:Bool {latestReply?.notice == true && latestReply?.text.contains("лимит использования ChatGPT") == true}
+    func openProviderSettings(){app?.openSettings()}
+    func openChatGPTUsage(){if let url=URL(string:"https://chatgpt.com"){NSWorkspace.shared.open(url)}}
     var displayedReply:String {
         let full=latestReply?.text ?? ""
         guard let count=revealCount else{return full}
@@ -329,11 +481,20 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     func continueChat() {
         guard !busy else{return}
         if isSpeaking{finishReveal();return}
-        composing=true;onLayoutChange?()
+        composing=true;refreshAvailability();onLayoutChange?()
     }
 
     /// Read-only fixture assertions; never invokes the model or reads user input.
     static func fixtureChecks() -> Bool {
+        let history=remoteHistory(messages:[
+            .init(text:"typed one",human:true,notice:false),
+            .init(text:"real answer",human:false,notice:false),
+            .init(text:"Нарисуй кота",human:true,notice:false),
+            .init(text:"image caption",human:false,notice:false,imagePNG:Data([1])),
+            .init(text:"failed",human:true,notice:false),
+            .init(text:"notice",human:false,notice:true)
+        ],latest:"typed follow-up")
+        guard history.map({$0.content})==["typed one","real answer","typed follow-up"],history.map({$0.role})==["user","assistant","user"] else{return false}
         return instructions(sarcasm: -1).contains("gentle and sincere") &&
         instructions(sarcasm: 6).contains("delightfully savage") &&
         instructions(sarcasm: 3).contains("no external tools") && instructions(sarcasm:3,role:"a pirate").contains("Goose's character and role: a pirate") && drawPrompt("Нарисуй гуся")=="гуся" && drawPrompt("Please draw a goose")=="a goose" && drawPrompt("Как нарисовать гуся?")==nil
@@ -389,7 +550,7 @@ private struct GooseChatView: View {
                     }
                     HStack(spacing:4) {
                         Image(systemName:"lock.shield")
-                        Text(model.archiveStatus ?? model.routeLabel+" · «Беседы»")
+                        Text(model.archiveStatus ?? (model.available ? model.routeLabel+" · «Беседы»":model.status)).lineLimit(1).help(model.status)
                     }.font(.system(size:10)).foregroundStyle(sage)
                 } else if model.isDrawing {
                     VStack(spacing:10) {
@@ -451,6 +612,12 @@ private struct GooseChatView: View {
                             .padding(.vertical,3)
                             .contentShape(Rectangle())
                             .onTapGesture {model.continueChat();focused=true}
+                        if model.showProviderSettings {
+                            HStack(spacing:10) {
+                                Button("Настройки модели"){model.openProviderSettings()}.buttonStyle(.borderless)
+                                if model.showChatGPTUsage {Button("Открыть ChatGPT"){model.openChatGPTUsage()}.buttonStyle(.borderless)}
+                            }.font(.system(size:11)).foregroundStyle(sage)
+                        }
                         }.frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:.infinity)
                     Button {model.continueChat();focused=true} label:{
@@ -559,7 +726,7 @@ private final class GooseChatPanel:NSPanel {
     static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false,drawing:Bool=false)->Bool {
         let dir=URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("goose-bubble-preview-"+UUID().uuidString,isDirectory:true)
         defer {try? FileManager.default.removeItem(at:dir)}
-        let model=GooseChatModel(app:app,archive:GooseConversationStore(url:dir.appendingPathComponent("fixture.json")))
+        let model=GooseChatModel(app:app,archive:GooseConversationStore(url:dir.appendingPathComponent("fixture.json")),fixtureLocal:true)
         if reply {
             model.messages=[.init(text:"Га-га! Вот небольшой совет: удели минуту отдыху и возвращайся к одному конкретному делу.",human:false,notice:false)]
             model.composing=false

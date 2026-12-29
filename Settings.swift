@@ -12,10 +12,12 @@ import Combine
     var mud: Bool
     var honk: Bool
     var voice: Bool
+    var soundVolume: Double
     var sarcasmLevel: Int
     var activityLevel: Int
     var attentionLevel: Int
     var frequencyMode: Int
+    var contentPriority: Int
     var randomRemarks: Bool
     var automaticMemes: Bool
     var automaticAdvice: Bool
@@ -48,9 +50,9 @@ import Combine
 
     init(_ app: GooseApp) {
         follows = app.follow; grabs = app.prankEnabled; canGrab = app.hotkey.registered
-        mud = app.mudEnabled; honk = app.honkEnabled; voice = app.sound
+        mud = app.mudEnabled; honk = app.honkEnabled; voice = app.sound; soundVolume = app.soundVolume
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
-        activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode
+        activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode; contentPriority = app.contentPriority
         automaticMemes = app.autoMemesEnabled; automaticGIF = app.autoGIFEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
         observing = app.observing; screenPermission = CGPreflightScreenCaptureAccess()
         layer = app.layerMode; size = Int((app.sizeFactor * 100).rounded())
@@ -157,13 +159,14 @@ import Combine
 }
 
 private enum GooseSettingsTab: String, CaseIterable, Identifiable {
-    case behaviour, sounds, fun, intelligence, activity, conversations
+    case behaviour, sounds, audio, fun, intelligence, activity, conversations
     var id: Self { self }
     var title: String {
         switch self {
         case .behaviour: return "Поведение"
         case .fun: return "Шутки и мемы"
         case .sounds: return "Характер"
+        case .audio: return "Звуки"
         case .intelligence: return "Интеллект"
         case .activity: return "Очередь и история"
         case .conversations: return "Беседы"
@@ -174,6 +177,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         case .behaviour: return "pawprint.fill"
         case .fun: return "quote.bubble.fill"
         case .sounds: return "face.smiling.inverse"
+        case .audio: return "waveform"
         case .intelligence: return "sparkles"
         case .activity: return "list.bullet.clipboard"
         case .conversations: return "bubble.left.and.bubble.right.fill"
@@ -181,9 +185,10 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
-        case .behaviour: return "Где гуляет гусь, как звучит и какие следы оставляет."
+        case .behaviour: return "Где гуляет гусь и какие следы оставляет."
         case .fun: return "Выбери, сколько приятного хаоса впускать в свой день."
         case .sounds: return "Активность, внимательность и чувство юмора твоего гуся."
+        case .audio: return "Настрой кряканье, озвучивание и общую громкость."
         case .intelligence: return "Локальный интеллект, роль гуся и область наблюдения."
         case .activity: return "Что запланировал гусь и чем он уже успел заняться."
         case .conversations: return "Твои переписки с гусём, сохранённые на этом Mac."
@@ -314,7 +319,7 @@ private struct GooseChoice: View {
                     HStack(spacing: 5) {
                         if let icon = option.icon { Image(systemName: icon).font(.system(size: 11, weight: .semibold)) }
                         Text(option.title).font(.system(size: 12, weight: active ? .semibold : .medium))
-                            .lineLimit(1)
+                            .lineLimit(1).minimumScaleFactor(0.78)
                     }
                     .foregroundStyle(active ? Color.white : GoosePalette.ink)
                     .frame(maxWidth: .infinity)
@@ -380,6 +385,8 @@ private struct GooseLevelSlider: View {
 
 @MainActor private struct GooseSettingsView: View {
     @ObservedObject var model: GooseSettingsModel
+    @ObservedObject private var providerStore = GooseProviderStore.shared
+    @ObservedObject private var providerUI = GooseProviderSettingsModel.shared
     private var tab: GooseSettingsTab { model.tab }
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -396,6 +403,7 @@ private struct GooseLevelSlider: View {
                             case .behaviour: behaviour
                             case .fun: fun
                             case .sounds: sounds
+                            case .audio: audio
                             case .intelligence: intelligence
                             case .activity: activity
                             case .conversations: GooseConversationsView(model: model)
@@ -425,18 +433,26 @@ private struct GooseLevelSlider: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 9) {
             VStack(alignment: .center, spacing: 5) {
-                ZStack {
-                    Circle().fill(GoosePalette.lightSage).frame(width: 66, height: 66)
-                    Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
-                        .frame(width: 58, height: 58)
-                    if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
-                       let image = NSImage(contentsOf: path) {
-                        Image(nsImage: image).resizable().scaledToFit().frame(width: 62, height: 62)
-                    } else {
-                        Text("🪿").font(.system(size: 44))
+                Button {
+                    model.perform { $0.settingsQuack() }
+                } label: {
+                    ZStack {
+                        Circle().fill(GoosePalette.lightSage).frame(width: 60, height: 60)
+                        Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
+                            .frame(width: 52, height: 52)
+                        if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
+                           let image = NSImage(contentsOf: path) {
+                            Image(nsImage: image).resizable().scaledToFit().frame(width: 56, height: 56)
+                        } else {
+                            Text("🪿").font(.system(size: 40))
+                        }
                     }
+                    .contentShape(Circle())
+                    .accessibilityHidden(true)
                 }
-                .accessibilityHidden(true)
+                .buttonStyle(.plain)
+                .help("Нажми на гуся — он крякнет")
+                .accessibilityLabel("Крякнуть гусём")
                 Text("Yet Another Goose")
                     .font(.system(size: 15, weight: .heavy, design: .rounded)).foregroundStyle(GoosePalette.ink)
                 Text("Маленький сосед ✦")
@@ -465,7 +481,7 @@ private struct GooseLevelSlider: View {
                             }
                         }
                         .foregroundStyle(tab == item ? Color.white : GoosePalette.ink)
-                        .padding(.horizontal, 11).padding(.vertical, 9)
+                        .padding(.horizontal, 11).padding(.vertical, 7)
                         .background(tab == item ? GoosePalette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 11))
                         .contentShape(Rectangle())
                     }
@@ -476,12 +492,12 @@ private struct GooseLevelSlider: View {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
-                    Circle().fill(model.state.chosenAIAvailable ? GoosePalette.sage : GoosePalette.orange).frame(width: 7, height: 7)
-                    Text(model.state.chosenAILabel)
+                    Circle().fill(providerBadgeColor).frame(width: 7, height: 7)
+                    Text(providerStore.selectedProfile.name)
                         .font(.system(size: 11, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(model.state.chosenAIHint)
+                Text(providerBadgeHint)
                     .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -504,9 +520,29 @@ private struct GooseLevelSlider: View {
                     .foregroundStyle(GoosePalette.muted)
             }
         }
-        .padding(.horizontal, 14).padding(.top, 29).padding(.bottom, 11)
+        .padding(.horizontal, 14).padding(.top, 24).padding(.bottom, 9)
         .frame(width: 203)
         .background(GoosePalette.sidebar)
+    }
+
+    private var providerBadgeColor: Color {
+        let selected = providerStore.selectedProfile
+        switch selected.kind {
+        case .apple: return model.state.aiAvailable ? GoosePalette.sage : GoosePalette.orange
+        case .chatgpt: return providerUI.authConnected ? GoosePalette.sage : GoosePalette.orange
+        case .compatible:
+            return providerUI.testedProfileID == selected.id ? GoosePalette.sage : GoosePalette.muted
+        }
+    }
+
+    private var providerBadgeHint: String {
+        let selected = providerStore.selectedProfile
+        switch selected.kind {
+        case .apple: return model.state.chosenAIHint
+        case .chatgpt: return providerUI.authConnected ? "Беседы через ChatGPT" : "Требуется вход в ChatGPT"
+        case .compatible:
+            return selected.isRemote ? "Беседы через удалённый API" : "Беседы через локальный сервер"
+        }
     }
 
     private var header: some View {
@@ -576,20 +612,28 @@ private struct GooseLevelSlider: View {
                             .padding(.top, 6)
                     }
                     Spacer(minLength: 0)
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 18).fill(GoosePalette.lightSage)
-                            .frame(width: 100, height: 86)
-                        if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
-                           let icon = NSImage(contentsOf: path) {
-                            Image(nsImage: icon).resizable().scaledToFit()
-                                .frame(width: min(94, CGFloat(model.state.size) * 0.62),
-                                       height: min(84, CGFloat(model.state.size) * 0.62))
-                        } else {
-                            Text("🪿").font(.system(size: min(60, CGFloat(model.state.size) * 0.43)))
+                    Button {
+                        model.perform { $0.settingsQuack() }
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18).fill(GoosePalette.lightSage)
+                                .frame(width: 100, height: 86)
+                            if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
+                               let icon = NSImage(contentsOf: path) {
+                                Image(nsImage: icon).resizable().scaledToFit()
+                                    .frame(width: min(94, CGFloat(model.state.size) * 0.62),
+                                           height: min(84, CGFloat(model.state.size) * 0.62))
+                            } else {
+                                Text("🪿").font(.system(size: min(60, CGFloat(model.state.size) * 0.43)))
+                            }
                         }
+                        .contentShape(RoundedRectangle(cornerRadius: 18))
+                        .accessibilityHidden(true)
+                        .animation(.spring(response: 0.36, dampingFraction: 0.76), value: model.state.size)
                     }
-                    .accessibilityHidden(true)
-                    .animation(.spring(response: 0.36, dampingFraction: 0.76), value: model.state.size)
+                    .buttonStyle(.plain)
+                    .help("Нажми на гуся — он крякнет")
+                    .accessibilityLabel("Крякнуть гусём")
                 }
                 .padding(.vertical, 6)
                 GooseSeparator().padding(.vertical, 8)
@@ -609,11 +653,6 @@ private struct GooseLevelSlider: View {
                 GooseSeparator()
                 toggle("Проказничать с мышью", model.state.canGrab ? "Иногда хватает курсор и немного его тащит." : "Недоступно: не удалось зарегистрировать ⌘G.", model.toggle(\.grabs) { $0.togglePrank() })
                     .disabled(!model.state.canGrab && !model.state.grabs)
-            }
-            GooseSettingsCard("ЗВУКИ И ГОЛОС", icon: "speaker.wave.2.fill") {
-                toggle("Гусиные звуки", "Издавать короткие «га-га!» во время прогулок.", model.toggle(\.honk) { $0.toggleHonk() })
-                GooseSeparator()
-                toggle("Голосовые реплики", "Озвучивать шутки системным голосом macOS.", model.toggle(\.voice) { $0.toggleSound() })
             }
             GooseSettingsCard("МАЛЕНЬКИЕ МЕЛОЧИ", icon: "pawprint.fill") {
                 toggle("Грязные следы", "Время от времени оставлять отпечатки лапок.", model.toggle(\.mud) { $0.toggleMud() })
@@ -639,6 +678,17 @@ private struct GooseLevelSlider: View {
                      : "Настраивай частоту каждого развлечения независимо.")
                     .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+                if model.state.frequencyMode == 0 {
+                    GooseLevelSlider(title: "Приоритет развлечений",
+                                     ticks: ["Равномерно", "Шутки", "Мемы", "GIF", "Советы"],
+                                     detail: ["Все развлечения получают одинаковый приоритет.",
+                                              "Гусь предпочитает шутить.",
+                                              "Гусь чаще приносит мемы.",
+                                              "Гусь чаще приносит GIF.",
+                                              "Гусь чаще даёт советы."],
+                                     selection: model.pick(\.contentPriority) { $0.setContentPriority($1) })
+                    GooseSeparator().padding(.bottom, 8)
+                }
                 HStack(spacing: 5) {
                     frequencySummary("Шутки", effective: model.state.effectiveTextFrequency, enabled: model.state.randomRemarks)
                     frequencySummary("Мемы", effective: model.state.effectiveMemeFrequency, enabled: model.state.automaticMemes && model.state.internet)
@@ -730,20 +780,23 @@ private struct GooseLevelSlider: View {
             frequency("Частота советов", model.pick(\.adviceFrequency) { $0.setAdviceFrequency($1) },
                       effective: model.state.effectiveAdviceFrequency, enabled: model.state.automaticAdvice)
             GooseSeparator()
-            modeSelector(model.pick(\.adviceMode) { $0.setAdviceContentMode($1) })
+            modeSelector(model.pick(\.adviceMode) { $0.setAdviceContentMode($1) }, allowsRandom: true)
                 .opacity(model.state.automaticAdvice ? 1 : 0.48)
                 .disabled(!model.state.automaticAdvice)
         }
     }
 
-    private func modeSelector(_ selection: Binding<Int>) -> some View {
+    private func modeSelector(_ selection: Binding<Int>, allowsRandom: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text("Источник").font(.system(size: 13, weight: .semibold))
             if model.state.observing {
-                GooseChoice(options: [.init(1, "По контексту", icon: "sparkles"),
-                                      .init(2, "Случайно + контекст", icon: "shuffle")],
-                            selection: Binding(get: { selection.wrappedValue == 1 ? 1 : 2 },
-                                               set: { selection.wrappedValue = $0 }))
+                GooseChoice(options: (allowsRandom ? [GooseChoice.Option(0, "Случайно", icon: "shuffle")] : [])
+                            + [.init(1, "По контексту", icon: "sparkles"),
+                               .init(2, "Случайно + контекст", icon: "shuffle")],
+                            selection: Binding(get: {
+                                let value = selection.wrappedValue
+                                return value == 1 || (allowsRandom && value == 0) ? value : 2
+                            }, set: { selection.wrappedValue = $0 }))
                 Text("Контекст используется после твоего разрешения. В смешанном режиме доля контекста зависит от внимательности.")
                     .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
             } else {
@@ -789,9 +842,48 @@ private struct GooseLevelSlider: View {
         }
     }
 
+    private var audio: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            GooseSettingsCard("ЗВУКИ И ГОЛОС", icon: "speaker.wave.2.fill") {
+                toggle("Гусиные звуки", "Издавать короткие «га-га!» во время прогулок.", model.toggle(\.honk) { $0.toggleHonk() })
+                GooseSeparator()
+                toggle("Голосовые реплики", "Озвучивать шутки системным голосом macOS.", model.toggle(\.voice) { $0.toggleSound() })
+            }
+            GooseSettingsCard("ГРОМКОСТЬ", icon: "speaker.wave.3.fill") {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Общая громкость").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Text("\(Int((model.state.soundVolume * 100).rounded()))%")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(GoosePalette.sage)
+                }
+                .padding(.top, 8)
+                Text("Громкость гусиных звуков и голосовых реплик.")
+                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .padding(.vertical, 5)
+                Slider(value: Binding(get: { model.state.soundVolume }, set: { value in
+                    model.perform { $0.setSoundVolume(value) }
+                }), in: 0...1, step: 0.01)
+                    .tint(GoosePalette.sage)
+                    .accessibilityLabel("Общая громкость")
+                    .accessibilityValue("\(Int((model.state.soundVolume * 100).rounded())) процентов")
+                HStack {
+                    Label("0%", systemImage: "speaker.slash")
+                    Spacer()
+                    Label("100%", systemImage: "speaker.wave.3")
+                }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(GoosePalette.muted)
+                .padding(.bottom, 6)
+            }
+        }
+    }
+
     private var intelligence: some View {
         VStack(alignment: .leading, spacing: 13) {
-            localAICard
+            GooseProviderSettingsView(localAvailable: model.state.aiAvailable,
+                                      localStatus: model.state.intelligence,
+                                      russianAI: model.state.russianAI)
             roleCard
             GooseSettingsCard("ОБЛАСТЬ НАБЛЮДЕНИЯ", icon: "lock.shield.fill") {
                 HStack(alignment: .top, spacing: 9) {
@@ -849,7 +941,7 @@ private struct GooseLevelSlider: View {
                 }
             }
             GooseSettingsCard("ПРИВАТНОСТЬ", icon: "hand.raised.fill") {
-                Text("Содержимое экрана обрабатывается только на Mac: гусь не хранит снимки и не отправляет наблюдения в сеть. Чувствительные данные по возможности скрываются. Ручные беседы, настройка роли, шутки и советы также обрабатываются локальной моделью Apple Intelligence. Сохранённые беседы можно удалить. История наблюдений за этот сеанс содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста.")
+                Text("Содержимое экрана обрабатывается только на Mac: гусь не хранит снимки и не отправляет наблюдения в сеть. Чувствительные данные по возможности скрываются. Автоматические шутки и советы обрабатываются локальной моделью Apple Intelligence. Если выбран удалённый провайдер ручных бесед, введённый текст, роль и необходимые предыдущие реплики могут отправляться ему после твоего подтверждения. Сохранённые беседы можно удалить. История наблюдений за этот сеанс содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста.")
                     .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
@@ -862,49 +954,6 @@ private struct GooseLevelSlider: View {
                 }
                 .buttonStyle(.plain)
             }
-        }
-    }
-
-    private var localAICard: some View {
-        GooseSettingsCard("APPLE INTELLIGENCE", icon: "sparkles") {
-            aiStatusRow("Локальная модель", available: model.state.aiAvailable,
-                        detail: model.state.aiAvailable
-                            ? (model.state.russianAI ? "Apple Intelligence · русский язык поддерживается." : "Apple Intelligence · для русского возможен локальный перевод.")
-                            : model.state.intelligence)
-            if !model.state.aiAvailable {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(GoosePalette.orange)
-                    Text("Локальная модель сейчас недоступна. Обычные гусиные шутки продолжат работать.")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(GoosePalette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                .background(GoosePalette.orangeWash, in: RoundedRectangle(cornerRadius: 10))
-                .padding(.bottom, 8)
-            }
-            Text("Наблюдение, беседы, шутки и советы обрабатываются на твоём Mac.")
-                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 4).padding(.bottom, 3)
-        }
-    }
-
-    private func aiStatusRow(_ title: String, available: Bool, detail: String) -> some View {
-        GooseSettingRow(title, detail) {
-            HStack(spacing: 6) {
-                Image(systemName: available ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(available ? "Доступно" : "Недоступно")
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .foregroundStyle(available ? GoosePalette.sage : GoosePalette.orange)
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(available ? GoosePalette.pale : GoosePalette.orangeWash, in: Capsule())
-            .accessibilityLabel(title + (available ? ": доступно" : ": недоступно"))
         }
     }
 
@@ -1139,6 +1188,642 @@ private struct GooseLevelSlider: View {
         .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
     }
 
+}
+
+// Provider configuration is kept separate from screen observation. Keys
+// only exist as an ephemeral secure-field draft; saved credentials are never
+// read back into the settings UI.
+@MainActor private final class GooseProviderSettingsModel: ObservableObject {
+    static let shared = GooseProviderSettingsModel()
+    let store = GooseProviderStore.shared
+    @Published var editing: GooseProviderProfile?
+    @Published var nameDraft = ""
+    @Published var urlDraft = ""
+    @Published var modelDraft = ""
+    @Published var keyDraft = ""
+    @Published var clearKey = false
+    @Published private(set) var authConnected = false
+    @Published private(set) var authEmail: String?
+    @Published private(set) var authDetail = "Статус входа ещё не проверен."
+    @Published private(set) var chatAccounts: [GooseChatGPT.AccountSummary] = []
+    @Published private(set) var busyLabel: String?
+    @Published private(set) var notice: String?
+    @Published private(set) var error: String?
+    @Published private(set) var testedProfileID: UUID?
+    private var statusLoading = false
+
+    func refreshAuth() {
+        guard !statusLoading else { return }
+        statusLoading = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.readAuth()
+            self.statusLoading = false
+        }
+    }
+
+    private func readAuth() async {
+        let status = await GooseChatGPT.shared.status()
+        authConnected = status.connected
+        authEmail = status.email
+        authDetail = status.detail
+        chatAccounts = await GooseChatGPT.shared.accounts()
+    }
+
+    private func safeError(_ failure: Error) -> String {
+        var message = failure.localizedDescription
+        if !keyDraft.isEmpty { message = message.replacingOccurrences(of: keyDraft, with: "••••••") }
+        message = message.replacingOccurrences(of: #"(?i)bearer\s+[^\s,;]+"#, with: "Bearer ••••••", options: .regularExpression)
+        return String(message.prefix(600))
+    }
+
+    private func result(_ message: String) {
+        error = nil; notice = message
+    }
+
+    private func failed(_ failure: Error) {
+        notice = nil; error = safeError(failure)
+    }
+
+    private func run(_ label: String, operation: @escaping @MainActor () async throws -> Void) {
+        guard busyLabel == nil else { return }
+        busyLabel = label; error = nil; notice = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.busyLabel = nil }
+            do { try await operation() }
+            catch { self.failed(error) }
+        }
+    }
+
+    func select(_ profile: GooseProviderProfile) {
+        guard busyLabel == nil, profile.id != store.selectedID else { return }
+        if profile.isRemote || profile.kind == .chatgpt {
+            guard confirmRemote(profile, changingEndpoint: false) else { return }
+        }
+        store.select(profile.id)
+        guard store.selectedID == profile.id else {
+            error = store.lastError ?? "Не удалось сохранить выбор провайдера."
+            return
+        }
+        notice = nil; error = nil
+        if profile.kind == .chatgpt { refreshAuth() }
+    }
+
+    private func confirmRemote(_ profile: GooseProviderProfile, changingEndpoint: Bool) -> Bool {
+        let popup = NSAlert()
+        popup.messageText = changingEndpoint ? "Изменить адрес активного провайдера?" : "Использовать " + profile.name + "?"
+        let destination = profile.kind == .chatgpt
+            ? "ChatGPT"
+            : (URLComponents(string: profile.baseURL)?.host ?? profile.name)
+        popup.informativeText = "В ручной беседе введённый текст, роль гуся и необходимые предыдущие реплики будут отправляться выбранному провайдеру (" + destination + "). Автоматическое наблюдение за экраном, шутки и советы останутся локальными. Смена провайдера не отправляет запросы автоматически."
+        popup.alertStyle = .warning
+        popup.addButton(withTitle: "Разрешить")
+        popup.addButton(withTitle: "Отмена")
+        NSApp.activate(ignoringOtherApps: true)
+        return popup.runModal() == .alertFirstButtonReturn
+    }
+
+    func beginEditor(_ profile: GooseProviderProfile) {
+        guard busyLabel == nil, profile.kind == .compatible else { return }
+        wipeEditor()
+        editing = profile
+        nameDraft = profile.name
+        urlDraft = profile.baseURL
+        modelDraft = profile.modelID
+        notice = nil; error = nil
+    }
+
+    func wipeEditor() {
+        keyDraft = ""; clearKey = false
+        nameDraft = ""; urlDraft = ""; modelDraft = ""
+        editing = nil
+    }
+
+    var editingExisting: Bool {
+        guard let id = editing?.id else { return false }
+        return store.profiles.contains { $0.id == id }
+    }
+
+    var editingHasKey: Bool {
+        guard let id = editing?.id else { return false }
+        return store.hasKey(for: id)
+    }
+
+    func saveEditor() {
+        guard let draft = editing, busyLabel == nil else { return }
+        let name = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpointChanged = address != draft.baseURL
+        let updated = GooseProviderProfile(id: draft.id, kind: .compatible, name: name,
+                                           baseURL: address, modelID: id,
+                                           models: endpointChanged ? [] : draft.models)
+        if draft.id == store.selectedID && endpointChanged && updated.isRemote {
+            guard confirmRemote(updated, changingEndpoint: true) else { return }
+        }
+        let key: String? = clearKey ? "" : (keyDraft.isEmpty ? nil : keyDraft)
+        do {
+            try store.upsert(updated, apiKey: key)
+            if endpointChanged || key != nil { GooseChatModel.resetRemoteConsent() }
+            if testedProfileID == draft.id { testedProfileID = nil }
+            wipeEditor()
+            result("Провайдер сохранён. Выбери его или проверь подключение.")
+        } catch { failed(error) }
+    }
+
+    func remove(_ profile: GooseProviderProfile) {
+        guard profile.kind == .compatible, busyLabel == nil else { return }
+        let popup = NSAlert()
+        popup.messageText = "Удалить провайдера?"
+        popup.informativeText = "Настройки «" + profile.name + "» и его сохранённый API-ключ будут удалены с Mac. Другие провайдеры и беседы не изменятся."
+        popup.alertStyle = .warning
+        popup.addButton(withTitle: "Удалить")
+        popup.addButton(withTitle: "Отмена")
+        guard popup.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try store.remove(profile.id)
+            GooseChatModel.resetRemoteConsent()
+            if editing?.id == profile.id { wipeEditor() }
+            if testedProfileID == profile.id { testedProfileID = nil }
+            result("Провайдер удалён.")
+        } catch { failed(error) }
+    }
+
+    func test(_ profile: GooseProviderProfile) {
+        guard profile.kind == .compatible, busyLabel == nil else { return }
+        testedProfileID = nil
+        run("Проверяем подключение…") { [weak self] in
+            guard let self else { return }
+            let models = try await self.store.refreshModels(for: profile.id)
+            self.testedProfileID = profile.id
+            self.result(models.isEmpty ? "Сервер ответил, но не вернул список моделей." : "Подключение работает. Найдено моделей: " + String(models.count) + ".")
+        }
+    }
+
+    func setModel(_ modelID: String, profile: GooseProviderProfile) {
+        guard busyLabel == nil, modelID != profile.modelID else { return }
+        do {
+            try store.setModel(modelID, for: profile.id)
+            GooseChatModel.resetRemoteConsent()
+            result("Модель выбрана.")
+        } catch { failed(error) }
+    }
+
+    private var chatGPTProfile: GooseProviderProfile { store.profiles.first(where: { $0.kind == .chatgpt }) ?? .chatGPT }
+
+    private func clearChatGPTModels() throws {
+        let id = chatGPTProfile.id
+        try store.setAvailableModels([], for: id)
+        try store.setModel("", for: id)
+    }
+
+    private func fetchChatGPTModels() async throws -> Int {
+        let id = chatGPTProfile.id
+        let values = try await GooseChatGPT.shared.models()
+        try store.setAvailableModels(values, for: id)
+        return values.count
+    }
+
+    func signIn(newAccount: Bool = false) {
+        let previous = chatAccounts.first(where: { $0.active })?.id
+        run(newAccount ? "Добавляем аккаунт ChatGPT…" : "Вход в ChatGPT…") { [weak self] in
+            guard let self else { return }
+            do {
+                if newAccount { try await GooseChatGPT.shared.signInNewAccount() }
+                else { try await GooseChatGPT.shared.signIn() }
+            } catch {
+                await self.readAuth()
+                if self.chatAccounts.first(where: { $0.active })?.id != previous || !self.authConnected {
+                    GooseChatModel.resetRemoteConsent()
+                    try? self.clearChatGPTModels()
+                }
+                throw error
+            }
+            GooseChatModel.resetRemoteConsent()
+            await self.readAuth()
+            if newAccount || self.chatAccounts.first(where: { $0.active })?.id != previous || !self.authConnected {
+                try self.clearChatGPTModels()
+            }
+            if self.authConnected {
+                let count = try await self.fetchChatGPTModels()
+                self.result("Аккаунт ChatGPT подключён. Доступных моделей: " + String(count) + ".")
+            } else {
+                self.result(self.authDetail)
+            }
+        }
+    }
+
+    func switchAccount(_ id: String) {
+        run("Переключаем аккаунт…") { [weak self] in
+            guard let self else { return }
+            try await GooseChatGPT.shared.switchAccount(id: id)
+            GooseChatModel.resetRemoteConsent()
+            await self.readAuth()
+            // Never carry a stale model list into a different subscription.
+            try self.clearChatGPTModels()
+            if self.authConnected {
+                let count = try await self.fetchChatGPTModels()
+                self.result("Аккаунт выбран. Доступных моделей: " + String(count) + ".")
+            } else {
+                self.result(self.authDetail)
+            }
+        }
+    }
+
+    func signOut() {
+        guard busyLabel == nil, authConnected || chatAccounts.contains(where: { $0.active }) else { return }
+        let popup = NSAlert()
+        popup.messageText = "Отключить аккаунт ChatGPT?"
+        popup.informativeText = "Гусь перестанет использовать этот аккаунт. Ты сможешь войти снова вручную."
+        popup.addButton(withTitle: "Отключить")
+        popup.addButton(withTitle: "Отмена")
+        guard popup.runModal() == .alertFirstButtonReturn else { return }
+        run("Отключаем аккаунт…") { [weak self] in
+            guard let self else { return }
+            do { try await GooseChatGPT.shared.signOut() }
+            catch {
+                // Revocation may fail while local tokens were cleared.
+                await self.readAuth()
+                if !self.authConnected {
+                    GooseChatModel.resetRemoteConsent()
+                    try? self.clearChatGPTModels()
+                }
+                throw error
+            }
+            GooseChatModel.resetRemoteConsent()
+            await self.readAuth()
+            try self.clearChatGPTModels()
+            self.result(self.authConnected ? "Аккаунт изменён." : "Аккаунт отключён.")
+        }
+    }
+
+    func loadChatGPTModels(_ profile: GooseProviderProfile) {
+        guard authConnected, profile.kind == .chatgpt else { return }
+        run("Загружаем доступные модели ChatGPT…") { [weak self] in
+            guard let self else { return }
+            let count = try await self.fetchChatGPTModels()
+            self.result(count == 0 ? "ChatGPT не вернул доступных моделей." : "Найдено моделей: " + String(count) + ".")
+        }
+    }
+
+    func openUsage() {
+        if let url = URL(string: "https://chatgpt.com/settings/usage") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+@MainActor private struct GooseProviderSettingsView: View {
+    @ObservedObject private var store = GooseProviderStore.shared
+    @ObservedObject private var ui = GooseProviderSettingsModel.shared
+    let localAvailable: Bool
+    let localStatus: String
+    let russianAI: Bool
+
+    private var profile: GooseProviderProfile { store.selectedProfile }
+    private var busy: Bool { ui.busyLabel != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            providerList
+            if ui.editing != nil { providerEditor }
+            switch profile.kind {
+            case .apple: localCard
+            case .chatgpt: chatGPTCard
+            case .compatible: compatibleCard
+            }
+            if let busyLabel = ui.busyLabel {
+                HStack(spacing: 9) {
+                    ProgressView().controlSize(.small)
+                    Text(busyLabel).font(.system(size: 12, weight: .medium))
+                    Spacer(minLength: 0)
+                }
+                .padding(12).background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if let error = ui.error ?? store.lastError {
+                feedback(error, icon: "exclamationmark.circle.fill", isError: true)
+            } else if let notice = ui.notice {
+                feedback(notice, icon: "checkmark.circle.fill", isError: false)
+            }
+        }
+        .onAppear { ui.refreshAuth() }
+        .onDisappear { ui.wipeEditor() }
+    }
+
+    private var providerList: some View {
+        GooseSettingsCard("ПРОВАЙДЕР РУЧНЫХ БЕСЕД", icon: "sparkles") {
+            Text("Выбери, кто отвечает в диалоге. Наблюдение за экраном, автоматические шутки и советы всегда остаются на Mac.")
+                .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 6)
+            ForEach(store.profiles) { entry in
+                providerRow(entry)
+            }
+            GooseSeparator().padding(.vertical, 7)
+            Text("Добавить провайдера")
+                .font(.system(size: 12, weight: .semibold))
+                .padding(.bottom, 7)
+            HStack(spacing: 6) {
+                presetButton("Ollama", icon: "plus.circle.fill") { ui.beginEditor(.ollama()) }
+                presetButton("LM Studio", icon: "plus.circle.fill") { ui.beginEditor(.lmStudio()) }
+                presetButton("Свой API", icon: "plus.circle.fill") {
+                    ui.beginEditor(GooseProviderProfile(kind: .compatible, name: "Мой провайдер", baseURL: "http://127.0.0.1:8000/v1"))
+                }
+            }
+            .padding(.bottom, 3)
+        }
+    }
+
+    private func providerRow(_ entry: GooseProviderProfile) -> some View {
+        let selected = entry.id == store.selectedID
+        return HStack(spacing: 7) {
+            Button { ui.select(entry) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: providerIcon(entry))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(GoosePalette.sage)
+                        .frame(width: 31, height: 31)
+                        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        Text(providerSubtitle(entry)).font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 3)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(selected ? GoosePalette.sage : GoosePalette.muted.opacity(0.7))
+                }
+                .padding(.horizontal, 7).padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+            .accessibilityHint("Выбрать провайдера ручных бесед")
+            .disabled(busy)
+            if entry.kind == .compatible {
+                Button { ui.beginEditor(entry) } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(GoosePalette.sage)
+                        .frame(width: 30, height: 30)
+                        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain).disabled(busy)
+                .accessibilityLabel("Изменить " + entry.name)
+                .padding(.trailing, 6)
+            }
+        }
+        .background(selected ? GoosePalette.lightSage.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+    }
+
+    private func providerIcon(_ entry: GooseProviderProfile) -> String {
+        switch entry.kind {
+        case .apple: return "desktopcomputer"
+        case .chatgpt: return "bubble.left.and.bubble.right.fill"
+        case .compatible: return entry.isRemote ? "network" : "server.rack"
+        }
+    }
+
+    private func providerSubtitle(_ entry: GooseProviderProfile) -> String {
+        switch entry.kind {
+        case .apple: return "Модель на устройстве"
+        case .chatgpt: return ui.authConnected ? (ui.authEmail ?? "Аккаунт подключён") : "Подписка ChatGPT · вход отдельно"
+        case .compatible:
+            let address = URLComponents(string: entry.baseURL)?.host ?? "Настроенный API"
+            return (entry.isRemote ? "Удалённый · " : "Локальный · ") + address
+        }
+    }
+
+    private func presetButton(_ title: String, icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 10, weight: .semibold))
+                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundStyle(GoosePalette.sage)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain).disabled(busy)
+    }
+
+    private var localCard: some View {
+        GooseSettingsCard("APPLE INTELLIGENCE", icon: "desktopcomputer") {
+            GooseSettingRow("Локальная модель",
+                            localAvailable
+                                ? (russianAI ? "Русский язык поддерживается." : "Для русского возможен локальный перевод.")
+                                : localStatus) {
+                statusPill(localAvailable ? "Доступно" : "Недоступно", good: localAvailable)
+            }
+            Text("Беседы и автоматические действия остаются на твоём Mac. Это исходный провайдер.")
+                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 4)
+        }
+    }
+
+    private var chatGPTCard: some View {
+        GooseSettingsCard("CHATGPT · ПОДПИСКА", icon: "bubble.left.and.bubble.right.fill") {
+            GooseSettingRow(ui.authEmail ?? "Аккаунт ChatGPT", ui.authDetail) {
+                statusPill(ui.authConnected ? "Подключён" : "Не подключён", good: ui.authConnected)
+            }
+            HStack(spacing: 7) {
+                actionButton(ui.authConnected ? "Войти заново" : "Войти в ChatGPT",
+                             icon: "person.crop.circle.badge.checkmark", primary: !ui.authConnected) {
+                    ui.signIn()
+                }
+                if ui.authConnected || ui.chatAccounts.contains(where: { $0.active }) {
+                    actionButton("Отключить", icon: "person.crop.circle.badge.minus") { ui.signOut() }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.bottom, 9)
+            if !ui.chatAccounts.isEmpty || ui.authConnected {
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(ui.chatAccounts, id: \.id) { account in
+                            Button((account.active ? "✓ " : "") + (account.email ?? account.label)) {
+                                ui.switchAccount(account.id)
+                            }.disabled(account.active)
+                        }
+                        Divider()
+                        Button("Добавить аккаунт") { ui.signIn(newAccount: true) }
+                    } label: {
+                        Label("Аккаунты", systemImage: "person.2")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .frame(width: 120, alignment: .leading)
+                    .disabled(busy)
+                    Spacer()
+                }
+                .padding(.bottom, 5)
+            }
+            GooseSeparator()
+            modelPicker(profile)
+            actionButton("Получить доступные модели", icon: "arrow.clockwise") { ui.loadChatGPTModels(profile) }
+                .disabled(!ui.authConnected)
+                .padding(.vertical, 5)
+            GooseSeparator().padding(.top, 5)
+            Button { ui.openUsage() } label: {
+                Label("Использование и лимиты ChatGPT ↗", systemImage: "chart.bar.xaxis")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(GoosePalette.sage)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            Text("Вход выполняется через официальный поток авторизации, если он доступен для приложения. Доступные модели и лимиты зависят от аккаунта; ручные беседы отправляются выбранному провайдеру.")
+                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 3)
+        }
+    }
+
+    private var compatibleCard: some View {
+        GooseSettingsCard("OPENAI-СОВМЕСТИМЫЙ API", icon: "server.rack") {
+            GooseSettingRow(profile.name,
+                            profile.isRemote ? "Удалённый сервер · ручные беседы" : "Локальный сервер · должен быть запущен") {
+                statusPill(ui.testedProfileID == profile.id ? "Проверено" : "Не проверено", good: ui.testedProfileID == profile.id)
+            }
+            Text(profile.baseURL)
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(GoosePalette.muted)
+                .lineLimit(2).textSelection(.enabled)
+                .padding(.bottom, 7)
+            Text(store.hasKey(for: profile.id) ? "API-ключ сохранён" : "API-ключ не задан")
+                .font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.muted)
+                .padding(.bottom, 6)
+            GooseSeparator()
+            modelPicker(profile)
+            HStack(spacing: 7) {
+                actionButton("Проверить подключение", icon: "network", primary: true) { ui.test(profile) }
+                actionButton("Изменить", icon: "pencil") { ui.beginEditor(profile) }
+            }
+            .padding(.top, 6)
+            Text("По кнопке проверки отправляется запрос списка моделей на сохранённый адрес с API-ключом, если он задан.")
+                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 8)
+        }
+    }
+
+    private func modelPicker(_ entry: GooseProviderProfile) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Модель").font(.system(size: 13, weight: .semibold))
+            if entry.models.isEmpty {
+                Text(entry.modelID.isEmpty ? "Модель пока не выбрана" : entry.modelID)
+                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Picker("Модель", selection: Binding(get: { entry.modelID }, set: { ui.setModel($0, profile: entry) })) {
+                    if entry.modelID.isEmpty { Text("Выбери модель").tag("") }
+                    else if !entry.models.contains(where: { $0.id == entry.modelID }) { Text(entry.modelID).tag(entry.modelID) }
+                    ForEach(entry.models, id: \.id) { found in
+                        Text(found.name.isEmpty ? found.id : found.name).tag(found.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden().disabled(busy)
+            }
+            if !entry.modelID.isEmpty {
+                Text(entry.modelID)
+                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(GoosePalette.muted)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var providerEditor: some View {
+        GooseSettingsCard(ui.editingExisting ? "ИЗМЕНИТЬ ПРОВАЙДЕРА" : "НОВЫЙ ПРОВАЙДЕР", icon: "slider.horizontal.3") {
+            editorField("Название", placeholder: "Ollama, LM Studio или другой API", text: $ui.nameDraft)
+            editorField("Base URL", placeholder: "http://127.0.0.1:11434/v1", text: $ui.urlDraft)
+            Text("Базовый адрес OpenAI-совместимого API, например с окончанием /v1. Не указывай ключ в адресе.")
+                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted).padding(.bottom, 8)
+            editorField("ID модели (необязательно)", placeholder: "Получишь список после проверки", text: $ui.modelDraft)
+            Text("API-ключ (необязательно)").font(.system(size: 12, weight: .semibold)).padding(.bottom, 4)
+            SecureField(ui.editingHasKey ? "Оставь пустым, чтобы сохранить ключ" : "Введите API-ключ", text: $ui.keyDraft)
+                .textFieldStyle(.plain).font(.system(size: 12))
+                .padding(10).background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(GoosePalette.stroke,lineWidth: 1))
+                .disabled(ui.clearKey)
+            Text(ui.editingHasKey ? "Сохранённый ключ скрыт. При изменении адреса старый ключ не будет отправлен новому серверу." : "Ключ хранится отдельно от настроек в локальном файле приложения с ограниченными правами доступа.")
+                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 7)
+            if ui.editingHasKey {
+                Toggle("Удалить сохранённый ключ",isOn: $ui.clearKey)
+                    .toggleStyle(.checkbox).font(.system(size: 11))
+                    .padding(.bottom, 7)
+            }
+            HStack(spacing: 7) {
+                actionButton("Сохранить", icon: "checkmark", primary: true) { ui.saveEditor() }
+                    .disabled(ui.nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ui.urlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                actionButton("Отмена", icon: "xmark") { ui.wipeEditor() }
+                Spacer(minLength: 0)
+                if ui.editingExisting, let entry = ui.editing {
+                    Button { ui.remove(entry) } label: {
+                        Label("Удалить", systemImage: "trash")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(GoosePalette.orange)
+                    }
+                    .buttonStyle(.plain).disabled(busy)
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .disabled(busy)
+    }
+
+    private func editorField(_ name: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.system(size: 12, weight: .semibold))
+            TextField(placeholder, text: text)
+                .textFieldStyle(.plain).font(.system(size: 12))
+                .padding(10)
+                .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(GoosePalette.stroke,lineWidth: 1))
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func actionButton(_ title: String, icon: String, primary: Bool = false,
+                              _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(primary ? Color.white : GoosePalette.sage)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(primary ? GoosePalette.sage : GoosePalette.pale, in: RoundedRectangle(cornerRadius: 8))
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain).disabled(busy)
+    }
+
+    private func statusPill(_ title: String, good: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(good ? GoosePalette.sage : GoosePalette.orange).frame(width: 7, height: 7)
+            Text(title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+        }
+        .foregroundStyle(good ? GoosePalette.sage : GoosePalette.orange)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(good ? GoosePalette.pale : GoosePalette.orangeWash, in: Capsule())
+    }
+
+    private func feedback(_ message: String, icon: String, isError: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isError ? GoosePalette.orange : GoosePalette.sage)
+            Text(message).font(.system(size: 12)).foregroundStyle(GoosePalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isError ? GoosePalette.orangeWash : GoosePalette.pale, in: RoundedRectangle(cornerRadius: 12))
+    }
 }
 
 // Read-only details use only explicitly written conversations from the durable
@@ -1384,12 +2069,17 @@ private struct GooseLevelSlider: View {
     }
 }
 
-@MainActor private final class GooseSettingsController {
+@MainActor private final class GooseSettingsController: NSObject, NSWindowDelegate {
     static let shared = GooseSettingsController()
     private var window: NSWindow?
     private var model: GooseSettingsModel?
 
     var isVisible: Bool { window?.isVisible == true }
+
+    func windowWillClose(_ notification: Notification) {
+        GooseProviderSettingsModel.shared.wipeEditor()
+    }
+
     func open(for app: GooseApp, tab: GooseSettingsTab? = nil) {
         if let window, let model {
             if let tab { model.tab = tab; if tab == .activity { model.logSection = 0 } }
@@ -1415,6 +2105,7 @@ private struct GooseLevelSlider: View {
         window.contentViewController = host
         window.minSize = NSSize(width: 758, height: 580)
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.center()
         self.model = model; self.window = window
         NSApp.activate(ignoringOtherApps: true)
