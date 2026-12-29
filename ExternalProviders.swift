@@ -59,6 +59,7 @@ enum GooseProviderError: LocalizedError, Equatable, Sendable {
     case invalidURL, invalidName, invalidModel, invalidKey, insecureURL, protectedProfile
     case noProfile, profileChanged, unsupported, storage, invalidMessages, responseTooLarge
     case unreachable, timeout, invalidResponse, noText, unauthorized, rateLimited, unavailable
+    case noModels, modelNotListed
     case httpStatus(Int)
     var errorDescription: String? {
         switch self {
@@ -78,6 +79,8 @@ enum GooseProviderError: LocalizedError, Equatable, Sendable {
         case .timeout: return "Сервер не ответил вовремя. Попробуй ещё раз."
         case .invalidResponse: return "Сервер вернул ответ неизвестного формата."
         case .noText: return "Модель не вернула текстовый ответ."
+        case .noModels: return "Сервер доступен, но список моделей пуст. Загрузи или активируй модель в LM Studio / Ollama."
+        case .modelNotListed: return "Сервер доступен, но выбранной модели нет в его списке. Выбери доступную модель."
         case .unauthorized: return "Сервер отклонил авторизацию. Проверь ключ API и разрешения."
         case .rateLimited: return "Сервер ограничил частоту запросов. Попробуй позже."
         case .unavailable: return "Сервер временно недоступен."
@@ -182,8 +185,8 @@ enum GooseCompatibleClient {
         }
     }
 
-    private static func fetch(_ req:URLRequest, maxBytes:Int) async throws -> (Data,Bool) {
-        let cfg=URLSessionConfiguration.ephemeral
+    private static func fetch(_ req:URLRequest, maxBytes:Int, configuration:URLSessionConfiguration?=nil) async throws -> (Data,Bool) {
+        let cfg=configuration ?? .ephemeral
         cfg.timeoutIntervalForRequest=30; cfg.timeoutIntervalForResource=150
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache=nil; cfg.urlCredentialStorage=nil;cfg.httpCookieStorage=nil;cfg.httpShouldSetCookies=false
@@ -220,10 +223,10 @@ enum GooseCompatibleClient {
         } catch {throw safeError(error)}
     }
 
-    static func models(profile:GooseProviderProfile,apiKey:String) async throws -> [GooseProviderModel] {
+    static func models(profile:GooseProviderProfile,apiKey:String,configuration:URLSessionConfiguration?=nil) async throws -> [GooseProviderModel] {
         let endpoint=try validatedEndpoint(profile)
         let request=try request(endpoint:endpoint.resource("models"),apiKey:apiKey)
-        let (data,sse)=try await fetch(request,maxBytes:2*1024*1024)
+        let (data,sse)=try await fetch(request,maxBytes:2*1024*1024,configuration:configuration)
         guard !sse,let root=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
               (root["error"]==nil || root["error"] is NSNull),let items=root["data"] as? [[String:Any]] else {throw GooseProviderError.invalidResponse}
         let entries=items.compactMap { item -> GooseProviderModel? in
@@ -258,6 +261,18 @@ enum GooseCompatibleClient {
         let req=try request(endpoint:endpoint.resource("chat/completions"),apiKey:apiKey,method:"POST",body:body)
         let (data,sse)=try await fetch(req,maxBytes:4*1024*1024)
         return try parseChat(data,sse:sse)
+    }
+    /// Explicit connection test: a tiny fixed message, never an archive,
+    /// role, OCR or screen prompt. No automatic inference in discovery.
+    static func testReply(profile:GooseProviderProfile,apiKey:String,configuration:URLSessionConfiguration?=nil) async throws -> Bool {
+        let endpoint=try validatedEndpoint(profile)
+        guard validModelID(profile.modelID) else{throw GooseProviderError.invalidModel}
+        struct TestRequest:Codable {let model:String;let messages:[GooseProviderMessage];let stream:Bool;let max_tokens:Int}
+        let body=try JSONEncoder().encode(TestRequest(model:profile.modelID,messages:[.init(role:"user",content:"Reply with exactly: OK.")],stream:false,max_tokens:64))
+        let req=try request(endpoint:endpoint.resource("chat/completions"),apiKey:apiKey,method:"POST",body:body)
+        let (data,sse)=try await fetch(req,maxBytes:512*1024,configuration:configuration)
+        let reply=try parseChat(data,sse:sse)
+        return reply.trimmingCharacters(in:.whitespacesAndNewlines)=="OK"
     }
     private static func content(_ value:Any?) -> String? {
         if let text=value as? String {return text}
@@ -516,17 +531,34 @@ private struct GooseProviderDisk {
         var next=profiles
         let catalog=GooseCompatibleClient.normalizedModels(models)
         next[i].models=catalog
-        if !catalog.isEmpty && !catalog.contains(where:{$0.id==next[i].modelID}) {next[i].modelID=catalog[0].id}
-        try commit(next,selected:selectedID)
+        // Keep a previously chosen compatible model until the user chooses
+        // a replacement. Discovery must never silently switch inference.
+        if !catalog.isEmpty && (next[i].modelID.isEmpty || (next[i].kind == .chatgpt && !catalog.contains(where:{$0.id==next[i].modelID}))) {next[i].modelID=catalog[0].id}
+        if next != profiles {try commit(next,selected:selectedID)}
     }
-    func refreshModels(for id:UUID) async throws -> [GooseProviderModel] {
+    func refreshModels(for id:UUID,configuration:URLSessionConfiguration?=nil) async throws -> [GooseProviderModel] {
         guard let p=profiles.first(where:{$0.id==id}) else{throw GooseProviderError.noProfile}
         guard p.kind == .compatible else{throw GooseProviderError.unsupported}
         let key=apiKey(for:id)
-        let catalog=try await GooseCompatibleClient.models(profile:p,apiKey:key)
-        guard profiles.first(where:{$0.id==id})?.baseURL==p.baseURL,apiKey(for:id)==key else{throw GooseProviderError.profileChanged}
+        let catalog=try await GooseCompatibleClient.models(profile:p,apiKey:key,configuration:configuration)
+        guard profiles.first(where:{$0.id==id})==p,apiKey(for:id)==key else{throw GooseProviderError.profileChanged}
         try setAvailableModels(catalog,for:id)
         return catalog
+    }
+    struct ConnectionResult:Sendable {
+        let modelCount:Int
+        let modelID:String
+        let exactReply:Bool
+    }
+    func testConnection(for id:UUID,configuration:URLSessionConfiguration?=nil) async throws -> ConnectionResult {
+        let catalog=try await refreshModels(for:id,configuration:configuration)
+        guard !catalog.isEmpty else{throw GooseProviderError.noModels}
+        guard let profile=profiles.first(where:{$0.id==id}),profile.kind == .compatible else{throw GooseProviderError.noProfile}
+        guard catalog.contains(where:{$0.id==profile.modelID}) else{throw GooseProviderError.modelNotListed}
+        let key=apiKey(for:id)
+        let exact=try await GooseCompatibleClient.testReply(profile:profile,apiKey:key,configuration:configuration)
+        guard profiles.first(where:{$0.id==id})==profile,apiKey(for:id)==key else{throw GooseProviderError.profileChanged}
+        return .init(modelCount:catalog.count,modelID:profile.modelID,exactReply:exact)
     }
     static func fixtureChecks()->Bool {
         let directory=FileManager.default.temporaryDirectory.appendingPathComponent("YAG-Providers-Test-"+UUID().uuidString,isDirectory:true)
@@ -566,5 +598,72 @@ private struct GooseProviderDisk {
             }
             return true
         } catch {return false}
+    }
+}
+
+// Synthetic model-list and completion requests; never reaches a real endpoint.
+private final class GooseCompatibleDiscoveryFixture:URLProtocol,@unchecked Sendable {
+    override class func canInit(with request:URLRequest)->Bool{true}
+    override class func canonicalRequest(for request:URLRequest)->URLRequest{request}
+    override func stopLoading(){}
+    override func startLoading(){
+        let url=request.url!
+        var data=request.httpBody ?? Data()
+        if data.isEmpty,let stream=request.httpBodyStream {
+            stream.open();defer{stream.close()}
+            var buffer=[UInt8](repeating:0,count:4096)
+            while stream.hasBytesAvailable {
+                let n=stream.read(&buffer,maxLength:buffer.count)
+                if n<=0{break};data.append(contentsOf:buffer.prefix(n))
+            }
+        }
+        let bearer=request.value(forHTTPHeaderField:"Authorization")
+        var status=200
+        let body:String
+        if bearer=="Bearer bad-fixture" {status=401;body=#"{"error":"fixture_invalid_key"}"#}
+        else if url.path=="/empty/v1/models",request.httpMethod=="GET"{body=#"{"object":"list","data":[]}"#}
+        else if url.path=="/v1/models",request.httpMethod=="GET",data.isEmpty {
+            body=#"{"object":"list","data":[{"id":"qwen3:4b"},{"id":"llama3.2:3b","display_name":"Llama"},{"id":"qwen3:4b"},{"name":"invalid"}]}"#
+        } else if url.path=="/v1/chat/completions",request.httpMethod=="POST",
+                  let decoded=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+                  decoded["model"] as? String=="qwen3:4b",decoded["stream"] as? Bool==false,decoded["max_tokens"] as? Int==64,
+                  let messages=decoded["messages"] as? [[String:Any]],messages.count==1,
+                  messages[0]["role"] as? String=="user",messages[0]["content"] as? String=="Reply with exactly: OK." {
+            body=#"{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"#
+        } else {status=400;body=#"{"error":"fixture_unexpected_request"}"#}
+        client?.urlProtocol(self,didReceive:HTTPURLResponse(url:url,statusCode:status,httpVersion:"HTTP/1.1",headerFields:["Content-Type":"application/json"])!,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:Data(body.utf8));client?.urlProtocolDidFinishLoading(self)
+    }
+}
+extension GooseProviderStore {
+    static func modelDiscoveryFixtureChecks() async->Bool {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("goose-models-fixture-"+UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        do {
+            let store=GooseProviderStore(storageDirectory:folder)
+            let profile=GooseProviderProfile.ollama()
+            let config=URLSessionConfiguration.ephemeral;config.protocolClasses=[GooseCompatibleDiscoveryFixture.self]
+            try store.upsert(profile,apiKey:"fixture-key")
+            let catalog=try await store.refreshModels(for:profile.id,configuration:config)
+            guard Set(catalog.map{$0.id})==["llama3.2:3b","qwen3:4b"],catalog.count==2 else{return false}
+            try store.setModel("qwen3:4b",for:profile.id)
+            let test=try await store.testConnection(for:profile.id,configuration:config)
+            guard test.exactReply,test.modelID=="qwen3:4b",test.modelCount==2 else{return false}
+            // A missing selected model must not silently switch to a different
+            // model or send a completion to it.
+            try store.setModel("missing-fixture",for:profile.id)
+            do{_ = try await store.testConnection(for:profile.id,configuration:config);return false}
+            catch GooseProviderError.modelNotListed{}
+            guard store.profiles.first(where:{$0.id==profile.id})?.modelID=="missing-fixture" else{return false}
+            var remote=GooseProviderProfile.lmStudio();remote.baseURL="http://localhost:1234/empty/v1"
+            try store.upsert(remote)
+            do{_ = try await store.testConnection(for:remote.id,configuration:config);return false}
+            catch GooseProviderError.noModels{}
+            var bad=GooseProviderProfile.lmStudio();bad.modelID="qwen3:4b"
+            try store.upsert(bad,apiKey:"bad-fixture")
+            do{_ = try await store.testConnection(for:bad.id,configuration:config);return false}
+            catch GooseProviderError.unauthorized{}
+            return true
+        }catch{return false}
     }
 }

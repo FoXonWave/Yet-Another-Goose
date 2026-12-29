@@ -1388,10 +1388,11 @@ private struct GooseLevelSlider: View {
     let store = GooseProviderStore.shared
     @Published var editing: GooseProviderProfile?
     @Published var nameDraft = ""
-    @Published var urlDraft = ""
+    @Published var urlDraft = "" { didSet { if oldValue != urlDraft { editorModels = [] } } }
     @Published var modelDraft = ""
-    @Published var keyDraft = ""
-    @Published var clearKey = false
+    @Published var keyDraft = "" { didSet { if oldValue != keyDraft { editorModels = [] } } }
+    @Published var clearKey = false { didSet { if oldValue != clearKey { editorModels = [] } } }
+    @Published private(set) var editorModels: [GooseProviderModel] = []
     @Published private(set) var authConnected = false
     @Published private(set) var authEmail: String?
     @Published private(set) var authDetail = "Статус входа ещё не проверен."
@@ -1401,6 +1402,7 @@ private struct GooseLevelSlider: View {
     @Published private(set) var error: String?
     @Published private(set) var testedProfileID: UUID?
     private var statusLoading = false
+    private var lastDiscovery: [UUID:Date] = [:]
 
     func refreshAuth() {
         guard !statusLoading else { return }
@@ -1458,6 +1460,7 @@ private struct GooseLevelSlider: View {
         }
         notice = nil; error = nil
         if profile.kind == .chatgpt { refreshAuth() }
+        else { autoDiscover(profile, userInitiated:true) }
     }
 
     private func confirmRemote(_ profile: GooseProviderProfile, changingEndpoint: Bool) -> Bool {
@@ -1466,7 +1469,7 @@ private struct GooseLevelSlider: View {
         let destination = profile.kind == .chatgpt
             ? "ChatGPT"
             : (URLComponents(string: profile.baseURL)?.host ?? profile.name)
-        popup.informativeText = "В ручной беседе введённый текст, роль гуся и необходимые предыдущие реплики будут отправляться выбранному провайдеру (" + destination + "). Этот выбор не меняет отдельный провайдер контекста: снимки и OCR всегда обрабатываются локально. Смена провайдера не отправляет запросы автоматически."
+        popup.informativeText = "В ручной беседе введённый текст, роль гуся и необходимые предыдущие реплики будут отправляться выбранному провайдеру (" + destination + "). Этот выбор не меняет отдельный провайдер контекста: снимки и OCR всегда обрабатываются локально. При выборе этого сервера будет также запрошен список моделей без отправки истории или экрана."
         popup.alertStyle = .warning
         popup.addButton(withTitle: "Разрешить")
         popup.addButton(withTitle: "Отмена")
@@ -1481,12 +1484,14 @@ private struct GooseLevelSlider: View {
         nameDraft = profile.name
         urlDraft = profile.baseURL
         modelDraft = profile.modelID
+        editorModels = profile.models
         notice = nil; error = nil
     }
 
     func wipeEditor() {
         keyDraft = ""; clearKey = false
         nameDraft = ""; urlDraft = ""; modelDraft = ""
+        editorModels = []
         editing = nil
     }
 
@@ -1508,7 +1513,7 @@ private struct GooseLevelSlider: View {
         let endpointChanged = address != draft.baseURL
         let updated = GooseProviderProfile(id: draft.id, kind: .compatible, name: name,
                                            baseURL: address, modelID: id,
-                                           models: endpointChanged ? [] : draft.models)
+                                           models: editorModels)
         if draft.id == store.selectedID && endpointChanged && updated.isRemote {
             guard confirmRemote(updated, changingEndpoint: true) else { return }
         }
@@ -1521,8 +1526,10 @@ private struct GooseLevelSlider: View {
             try store.upsert(updated, apiKey: key)
             if endpointChanged || key != nil { GooseChatModel.resetRemoteConsent() }
             if testedProfileID == draft.id { testedProfileID = nil }
+            lastDiscovery.removeValue(forKey:draft.id)
             wipeEditor()
-            result("Провайдер сохранён. Выбери его или проверь подключение.")
+            result("Провайдер сохранён.")
+            if let saved=store.profiles.first(where:{$0.id==draft.id}) {autoDiscover(saved,force:true,userInitiated:true)}
         } catch { failed(error) }
     }
 
@@ -1540,6 +1547,7 @@ private struct GooseLevelSlider: View {
                 GooseContextProviderStore.shared.resetToLocal()
             }
             try store.remove(profile.id)
+            lastDiscovery.removeValue(forKey:profile.id)
             GooseChatModel.resetRemoteConsent()
             if editing?.id == profile.id { wipeEditor() }
             if testedProfileID == profile.id { testedProfileID = nil }
@@ -1547,15 +1555,84 @@ private struct GooseLevelSlider: View {
         } catch { failed(error) }
     }
 
+    // Automatically discover on explicit save/selection for a validated
+    // endpoint. Passive settings appearance remains local-loopback only.
+    func autoDiscover(_ profile: GooseProviderProfile,force:Bool=false,userInitiated:Bool=false) {
+        guard busyLabel == nil, profile.kind == .compatible,
+              store.profiles.first(where:{$0.id==profile.id}) == profile,
+              let endpoint=try? GooseCompatibleEndpoint(profile.baseURL),
+              userInitiated || endpoint.isLoopback else{return}
+        if !force,let last=lastDiscovery[profile.id],Date().timeIntervalSince(last)<30 {return}
+        discover(profile)
+    }
+
+    func discover(_ profile: GooseProviderProfile) {
+        guard profile.kind == .compatible,busyLabel == nil else{return}
+        lastDiscovery[profile.id]=Date()
+        run("Получаем список моделей…"){[weak self] in
+            guard let self else{return}
+            let models=try await self.store.refreshModels(for:profile.id)
+            guard !models.isEmpty else{throw GooseProviderError.noModels}
+            let chosen=self.store.profiles.first(where:{$0.id==profile.id})?.modelID ?? ""
+            if !models.contains(where:{$0.id==chosen}) {
+                self.testedProfileID=nil
+                self.result("Найдено моделей: "+String(models.count)+". Выбранная модель отсутствует; выбери доступную из списка.")
+            } else {
+                self.result("Найдено моделей: "+String(models.count)+". Список обновлён.")
+            }
+        }
+    }
+
     func test(_ profile: GooseProviderProfile) {
         guard profile.kind == .compatible, busyLabel == nil else { return }
         testedProfileID = nil
-        run("Проверяем подключение…") { [weak self] in
+        run("Тестируем соединение и модель…") { [weak self] in
             guard let self else { return }
-            let models = try await self.store.refreshModels(for: profile.id)
-            self.testedProfileID = profile.id
-            self.result(models.isEmpty ? "Сервер ответил, но не вернул список моделей." : "Подключение работает. Найдено моделей: " + String(models.count) + ".")
+            let test=try await self.store.testConnection(for:profile.id)
+            self.testedProfileID=profile.id
+            self.lastDiscovery[profile.id]=Date()
+            self.result(test.exactReply
+                ? "Подключение и модель работают. Ответ: OK. Моделей: "+String(test.modelCount)+"."
+                : "Подключение работает, модель вернула текст. Моделей: "+String(test.modelCount)+".")
         }
+    }
+
+    private func editorConfiguration() throws -> (GooseProviderProfile,String) {
+        guard let draft=editing else{throw GooseProviderError.noProfile}
+        let endpoint=try GooseCompatibleEndpoint(urlDraft)
+        let saved=store.profiles.first(where:{$0.id==draft.id})
+        let sameEndpoint=saved?.baseURL==endpoint.normalized
+        let key=try GooseCompatibleClient.validateKey(clearKey ? "" : (keyDraft.isEmpty ? (sameEndpoint ? store.apiKey(for:draft.id):""):keyDraft))
+        let profile=GooseProviderProfile(id:draft.id,kind:.compatible,name:nameDraft,baseURL:endpoint.normalized,
+                                         modelID:modelDraft.trimmingCharacters(in:.whitespacesAndNewlines),models:editorModels)
+        return (profile,key)
+    }
+
+    func discoverEditor(test:Bool=false) {
+        guard editing != nil,busyLabel == nil else{return}
+        do {
+            let (profile,key)=try editorConfiguration()
+            run(test ? "Тестируем настройки…" : "Получаем список моделей…"){[weak self] in
+                guard let self else{return}
+                let catalog=try await GooseCompatibleClient.models(profile:profile,apiKey:key)
+                guard self.editing?.id==profile.id else{return}
+                self.editorModels=catalog
+                guard !catalog.isEmpty else{throw GooseProviderError.noModels}
+                if self.modelDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                    self.modelDraft=catalog[0].id
+                }
+                if test {
+                    var chosen=profile
+                    chosen.modelID=self.modelDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard catalog.contains(where:{$0.id==chosen.modelID}) else{throw GooseProviderError.modelNotListed}
+                    let exact=try await GooseCompatibleClient.testReply(profile:chosen,apiKey:key)
+                    guard self.editing?.id==profile.id else{return}
+                    self.result(exact ? "Настройки рабочие. Модель ответила OK." : "Настройки рабочие. Модель вернула текст.")
+                }else{
+                    self.result("Найдено моделей: "+String(catalog.count)+". Выбери нужную из списка.")
+                }
+            }
+        }catch{failed(error)}
     }
 
     func setModel(_ modelID: String, profile: GooseProviderProfile) {
@@ -1565,6 +1642,7 @@ private struct GooseLevelSlider: View {
                 GooseContextProviderStore.shared.resetToLocal()
             }
             try store.setModel(modelID, for: profile.id)
+            if testedProfileID == profile.id {testedProfileID=nil}
             GooseChatModel.resetRemoteConsent()
             result("Модель выбрана.")
         } catch { failed(error) }
@@ -1737,7 +1815,7 @@ private struct GooseLevelSlider: View {
                 feedback(notice, icon: "checkmark.circle.fill", isError: false)
             }
         }
-        .onAppear { ui.refreshAuth() }
+        .onAppear { ui.refreshAuth(); ui.autoDiscover(profile) }
         .onDisappear { ui.wipeEditor() }
     }
 
@@ -1822,7 +1900,7 @@ private struct GooseLevelSlider: View {
         case .chatgpt: return ui.authConnected ? (ui.authEmail ?? "Аккаунт подключён") : "Подписка ChatGPT · вход отдельно"
         case .compatible:
             let address = URLComponents(string: entry.baseURL)?.host ?? "Настроенный API"
-            return (entry.isRemote ? "Удалённый · " : "Локальный · ") + address
+            return (entry.isRemote ? "Удалённый · " : "Локальный · ") + address + (entry.models.isEmpty ? "" : " · "+String(entry.models.count)+" моделей")
         }
     }
 
@@ -1936,11 +2014,14 @@ private struct GooseLevelSlider: View {
             GooseSeparator()
             modelPicker(profile)
             HStack(spacing: 7) {
-                actionButton("Проверить подключение", icon: "network", primary: true) { ui.test(profile) }
+                actionButton("Тестирование соединения", icon: "network", primary: true) { ui.test(profile) }
+                actionButton("Обновить модели", icon: "arrow.clockwise") { ui.discover(profile) }
                 actionButton("Изменить", icon: "pencil") { ui.beginEditor(profile) }
             }
             .padding(.top, 6)
-            Text("По кнопке проверки отправляется запрос списка моделей на сохранённый адрес с API-ключом, если он задан.")
+            Text(profile.isRemote
+                 ? "Список моделей загружается после сохранения или выбора сервера, а также по кнопке «Обновить модели». Тестирование отправляет выбранной модели короткую команду «OK»; возможен расход API."
+                 : "Список моделей автоматически загружается при сохранении или открытии локального провайдера. Тестирование проверяет список и отправляет выбранной модели только короткую команду «OK».")
                 .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 8)
@@ -1965,6 +2046,11 @@ private struct GooseLevelSlider: View {
                 .pickerStyle(.menu)
                 .labelsHidden().disabled(busy)
             }
+            if entry.kind == .compatible,!entry.models.isEmpty,!entry.models.contains(where:{$0.id==entry.modelID}) {
+                Text("Выбранная модель отсутствует в списке сервера.")
+                    .font(.system(size: 11, weight:.medium)).foregroundStyle(GoosePalette.orange)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
             if !entry.modelID.isEmpty {
                 Text(entry.modelID)
                     .font(.system(size: 10, design: .monospaced)).foregroundStyle(GoosePalette.muted)
@@ -1981,7 +2067,17 @@ private struct GooseLevelSlider: View {
             editorField("Base URL", placeholder: "http://127.0.0.1:11434/v1", text: $ui.urlDraft)
             Text("Базовый адрес OpenAI-совместимого API, например с окончанием /v1. Не указывай ключ в адресе.")
                 .font(.system(size: 10)).foregroundStyle(GoosePalette.muted).padding(.bottom, 8)
-            editorField("ID модели (необязательно)", placeholder: "Получишь список после проверки", text: $ui.modelDraft)
+            if !ui.editorModels.isEmpty {
+                Text("Доступные модели").font(.system(size:12,weight:.semibold))
+                Picker("Модель",selection:$ui.modelDraft) {
+                    if ui.modelDraft.isEmpty || !ui.editorModels.contains(where:{$0.id==ui.modelDraft}) {
+                        Text(ui.modelDraft.isEmpty ? "Выбери модель":ui.modelDraft+" · вне списка").tag(ui.modelDraft)
+                    }
+                    ForEach(ui.editorModels,id:\.id){model in Text(model.name).tag(model.id)}
+                }
+                .pickerStyle(.menu).labelsHidden().padding(.bottom,5)
+            }
+            editorField("ID модели (необязательно)", placeholder: "Выбери из списка или введи вручную", text: $ui.modelDraft)
             Text("API-ключ (необязательно)").font(.system(size: 12, weight: .semibold)).padding(.bottom, 4)
             SecureField(ui.editingHasKey ? "Оставь пустым, чтобы сохранить ключ" : "Введите API-ключ", text: $ui.keyDraft)
                 .textFieldStyle(.plain).font(.system(size: 12))
@@ -1996,6 +2092,14 @@ private struct GooseLevelSlider: View {
                     .toggleStyle(.checkbox).font(.system(size: 11))
                     .padding(.bottom, 7)
             }
+            HStack(spacing:7) {
+                actionButton("Получить модели", icon:"arrow.clockwise") { ui.discoverEditor() }
+                actionButton("Тестирование соединения", icon:"network") { ui.discoverEditor(test:true) }
+            }
+            .padding(.vertical,5)
+            .disabled(ui.urlDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            Text("При сохранении будет получен список моделей с указанного сервера. Тестирование дополнительно отправляет фиксированную команду «OK», без истории или содержимого экрана.")
+                .font(.system(size:10)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
             HStack(spacing: 7) {
                 actionButton("Сохранить", icon: "checkmark", primary: true) { ui.saveEditor() }
                     .disabled(ui.nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ui.urlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
