@@ -602,7 +602,7 @@ private struct GooseLevelSlider: View {
     @ViewBuilder private var about: some View {
         GooseSettingsCard("АВТОР", icon: "person.crop.circle") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Влад Горохов · FoXonWave")
+                Text("Vlad Gorokhov · FoXonWave")
                     .font(.system(size: 19, weight: .semibold, design: .rounded))
                 Text("Я разрабатываю приложения для Mac и смартфонов, проектирую интерфейсы и экспериментирую с языковыми моделями. В свободное время играю в JRPG.")
                     .fixedSize(horizontal: false, vertical: true)
