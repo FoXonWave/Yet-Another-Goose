@@ -108,7 +108,8 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     @Published var composing=true
     @Published private(set) var revealCount:Int?
     private var revealTask:Task<Void,Never>?
-    @Published var imageSheetPresented=false
+    @Published private(set) var imageSheetPresented=false
+    private var drawingSession:GoosePlaygroundSession?
     @Published var imageConcept=""
     @Published var generationStage="Думает"
     @Published var startedAt:Date?
@@ -180,6 +181,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
 
     func clear() {
         epoch += 1
+        drawingSession?.dismiss();drawingSession=nil
         statusTask?.cancel();statusTask=nil
         consentTask?.cancel();consentTask=nil
         task?.cancel(); task = nil;revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil;currentProviderKey=""
@@ -415,20 +417,35 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             onLayoutChange?();return
         }
         imageConcept=String(prompt.prefix(2000))
-        // The anchored canvas is visible immediately. Apple's supported system
-        // UI requires a separate explicit open and Done action on macOS 27.
+        // The anchored canvas remains the explicit entry point. Present the
+        // system editor in its own normal window, never on the pet's click-through panel.
         busy=true;startedAt=nil;generationStage="Холст готов";routeLabel="Apple Image Playground"
         onLayoutChange?()
     }
     var isDrawing:Bool {!imageConcept.isEmpty && busy}
-    func openDrawingSheet() {
+    func openDrawingSheet(fixture:Bool=false) {
         guard isDrawing,!imageSheetPresented else{return}
-        startedAt=Date();generationStage="Apple Image Playground"
-        imageSheetPresented=true
+        guard fixture || ImagePlaygroundViewController.isAvailable else {
+            drawingCancelled(message:"Image Playground сейчас недоступен. Проверь Apple Intelligence в системных настройках.")
+            return
+        }
+        let current=epoch
+        let session=GoosePlaygroundSession(prompt:imageConcept,fixture:fixture) {[weak self] result in
+            guard let self,self.epoch==current,self.imageSheetPresented else{return}
+            switch result {
+            case .image(let url):self.drawingCompleted(url)
+            case .cancelled:self.drawingCancelled()
+            }
+        }
+        drawingSession=session
+        startedAt=Date();generationStage="Apple Image Playground";imageSheetPresented=true
+        onLayoutChange?()
+        if !fixture {session.show()}
     }
-    func drawingCompleted(_ url:URL) {
-        guard busy,!imageConcept.isEmpty else{return}
-        imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
+    func focusDrawingWindow(){drawingSession?.show()}
+    private func drawingCompleted(_ url:URL) {
+        guard busy,!imageConcept.isEmpty,imageSheetPresented else{return}
+        drawingSession=nil;imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
         if let image=GooseChatImage.png(from:url) {
             let caption="Готово! Создано в Apple Image Playground."
             messages.append(.init(text:caption,human:false,notice:false,imagePNG:image))
@@ -439,14 +456,41 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         }
         onLayoutChange?()
     }
-    func drawingCancelled() {
+    func drawingCancelled(message:String="Создание изображения отменено.") {
         guard !imageConcept.isEmpty else{return}
+        drawingSession?.dismiss();drawingSession=nil
         imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
-        messages.append(.init(text:"Создание изображения отменено.",human:false,notice:true));onLayoutChange?()
+        messages.append(.init(text:message,human:false,notice:true));onLayoutChange?()
     }
     func fixtureCanvas() {
         composing=false;imageConcept="Синтетический рисунок: гусь и луна";busy=true
         generationStage="Холст готов";routeLabel="Apple Image Playground"
+    }
+    static func playgroundFixtureChecks()->Bool {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("goose-playground-fixture-"+UUID().uuidString,isDirectory:true)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let owner=GooseApp()
+        let model=GooseChatModel(app:owner,archive:GooseConversationStore(url:folder.appendingPathComponent("archive.json")),fixtureLocal:true)
+        model.fixtureCanvas();model.openDrawingSheet(fixture:true)
+        guard model.imageSheetPresented,model.busy,let first=model.drawingSession else{return false}
+        first.fixtureClose()
+        guard !model.imageSheetPresented,!model.busy,model.imageConcept.isEmpty,model.latestReply?.notice==true else{return false}
+        model.continueChat()
+        guard model.composing else{return false}
+        model.fixtureCanvas();model.openDrawingSheet(fixture:true)
+        guard let second=model.drawingSession,second !== first else{return false}
+        model.clear()
+        guard !model.busy,!model.imageSheetPresented,model.composing,model.messages.isEmpty,second.isFinished else{return false}
+        // A synthetic returned PNG exercises the real successful import path.
+        model.fixtureCanvas();model.openDrawingSheet(fixture:true)
+        guard let third=model.drawingSession,
+            let pixel=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ZkAAAAASUVORK5CYII=") else{return false}
+        let image=folder.appendingPathComponent("pixel.png")
+        do {try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true);try pixel.write(to:image)}catch{return false}
+        third.fixtureComplete(image)
+        let valid = !model.busy && !model.imageSheetPresented && model.latestReply?.imagePNG != nil
+        model.clear()
+        return valid && GoosePlaygroundSession.fixtureChecks()
     }
     var archiveStatus:String? {archive.storageError}
     var latestReply:Message? {messages.last(where:{ !$0.human })}
@@ -609,7 +653,7 @@ private struct GooseChatView: View {
                                             .font(.system(size:12,weight:.semibold)).padding(.vertical,8).padding(.horizontal,12)
                                             .foregroundStyle(.white).background(sage,in:RoundedRectangle(cornerRadius:9))
                                     }.buttonStyle(.plain)
-                                    Text("Apple попросит подтвердить рисунок.").font(.system(size:10)).foregroundStyle(sage)
+                                    Text("Стили Apple и ChatGPT, если он доступен в системе.").font(.system(size:10)).foregroundStyle(sage).multilineTextAlignment(.center)
                                 }
                             }.padding(12)
                         }.frame(height:170)
@@ -678,8 +722,6 @@ private struct GooseChatView: View {
         .shadow(color:ink.opacity(0.16),radius:5,y:2)
         .onAppear{focused=model.composing}
         .onChange(of:model.composing){_,value in focused=value}
-        .imagePlaygroundSheet(isPresented:$model.imageSheetPresented,concepts:[.text(model.imageConcept)],onCompletion:{url in model.drawingCompleted(url)},onCancellation:{model.drawingCancelled()})
-        .imagePlaygroundGenerationStyle(.illustration,in:[.illustration,.animation,.sketch])
     }
 }
 private final class GooseChatPanel:NSPanel {
@@ -693,7 +735,7 @@ private final class GooseChatPanel:NSPanel {
     private var window:GooseChatPanel?
     private var model:GooseChatModel?
     private weak var app:GooseApp?
-    var isVisible:Bool {window?.isVisible == true}
+    var isVisible:Bool {window?.isVisible == true || model?.imageSheetPresented == true}
     var isThinking:Bool {model?.busy == true}
     var chatPose:GooseChatPose {
         guard isVisible,let model else{return .none}
@@ -720,7 +762,7 @@ private final class GooseChatPanel:NSPanel {
         return min(340,max(148,ceil(measured.height)+116))+extra
     }
     func updateAnchor() {
-        guard let window,let app else{return}
+        guard let window,let app,model?.imageSheetPresented != true else{return}
         let local=app.goose.beakAnchor
         // Keep the card where it was visually, but move the smaller outer
         // circle closer to the beak than the old triangular tail.
@@ -744,7 +786,10 @@ private final class GooseChatPanel:NSPanel {
         if NSEvent.pressedMouseButtons==0,window.ignoresMouseEvents==inside {window.ignoresMouseEvents = !inside}
     }
     func open(for app:GooseApp) {
-        if let window {NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil);model?.continueChat();return}
+        if let window {
+            if model?.imageSheetPresented == true {model?.focusDrawingWindow();return}
+            NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil);model?.continueChat();return
+        }
         app.releaseCursor();app.endDrag();app.wakeNap();app.cancelDelivery();app.applyLayer(forceFront:true)
         if app.activeTask != nil {
             app.generation+=1;app.activeTask?.cancel();app.activeTask=nil;app.contextThinking=false;app.goose.thinking=false
@@ -763,9 +808,22 @@ private final class GooseChatPanel:NSPanel {
         panel.escape={[weak self] in self?.close()}
         panel.contentViewController=NSHostingController(rootView:GooseChatView(model:model,onClose:{[weak self] in self?.close()}))
         self.window=panel
-        model.onLayoutChange={[weak self] in self?.updateAnchor()}
+        model.onLayoutChange={[weak self] in self?.syncDrawingPresentation()}
         updateAnchor()
         NSApp.activate(ignoringOtherApps:true);panel.makeKeyAndOrderFront(nil)
+    }
+    private func syncDrawingPresentation() {
+        guard let window,let model else{return}
+        if model.imageSheetPresented {
+            // Neither the goose nor the bubble can intercept the editor's controls.
+            window.orderOut(nil)
+        } else {
+            updateAnchor()
+            if !window.isVisible {
+                window.ignoresMouseEvents=false
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
     }
     func close(){window?.close()}
     func windowWillClose(_ notification:Notification) {
@@ -823,6 +881,110 @@ private final class GooseChatPanel:NSPanel {
     var gooseChatPose:GooseChatPose{GooseChatController.shared.chatPose}
 }
 
+/// A regular AppKit window deliberately isolated from the transparent goose
+/// panel (which uses a forced light palette, mouse-hover hit testing and a
+/// continuously changing frame). Apple owns the editor and its provider picker.
+@MainActor private final class GoosePlaygroundWindow:NSWindow {
+    override func cancelOperation(_ sender:Any?) {performClose(sender)}
+    override func performKeyEquivalent(with event:NSEvent)->Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers?.lowercased()=="w" {
+            performClose(nil);return true
+        }
+        return super.performKeyEquivalent(with:event)
+    }
+}
+@MainActor private final class GoosePlaygroundSession:NSObject, NSWindowDelegate, ImagePlaygroundViewController.Delegate {
+    enum Result {case image(URL),cancelled}
+    private var completion:((Result)->Void)?
+    private let window:GoosePlaygroundWindow
+    private let controller:ImagePlaygroundViewController?
+    private var finished=false
+    static var styles:[ImagePlaygroundStyle] { [.illustration,.animation,.sketch,.externalProvider] }
+
+    init(prompt:String,fixture:Bool=false,completion:@escaping(Result)->Void) {
+        self.completion=completion
+        let editor:ImagePlaygroundViewController?
+        // Fixture tests exercise the same native window and lifecycle without
+        // prompting the system service, generating, or using the user's account.
+        if fixture {editor=nil} else {
+            let vc=ImagePlaygroundViewController()
+            vc.allowedGenerationStyles=Self.styles
+            vc.selectedGenerationStyle = .illustration
+            vc.concepts=[.text(prompt)]
+            editor=vc
+        }
+        controller=editor
+        let viewController:NSViewController
+        if let editor {viewController=editor} else {
+            let mock=NSViewController();mock.view=NSView(frame:NSRect(x:0,y:0,width:720,height:650));viewController=mock
+        }
+        window=GoosePlaygroundWindow(contentRect:NSRect(x:0,y:0,width:780,height:690),
+            styleMask:[.titled,.closable,.resizable,.miniaturizable],
+            backing:.buffered,defer:false)
+        super.init()
+        window.title="Image Playground · Yet Another Goose"
+        window.isReleasedWhenClosed=false;window.isRestorable=false
+        window.level = .normal;window.ignoresMouseEvents=false
+        // nil inherits the live macOS system appearance. Don't inherit Aqua
+        // from the deliberately cream-coloured goose bubble.
+        window.appearance=nil;window.delegate=self
+        window.contentViewController=viewController
+        window.contentMinSize=NSSize(width:500,height:480)
+        editor?.delegate=self
+        if let bounds=(NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            window.setContentSize(NSSize(width:min(780,bounds.width-40),height:min(690,bounds.height-70)))
+        }
+        window.center()
+    }
+    func show() {
+        guard !finished else{return}
+        NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil)
+    }
+    // External cancellation (closing the goose/new conversation/quit).
+    // Suppress late callbacks and close even if the system editor is in error.
+    func dismiss(){finish(nil)}
+    private func finish(_ result:Result?,alreadyClosing:Bool=false) {
+        guard !finished else{return}
+        finished=true
+        let callback=completion;completion=nil
+        controller?.delegate=nil;window.delegate=nil
+        if !alreadyClosing {window.orderOut(nil)}
+        // The system's temporary output URL can cease to be valid when the
+        // editor is torn down; read it synchronously before closing.
+        if let result {callback?(result)}
+        if !alreadyClosing {window.close()}
+    }
+    func windowWillClose(_ notification:Notification){finish(.cancelled,alreadyClosing:true)}
+    func imagePlaygroundViewController(_ imagePlaygroundViewController:ImagePlaygroundViewController,didCreateImageAt imageURL:URL) {
+        guard imagePlaygroundViewController === controller else{return}
+        // Import while the system's returned file is still valid.
+        finish(.image(imageURL))
+    }
+    func imagePlaygroundViewControllerDidCancel(_ imagePlaygroundViewController:ImagePlaygroundViewController) {
+        guard imagePlaygroundViewController === controller else{return}
+        finish(.cancelled)
+    }
+    var isFinished:Bool{finished}
+    func fixtureClose(){window.close()}
+    func fixtureComplete(_ url:URL){guard controller==nil else{return};finish(.image(url))}
+    static func fixtureChecks()->Bool {
+        var cancellations=0
+        let session=GoosePlaygroundSession(prompt:"",fixture:true){result in if case .cancelled=result{cancellations+=1}}
+        let appearance=session.window.appearance==nil
+        let windowControls=session.window.styleMask.contains(.closable) &&
+            session.window.styleMask.contains(.titled) && !session.window.ignoresMouseEvents &&
+            session.window.level == .normal
+        session.window.close()
+        session.dismiss()
+        let once=cancellations==1 && session.finished
+        let silent=GoosePlaygroundSession(prompt:"",fixture:true){_ in cancellations+=100}
+        silent.dismiss();silent.window.close()
+        return appearance && windowControls && once && cancellations==1 && silent.finished &&
+            styles.contains(.externalProvider) && styles.contains(.illustration) &&
+            styles.contains(.animation) && styles.contains(.sketch)
+    }
+}
 /// Converts only the system's returned image URL to a bounded PNG. No user-file
 /// paths are stored; image bytes live inside the already-private JSON archive.
 @MainActor enum GooseChatImage {
