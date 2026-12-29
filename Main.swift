@@ -465,6 +465,7 @@ final class GoosePanel: NSPanel {
         func section(_ title:String){m.addItem(.separator());m.addItem(item(title,enabled:false))}
         add("Открыть настройки…",#selector(openSettings),"gearshape")
         add("Поговорить с гусем…",#selector(openGooseChat),"bubble.left.and.bubble.right")
+        add("О приложении",#selector(openAbout),"info.circle")
         add("Проверить обновления",#selector(checkUpdatesNow),"arrow.triangle.2.circlepath")
         section("Случайное · без анализа экрана")
         add("Случайная шутка",#selector(demoNow),"bubble.left")

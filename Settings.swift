@@ -173,7 +173,7 @@ import Combine
 }
 
 private enum GooseSettingsTab: String, CaseIterable, Identifiable {
-    case behaviour, appearance, sounds, audio, fun, intelligence, activity, conversations
+    case behaviour, appearance, sounds, audio, fun, intelligence, activity, conversations, about
     var id: Self { self }
     var title: String {
         switch self {
@@ -185,6 +185,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         case .intelligence: return "Интеллект"
         case .activity: return "Очередь и история"
         case .conversations: return "Беседы"
+        case .about: return "О приложении"
         }
     }
     var icon: String {
@@ -197,6 +198,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         case .intelligence: return "sparkles"
         case .activity: return "list.bullet.clipboard"
         case .conversations: return "bubble.left.and.bubble.right.fill"
+        case .about: return "info.circle"
         }
     }
     var subtitle: String {
@@ -209,6 +211,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         case .intelligence: return "Локальный интеллект, роль гуся и область наблюдения."
         case .activity: return "Что запланировал гусь и чем он уже успел заняться."
         case .conversations: return "Твои переписки с гусём, сохранённые на этом Mac."
+        case .about: return "Yet Another Goose · Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")"
         }
     }
 }
@@ -439,6 +442,7 @@ private struct GooseLevelSlider: View {
                                 case .intelligence: intelligence
                                 case .activity: activity
                                 case .conversations: GooseConversationsView(model: model)
+                                case .about: about
                                 }
                             }
                             .padding(.horizontal, 27).padding(.top, 6).padding(.bottom, 24)
@@ -501,37 +505,39 @@ private struct GooseLevelSlider: View {
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(GoosePalette.muted)
             }
             .frame(maxWidth: .infinity)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("НАСТРОЙКИ").font(.system(size: 10, weight: .bold)).tracking(1)
-                    .foregroundStyle(GoosePalette.muted).padding(.leading, 9).padding(.bottom, 3)
-                ForEach(GooseSettingsTab.allCases) { item in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) { model.tab = item }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 13, weight: .semibold)).frame(width: 20)
-                            Text(item == .activity ? "Очередь и лог" : item.title).font(.system(size: 12, weight: tab == item ? .semibold : .medium))
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                            if item == .intelligence {
-                                Circle().fill(model.state.observationStatus.color)
-                                    .frame(width: 9, height: 9)
-                                    .overlay(Circle().strokeBorder(tab == item ? Color.white : Color.white.opacity(0.8), lineWidth: 1))
-                                    .help(model.state.observationStatus.detail)
-                                    .accessibilityLabel(model.state.observationStatus.label)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("НАСТРОЙКИ").font(.system(size: 10, weight: .bold)).tracking(1)
+                        .foregroundStyle(GoosePalette.muted).padding(.leading, 9).padding(.bottom, 3)
+                    ForEach(GooseSettingsTab.allCases) { item in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) { model.tab = item }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 13, weight: .semibold)).frame(width: 20)
+                                Text(item == .activity ? "Очередь и лог" : item.title).font(.system(size: 12, weight: tab == item ? .semibold : .medium))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                if item == .intelligence {
+                                    Circle().fill(model.state.observationStatus.color)
+                                        .frame(width: 9, height: 9)
+                                        .overlay(Circle().strokeBorder(tab == item ? Color.white : Color.white.opacity(0.8), lineWidth: 1))
+                                        .help(model.state.observationStatus.detail)
+                                        .accessibilityLabel(model.state.observationStatus.label)
+                                }
                             }
+                            .foregroundStyle(tab == item ? GoosePalette.selectionInk : GoosePalette.ink)
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(tab == item ? GoosePalette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(tab == item ? GoosePalette.selectionInk : GoosePalette.ink)
-                        .padding(.horizontal, 11).padding(.vertical, 7)
-                        .background(tab == item ? GoosePalette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 11))
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(tab == item ? [.isSelected] : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(tab == item ? [.isSelected] : [])
                 }
             }
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     Circle().fill(providerBadgeColor).frame(width: 7, height: 7)
@@ -590,6 +596,36 @@ private struct GooseLevelSlider: View {
         case .chatgpt: return providerUI.authConnected ? "Беседы через ChatGPT" : "Требуется вход в ChatGPT"
         case .compatible:
             return selected.isRemote ? "Беседы через удалённый API" : "Беседы через локальный сервер"
+        }
+    }
+
+    @ViewBuilder private var about: some View {
+        GooseSettingsCard("АВТОР", icon: "person.crop.circle") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Влад Горохов · FoXonWave")
+                    .font(.system(size: 19, weight: .semibold, design: .rounded))
+                Text("Я разрабатываю приложения для Mac и смартфонов, проектирую интерфейсы и экспериментирую с языковыми моделями. В свободное время играю в JRPG.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 16) {
+                    Link("foxonwave.dev", destination: URL(string: "https://foxonwave.dev/")!)
+                    Link("GitHub", destination: URL(string: "https://github.com/FoXonWave")!)
+                    Link("Telegram", destination: URL(string: "https://t.me/foxonwave")!)
+                    Link("X", destination: URL(string: "https://x.com/foxonwave")!)
+                }
+                .foregroundStyle(GoosePalette.sage)
+            }
+        }
+        GooseSettingsCard("ПОДДЕРЖКА", icon: "heart") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Спасибо, что поселили гуся на своём Mac! Если он поднимает вам настроение, вы можете поддержать разработку или предложить идею на GitHub.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 16) {
+                    Link("Поддержать проект", destination: URL(string: "https://foxonwave.dev/#support")!)
+                        .buttonStyle(.bordered)
+                    Link("Предложить идею", destination: URL(string: "https://github.com/FoXonWave/Yet-Another-Goose/issues")!)
+                        .foregroundStyle(GoosePalette.sage)
+                }
+            }
         }
     }
 
@@ -2592,6 +2628,10 @@ private struct GooseLevelSlider: View {
         GooseSettingsController.shared.open(for: self, tab: .intelligence, observation: true)
     }
 
+    @objc func openAbout() {
+        GooseSettingsController.shared.open(for: self, tab: .about)
+    }
+
     @objc func openQueue() {
         GooseSettingsController.shared.open(for: self, tab: .activity)
     }
@@ -2602,6 +2642,7 @@ private struct GooseLevelSlider: View {
 @MainActor enum GooseSettingsFixture {
     static func render(app:GooseApp)->Bool {
         let cases:[(GooseSettingsTab,Int,String)]=[
+            (.about,1,"about-light"),(.about,2,"about-dark"),
             (.appearance,1,"appearance-light"),(.appearance,2,"appearance-dark"),(.audio,2,"sounds-dark"),(.fun,2,"fun-dark")]
         var count=0
         for (tab,theme,name) in cases {
