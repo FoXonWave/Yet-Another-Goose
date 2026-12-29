@@ -29,7 +29,8 @@ enum GooseAction: String, Equatable, CaseIterable {
         switch self {
         case .comment,.joke,.note:return "text"
         case .tip,.randomTip:return "advice"
-        case .contextMeme,.contextGIF,.randomMeme,.trendingGIF:return "meme"
+        case .contextMeme,.randomMeme:return "meme"
+        case .contextGIF,.trendingGIF:return "gif"
         default:return rawValue
         }
     }

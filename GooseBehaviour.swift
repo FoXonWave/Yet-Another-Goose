@@ -257,7 +257,7 @@ extension GooseApp {
             alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
             NSApp.activate(ignoringOtherApps:true)
             if alert.runModal() != .alertFirstButtonReturn {prankEnabled=false;prefs.set(false,forKey:"prankEnabled");return}
-            nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:45...100)
+            nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:temperament.prankInterval)
         } else {releaseCursor()}
         prefs.set(prankEnabled,forKey:"prankEnabled")
     }
@@ -268,7 +268,7 @@ extension GooseApp {
     @objc func releaseCursor() {
         let wasPrank=chaseAt != nil || pull != nil || manualPrank
         chaseAt=nil;pull=nil;lastWarp=nil;pullAnchor=nil;pullBodyOrigin=nil;captureReadyAt=0;manualPrank=false;manualPrankExpires=0;chaseMoving=false
-        if wasPrank {if historyPreview.first?.title==GooseAction.steal.title {recordResult("Курсор отпущен")};nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:45...95)}
+        if wasPrank {if historyPreview.first?.title==GooseAction.steal.title {recordResult("Курсор отпущен")};nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:temperament.prankInterval)}
         mouseIdleSince=Date().timeIntervalSinceReferenceDate
         if panel != nil {applyLayer(forceFront:journey != nil)}
     }

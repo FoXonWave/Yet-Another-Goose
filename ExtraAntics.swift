@@ -137,7 +137,7 @@ final class DustView:NSView {
         distanceSinceTrack=0
         if !forced && muddySteps==0 {
             if now<nextMud{return}
-            muddySteps=Int.random(in:7...14);nextMud=now+Double.random(in:48...100)
+            muddySteps=Int.random(in:7...14);nextMud=now+Double.random(in:mudInterval)
         }
         if !forced {muddySteps-=1};trackFlip.toggle()
         let scale=sizeFactor
@@ -229,8 +229,8 @@ struct GooseGesture {
               samples.reduce(0,{$0+$1.distance})>=100 else{return false}
         lastTrigger=now;samples=[];return true
     }
-    static func reaction(roll:Double,prank:Bool)->Reaction {
-        if prank {return roll<0.27 ? .grab : roll<0.58 ? .flee : .hearts}
+    static func reaction(roll:Double,prank:Bool,grabChance:Double=0.27)->Reaction {
+        if prank {return roll<grabChance ? .grab : roll<grabChance+(1-grabChance)*0.43 ? .flee : .hearts}
         return roll<0.55 ? .flee : .hearts
     }
 }
@@ -310,7 +310,7 @@ final class GooseFXView:NSView {
         let triggered=gesture.sample(now:now,mouse:mouse,near:near && allowed)
         guard triggered,allowed,now>reactionUntil else{return}
         reactionUntil=now+5
-        switch GooseGesture.reaction(roll:Double.random(in:0..<1),prank:prankEnabled && hotkey.registered && now>=nextPrank) {
+        switch GooseGesture.reaction(roll:Double.random(in:0..<1),prank:prankEnabled && hotkey.registered && now>=nextPrank,grabChance:temperament.grabChance) {
         case .grab:
             chaseMoving=true;chaseAt=now;manualPrank=false;applyLayer(forceFront:true)
         case .flee:

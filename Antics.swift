@@ -356,10 +356,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let category=GooseBrain.knownCategory(category)
         let selected=Self.intendedTerms(category:category,requested:searchTerms)
         let contextual=category != "general computer use" || !selected.isEmpty
-        if preferGIF || contextual || Int.random(in:0..<3)==0 {
-            do{return try await fetchTrending(category:category,searchTerms:selected)}
-            catch {if Task.isCancelled{throw CancellationError()}}
-        }
+        // Static memes and animated GIFs have independent timers and switches.
+        // Never send a GIF from the static meme path.
+        if preferGIF {return try await fetchTrending(category:category,searchTerms:selected)}
         if catalog.isEmpty {
             do {
                 let raw=try await download(URL(string:"https://api.imgflip.com/get_memes")!,limit:750_000,types:["application/json"])

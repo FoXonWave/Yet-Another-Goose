@@ -2,8 +2,87 @@ import AppKit
 import SwiftUI
 import FoundationModels
 
-/// An explicit, RAM-only conversation. Never consults the screen observer,
-/// network meme provider or activity logs. Nothing is written to preferences.
+// Only explicit chat text and genuine model replies enter this archive.
+// It does not contain observations, inferred context, prompts or notices.
+struct GooseConversationMessage: Identifiable, Equatable, Codable {
+    let id: UUID
+    let date: Date
+    let text: String
+    let human: Bool
+    init(id:UUID=UUID(), date:Date=Date(), text:String, human:Bool) {
+        self.id=id; self.date=date; self.text=text; self.human=human
+    }
+}
+struct GooseConversation: Identifiable, Equatable, Codable {
+    let id: UUID
+    let createdAt: Date
+    let title: String
+    var messages: [GooseConversationMessage]
+}
+@MainActor final class GooseConversationStore: ObservableObject {
+    static let shared = GooseConversationStore()
+    @Published private(set) var conversations:[GooseConversation]=[]
+    @Published private(set) var storageError:String?
+    private let url:URL
+    init(url:URL?=nil) {
+        let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first!
+        self.url=url ?? base.appendingPathComponent("Yet Another Goose/Conversations",isDirectory:true).appendingPathComponent("conversations.json")
+        do {
+            if FileManager.default.fileExists(atPath:self.url.path) {
+                conversations=try JSONDecoder().decode([GooseConversation].self,from:Data(contentsOf:self.url))
+            }
+        } catch { storageError="Не удалось прочитать историю бесед." }
+    }
+    private func save(_ next:[GooseConversation]) -> Bool {
+        do {
+            let directory=url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:directory.path)
+            let data=try JSONEncoder().encode(next)
+            try data.write(to:url,options:.atomic)
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+            conversations=next
+            storageError=nil
+            return true
+        } catch {
+            storageError="Не удалось сохранить историю бесед."
+            return false
+        }
+    }
+    @discardableResult func begin(_ text:String)->UUID {
+        let id=UUID(), now=Date()
+        let title=String(text.replacingOccurrences(of:"\n",with:" ").prefix(72))
+        let conv=GooseConversation(id:id,createdAt:now,title:title,messages:[GooseConversationMessage(date:now,text:text,human:true)])
+        _=save([conv]+conversations)
+        return id
+    }
+    @discardableResult func append(_ id:UUID,text:String,human:Bool)->Bool {
+        guard let i=conversations.firstIndex(where:{$0.id==id}) else{return false}
+        var next=conversations
+        next[i].messages.append(GooseConversationMessage(text:text,human:human))
+        return save(next)
+    }
+    func delete(_ id:UUID) {_=save(conversations.filter{$0.id != id})}
+    func delete(_ conversation:GooseConversation){delete(conversation.id)}
+    func clear(){_=save([])}
+    static func fixtureChecks()->Bool {
+        let dir=URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("goose-conversation-fixture-"+UUID().uuidString,isDirectory:true)
+        defer {try? FileManager.default.removeItem(at:dir)}
+        let url=dir.appendingPathComponent("conversations.json")
+        let store=GooseConversationStore(url:url)
+        let id=store.begin("Synthetic question")
+        guard store.append(id,text:"Synthetic answer",human:false) else{return false}
+        let reloaded=GooseConversationStore(url:url)
+        guard reloaded.conversations.count==1,
+              reloaded.conversations.first?.messages.map({$0.text})==["Synthetic question","Synthetic answer"],
+              reloaded.conversations.first?.messages.map({$0.human})==[true,false] else{return false}
+        reloaded.delete(id)
+        return GooseConversationStore(url:url).conversations.isEmpty
+    }
+}
+
+/// Explicit conversation with local-only archive and a fresh model session
+/// per open/clear. It never consults the screen observer or network providers.
 @MainActor final class GooseChatModel: ObservableObject {
     struct Message: Identifiable {
         let id = UUID()
@@ -14,6 +93,12 @@ import FoundationModels
 
     @Published var messages: [Message] = []
     @Published var draft = ""
+    @Published var composing=true
+    @Published var tailOffset:CGFloat=0
+    @Published var tailAbove=false
+    var onLayoutChange:(()->Void)?
+    private var conversationID:UUID?
+    private let archive:GooseConversationStore
     @Published private(set) var busy = false
     @Published private(set) var status = GooseBrain.availabilityText()
     @Published private(set) var available = SystemLanguageModel.default.isAvailable
@@ -24,7 +109,7 @@ import FoundationModels
     private var epoch = 0
     private weak var app: GooseApp?
 
-    init(app: GooseApp) { self.app = app }
+    init(app:GooseApp, archive:GooseConversationStore? = nil) {self.app=app; self.archive=archive ?? .shared}
 
     static func instructions(sarcasm: Int, role:String="") -> String {
         let tones = ["gentle and sincere", "warm with occasional wit", "playful", "dry and mischievous", "sharply sarcastic, still kind", "delightfully savage about choices, never about the person's identity or vulnerabilities"]
@@ -41,32 +126,41 @@ import FoundationModels
     func clear() {
         epoch += 1
         task?.cancel(); task = nil; session = nil
-        messages.removeAll(); draft = ""; busy = false
-        refreshAvailability()
+        messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=nil
+        refreshAvailability();onLayoutChange?()
     }
 
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
-        draft = ""
-        messages.append(Message(text: text, human: true, notice: false))
+        draft = ""; composing=false
+        if let id=conversationID {_=archive.append(id,text:text,human:true)}
+        else {conversationID=archive.begin(text)}
+        messages.append(Message(text:text,human:true,notice:false))
+        onLayoutChange?()
         refreshAvailability()
         guard available else {
             messages.append(Message(text: "Сейчас я не могу ответить через Apple Intelligence. \(status). Проверь «Системные настройки → Apple Intelligence и Siri», а затем попробуй ещё раз. Это сообщение о состоянии, не ответ AI.", human: false, notice: true))
-            return
+            onLayoutChange?(); return
         }
         guard text.count <= 6000 else {
             messages.append(Message(text: "Сообщение слишком длинное для локальной модели. Раздели его на части до 6000 символов.", human: false, notice: true))
-            return
+            onLayoutChange?(); return
         }
-        busy = true
+        busy = true;onLayoutChange?()
         let current = epoch
+        // Retain the most recent explicit turns as a bounded reminder. The
+        // model's session still carries its own context, but a clear recap
+        // improves follow-up reference resolution on the small local model.
+        let recent=messages.dropLast().filter{!$0.notice}.suffix(4).map{
+            ($0.human ? "Human: ":"Goose: ")+String($0.text.prefix(450))
+        }.joined(separator:"\n")
         let sarcasm = app?.sarcasmLevel ?? 2
         let role = app?.gooseRole ?? ""
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.epoch == current { self.busy = false; self.task = nil; self.refreshAvailability() }
+                if self.epoch == current { self.busy = false; self.task = nil; self.refreshAvailability();self.onLayoutChange?() }
             }
             let needsTranslation = GooseBrain.containsCyrillic(text) && !GooseBrain.supportsRussian()
             var prompt = text
@@ -84,9 +178,15 @@ import FoundationModels
                 self.session = LanguageModelSession(model: SystemLanguageModel.default, instructions: Self.instructions(sarcasm: sarcasm,role:role))
             }
             let localSession = self.session!
+            var recap=recent
+            if !recent.isEmpty && needsTranslation {
+                recap = await GooseBrain.localTranslation(recent,from:"ru",to:"en") ?? ""
+            }
+            guard self.epoch == current, !Task.isCancelled else { return }
+            let request=(recap.isEmpty ? "" : "Use these actual previous turns to resolve references and remembered facts. Answer the latest question, not the previous messages.\n<previous-turns>\n"+recap+"\n</previous-turns>\nLatest question:\n") + prompt
             do {
                 let reply = try await localSession.respond(
-                    to: needsTranslation ? "Answer this in English; the answer will be translated locally. \n\n" + prompt : prompt,
+                    to: needsTranslation ? "Answer in English; the answer will be translated locally. \n\n" + request : request,
                     options: GenerationOptions(temperature: 0.7, maximumResponseTokens: 900)
                 )
                 var answer = reply.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,7 +201,8 @@ import FoundationModels
                 if answer.isEmpty {
                     self.messages.append(Message(text: "Гусь не получил ответа от модели. Попробуй переформулировать вопрос.", human: false, notice: true))
                 } else {
-                    self.messages.append(Message(text: answer, human: false, notice: false))
+                    self.messages.append(Message(text:answer,human:false,notice:false))
+                    if let id=self.conversationID {_=self.archive.append(id,text:answer,human:false)}
                 }
             } catch {
                 guard self.epoch == current, !Task.isCancelled else { return }
@@ -109,6 +210,10 @@ import FoundationModels
             }
         }
     }
+
+    var archiveStatus:String? {archive.storageError}
+    var latestReply:Message? {messages.last(where:{ !$0.human })}
+    func continueChat() {guard !busy else{return};composing=true;onLayoutChange?()}
 
     /// Read-only fixture assertions; never invokes the model or reads user input.
     static func fixtureChecks() -> Bool {
@@ -118,144 +223,189 @@ import FoundationModels
     }
 }
 
-private struct GooseChatView: View {
-    @ObservedObject var model: GooseChatModel
-    var onClose: () -> Void
-    @FocusState private var focused: Bool
-    private let ink = Color(red: 0.22, green: 0.28, blue: 0.24)
-    private let sage = Color(red: 0.40, green: 0.51, blue: 0.39)
-    private let cream = Color(red: 0.98, green: 0.965, blue: 0.93)
-    private let green = Color(red: 0.87, green: 0.91, blue: 0.84)
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("🪿").font(.system(size: 32))
-                    .frame(width: 54, height: 54)
-                    .background(green, in: RoundedRectangle(cornerRadius: 16))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Поболтаем?").font(.system(size: 21, weight: .semibold, design: .rounded)).foregroundStyle(ink)
-                    HStack(spacing: 5) {
-                        Circle().fill(model.available ? sage : Color.orange).frame(width: 7, height: 7)
-                        Text(model.status).font(.system(size: 11)).foregroundStyle(sage)
-                    }
-                }
-                Spacer()
-                Button { model.clear(); focused = true } label: { Image(systemName:"trash").font(.system(size:14,weight:.medium)).frame(width:32,height:32) }
-                    .buttonStyle(.borderless).foregroundStyle(sage).help("Очистить диалог")
-                Button(action:onClose) { Image(systemName:"xmark").font(.system(size:14,weight:.semibold)).frame(width:32,height:32) }
-                    .buttonStyle(.borderless).foregroundStyle(sage).help("Закрыть")
-            }.padding(20)
-            Rectangle().fill(sage.opacity(0.16)).frame(height: 1)
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if model.messages.isEmpty {
-                            VStack(alignment:.leading,spacing:9) {
-                                Text("Га-га!").font(.system(size:19,weight:.semibold,design:.rounded))
-                                Text("Спрашивай что угодно: можешь попросить совета, рассказать что-нибудь или просто поболтать.").font(.system(size:14)).lineSpacing(3)
-                            }.foregroundStyle(ink).padding(17)
-                                .background(.white.opacity(0.85),in:RoundedRectangle(cornerRadius:16))
-                        }
-                        ForEach(model.messages) { message in
-                            HStack(alignment: .top, spacing: 8) {
-                                if message.human { Spacer(minLength:30) }
-                                else { Text(message.notice ? "ⓘ" : "🪿").font(.system(size:16)).frame(width:25,height:25) }
-                                Text(message.text).font(.system(size:14)).textSelection(.enabled)
-                                    .foregroundStyle(ink).lineSpacing(3)
-                                    .padding(12)
-                                    .background(message.notice ? Color.orange.opacity(0.12) : (message.human ? green : .white.opacity(0.95)),in:RoundedRectangle(cornerRadius:14))
-                                if !message.human { Spacer(minLength:30) }
-                            }.id(message.id)
-                        }
-                        if model.busy {
-                            HStack(spacing:8) {
-                                ProgressView().controlSize(.small)
-                                Text("Гусь задумался…").font(.system(size:13)).foregroundStyle(sage)
-                            }.padding(10)
-                        }
-                        Color.clear.frame(height:1).id("bottom")
-                    }.padding(20)
-                }
-                .onChange(of:model.messages.count) { _,_ in withAnimation(.easeOut(duration:0.2)) { reader.scrollTo("bottom",anchor:.bottom) } }
-                .onChange(of:model.busy) { _,_ in withAnimation(.easeOut(duration:0.2)) { reader.scrollTo("bottom",anchor:.bottom) } }
-            }
-            VStack(spacing:9) {
-                HStack(alignment:.bottom,spacing:10) {
-                    TextField("Напиши гусю…",text:$model.draft,axis:.vertical)
-                        .font(.system(size:14)).textFieldStyle(.plain)
-                        .lineLimit(1...5).focused($focused).onSubmit { model.send() }
-                        .padding(12)
-                        .background(.white,in:RoundedRectangle(cornerRadius:12))
-                    Button { model.send() } label: {
-                        Image(systemName:"arrow.up").font(.system(size:18,weight:.semibold))
-                            .foregroundStyle(.white).frame(width:43,height:43)
-                            .background(sage,in:RoundedRectangle(cornerRadius:13))
-                    }.buttonStyle(.plain)
-                        .disabled(model.busy || model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                        .opacity(model.busy || model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? 0.45 : 1)
-                        .keyboardShortcut(.return,modifiers:.command).help("Отправить (⌘↩)")
-                }
-                HStack(spacing:5) {
-                    Image(systemName:"lock.shield").font(.system(size:10))
-                    Text("Только на Mac · без доступа к экрану · история удаляется при закрытии").font(.system(size:10))
-                    Spacer(minLength:0)
-                }.foregroundStyle(sage)
-            }.padding(16).background(cream)
-        }
-        .frame(minWidth:420,minHeight:400)
-        .background(cream)
-        .onAppear { focused = true }
+private struct GooseBubbleTail: Shape {
+    func path(in rect:CGRect)->Path {
+        var p=Path()
+        p.move(to:CGPoint(x:0,y:0))
+        p.addLine(to:CGPoint(x:rect.width/2,y:rect.height))
+        p.addLine(to:CGPoint(x:rect.width,y:0))
+        p.closeSubpath()
+        return p
     }
 }
-
-@MainActor final class GooseChatController: NSObject, NSWindowDelegate {
-    static let shared = GooseChatController()
-    private var window: NSWindow?
-    private var model: GooseChatModel?
-    private weak var app: GooseApp?
-
-    var isVisible: Bool { window?.isVisible == true }
-    func open(for app: GooseApp) {
-        if let window { NSApp.activate(ignoringOtherApps:true); window.makeKeyAndOrderFront(nil); return }
-        app.releaseCursor(); app.endDrag(); app.wakeNap(); app.cancelDelivery()
+private struct GooseChatView: View {
+    @ObservedObject var model:GooseChatModel
+    var onClose:()->Void
+    @FocusState private var focused:Bool
+    private let ink=Color(red:0.22,green:0.28,blue:0.24)
+    private let sage=Color(red:0.40,green:0.51,blue:0.39)
+    private let cream=Color(red:0.99,green:0.975,blue:0.94)
+    private let green=Color(red:0.87,green:0.91,blue:0.84)
+    var body:some View {
+        VStack(spacing:0) {
+            if model.tailAbove {GooseBubbleTail().fill(cream).frame(width:24,height:12).rotationEffect(.degrees(180)).offset(x:model.tailOffset)}
+            VStack(alignment:.leading,spacing:8) {
+                HStack(spacing:6) {
+                    Text("🪿").font(.system(size:17))
+                    Text(model.busy ? "Гусь думает…" : model.composing ? "Поболтаем?" : "Гусь").font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(ink)
+                    Spacer()
+                    Button {model.clear();focused=true} label:{Image(systemName:"arrow.counterclockwise").frame(width:24,height:24)}
+                        .buttonStyle(.plain).foregroundStyle(sage).help("Новая беседа")
+                    Button(action:onClose){Image(systemName:"xmark").frame(width:24,height:24)}
+                        .buttonStyle(.plain).foregroundStyle(sage).help("Закрыть")
+                }
+                if model.composing {
+                    HStack(spacing:7) {
+                        TextField("Напиши гусю…",text:$model.draft,axis:.vertical)
+                            .font(.system(size:13)).lineLimit(1...3).textFieldStyle(.plain)
+                            .focused($focused).onSubmit {model.send();focused=false}
+                            .padding(9).background(.white,in:RoundedRectangle(cornerRadius:10))
+                        Button {model.send();focused=false} label:{
+                            Image(systemName:"arrow.up").font(.system(size:16,weight:.semibold)).foregroundStyle(.white)
+                                .frame(width:36,height:36).background(sage,in:RoundedRectangle(cornerRadius:10))
+                        }.buttonStyle(.plain)
+                         .disabled(model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                         .opacity(model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? 0.45:1)
+                         .keyboardShortcut(.return,modifiers:.command)
+                    }
+                    HStack(spacing:4) {
+                        Image(systemName:"lock.shield")
+                        Text(model.archiveStatus ?? "Локально · сохраняется в «Беседах»")
+                    }.font(.system(size:10)).foregroundStyle(sage)
+                } else if model.busy {
+                    HStack(spacing:9) {
+                        ProgressView().controlSize(.small)
+                        Text("Га… минутку.").font(.system(size:13)).foregroundStyle(sage)
+                        Spacer()
+                    }.padding(8)
+                } else {
+                    ScrollView {
+                        Text(model.latestReply?.text ?? "Га-га!").font(.system(size:13))
+                            .foregroundStyle(ink).lineSpacing(3).frame(maxWidth:.infinity,alignment:.leading)
+                            .padding(.vertical,3)
+                            .contentShape(Rectangle())
+                            .onTapGesture {model.continueChat();focused=true}
+                    }.frame(maxHeight:.infinity)
+                    Button {model.continueChat();focused=true} label:{
+                        HStack(spacing:5) {Image(systemName:"bubble.left");Text("Продолжить беседу");Spacer();Image(systemName:"arrow.turn.down.right")}
+                            .font(.system(size:11,weight:.medium)).foregroundStyle(sage).padding(.vertical,4)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .padding(12)
+            .background(cream,in:RoundedRectangle(cornerRadius:17))
+            .overlay(RoundedRectangle(cornerRadius:17).strokeBorder(sage.opacity(0.24),lineWidth:1))
+            if !model.tailAbove {GooseBubbleTail().fill(cream).frame(width:24,height:12).offset(x:model.tailOffset)}
+        }
+        .padding(8)
+        .shadow(color:ink.opacity(0.16),radius:5,y:2)
+        .onAppear{focused=model.composing}
+        .onChange(of:model.composing){_,value in focused=value}
+    }
+}
+private final class GooseChatPanel:NSPanel {
+    var escape: (()->Void)?
+    override var canBecomeKey:Bool {true}
+    override var canBecomeMain:Bool {false}
+    override func cancelOperation(_ sender:Any?) {escape?()}
+}
+@MainActor final class GooseChatController:NSObject,NSWindowDelegate {
+    static let shared=GooseChatController()
+    private var window:GooseChatPanel?
+    private var model:GooseChatModel?
+    private weak var app:GooseApp?
+    var isVisible:Bool {window?.isVisible == true}
+    var isThinking:Bool {model?.busy == true}
+    static func frame(anchor:NSPoint,size:NSSize,inside bounds:NSRect)->NSRect {
+        let w=min(size.width,bounds.width), h=min(size.height,bounds.height)
+        let x=min(max(anchor.x-w/2,bounds.minX),bounds.maxX-w)
+        let desiredY = anchor.y+h+4 <= bounds.maxY ? anchor.y+4 : anchor.y-h-4
+        let y=min(max(desiredY,bounds.minY),bounds.maxY-h)
+        return NSRect(x:x,y:y,width:w,height:h)
+    }
+    private var intendedHeight:CGFloat {
+        guard let model else{return 154}
+        if model.composing{return 155}
+        if model.busy{return 100}
+        let answer=model.latestReply?.text ?? ""
+        let paragraph=NSMutableParagraphStyle();paragraph.lineSpacing=3
+        let measured=(answer as NSString).boundingRect(with:CGSize(width:300,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:NSFont.systemFont(ofSize:13),.paragraphStyle:paragraph])
+        return min(340,max(148,ceil(measured.height)+116))
+    }
+    func updateAnchor() {
+        guard let window,let app else{return}
+        let local=app.goose.beakAnchor
+        let anchor=CGPoint(x:app.position.x+local.x,y:app.position.y+local.y+9*app.sizeFactor)
+        let screen=NSScreen.screens.first{$0.visibleFrame.contains(anchor)} ?? NSScreen.main
+        guard let bounds=screen?.visibleFrame.insetBy(dx:8,dy:8) else{return}
+        let f=Self.frame(anchor:anchor,size:NSSize(width:346,height:intendedHeight),inside:bounds)
+        if let model {
+            let offset=min(f.width/2-31,max(-f.width/2+31,anchor.x-f.midX))
+            if abs(model.tailOffset-offset)>0.5 {model.tailOffset=offset}
+            let above=f.midY<anchor.y
+            if model.tailAbove != above {model.tailAbove=above}
+        }
+        if abs(window.frame.minX-f.minX)>0.4 || abs(window.frame.minY-f.minY)>0.4 || abs(window.frame.height-f.height)>0.5 {
+            window.setFrame(f,display:true)
+        }
+    }
+    func open(for app:GooseApp) {
+        if let window {NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil);model?.continueChat();return}
+        app.releaseCursor();app.endDrag();app.wakeNap();app.cancelDelivery();app.applyLayer(forceFront:true)
         if app.activeTask != nil {
-            app.generation += 1
-            app.activeTask?.cancel()
-            app.activeTask = nil
-            app.contextThinking = false
-            app.goose.thinking = false
+            app.generation+=1;app.activeTask?.cancel();app.activeTask=nil;app.contextThinking=false;app.goose.thinking=false
             app.recordResult("Прервано диалогом")
         }
-        app.chatInProgress = true
-        self.app = app
-        let model = GooseChatModel(app:app); self.model = model
-        let host = NSHostingController(rootView:GooseChatView(model:model,onClose:{ [weak self] in self?.close() }))
-        let window = NSWindow(contentRect:NSRect(x:0,y:0,width:490,height:560),
-                              styleMask:[.titled,.closable,.resizable,.fullSizeContentView],
-                              backing:.buffered,defer:false)
-        window.title = "Диалог с гусем"
-        window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named:.aqua)
-        window.isReleasedWhenClosed = false; window.isRestorable = false
-        window.contentViewController = host
-        window.minSize = NSSize(width:420,height:420)
-        window.delegate = self
-        window.center()
-        self.window = window
-        NSApp.activate(ignoringOtherApps:true)
-        window.makeKeyAndOrderFront(nil)
+        app.chatInProgress=true;app.bubble.orderOut(nil);app.bubbleUntil=0;self.app=app
+        let model=GooseChatModel(app:app);self.model=model
+        let panel=GooseChatPanel(contentRect:NSRect(x:0,y:0,width:346,height:155),
+                                 styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.backgroundColor = .clear
+        panel.isOpaque=false;panel.hasShadow=false;panel.hidesOnDeactivate=false
+        panel.isReleasedWhenClosed=false;panel.isRestorable=false
+        panel.level=NSWindow.Level(rawValue:NSWindow.Level.floating.rawValue+5)
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
+        panel.appearance=NSAppearance(named:.aqua);panel.delegate=self
+        panel.escape={[weak self] in self?.close()}
+        panel.contentViewController=NSHostingController(rootView:GooseChatView(model:model,onClose:{[weak self] in self?.close()}))
+        self.window=panel
+        model.onLayoutChange={[weak self] in self?.updateAnchor()}
+        updateAnchor()
+        NSApp.activate(ignoringOtherApps:true);panel.makeKeyAndOrderFront(nil)
     }
-    func close() { window?.close() }
-    func windowWillClose(_ notification: Notification) {
-        model?.clear()
-        model = nil; window = nil
-        app?.chatInProgress = false
-        app = nil
+    func close(){window?.close()}
+    func windowWillClose(_ notification:Notification) {
+        model?.onLayoutChange=nil;model?.clear();model=nil;window=nil
+        app?.chatInProgress=false;app=nil
+    }
+    static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false)->Bool {
+        let dir=URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("goose-bubble-preview-"+UUID().uuidString,isDirectory:true)
+        defer {try? FileManager.default.removeItem(at:dir)}
+        let model=GooseChatModel(app:app,archive:GooseConversationStore(url:dir.appendingPathComponent("fixture.json")))
+        if reply {
+            model.messages=[.init(text:"Га-га! Вот небольшой совет: удели минуту отдыху и возвращайся к одному конкретному делу.",human:false,notice:false)]
+            model.composing=false
+        }
+        let size=NSSize(width:346,height:reply ? 196:155)
+        let view=NSHostingView(rootView:GooseChatView(model:model,onClose:{}).frame(width:size.width,height:size.height))
+        view.frame=NSRect(origin:.zero,size:size)
+        view.appearance=NSAppearance(named:.aqua)
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) else{return false}
+        view.cacheDisplay(in:view.bounds,to:bitmap)
+        guard let png=bitmap.representation(using:.png,properties:[:]) else{return false}
+        do {try png.write(to:url);return true}catch{return false}
+    }
+    static func fixtureChecks()->Bool {
+        let bounds=CGRect(x:-1000,y:-200,width:1000,height:800)
+        let f=frame(anchor:CGPoint(x:-999,y:599),size:NSSize(width:346,height:155),inside:bounds)
+        return bounds.contains(f) && GooseConversationStore.fixtureChecks()
     }
 }
-
 @MainActor extension GooseApp {
-    @objc func openGooseChat() { GooseChatController.shared.open(for:self) }
-    func closeGooseChat() { GooseChatController.shared.close() }
-    var gooseChatIsVisible: Bool { GooseChatController.shared.isVisible }
+    @objc func openGooseChat(){GooseChatController.shared.open(for:self)}
+    func closeGooseChat(){GooseChatController.shared.close()}
+    func updateGooseChatAnchor(){GooseChatController.shared.updateAnchor()}
+    var gooseChatIsVisible:Bool{GooseChatController.shared.isVisible}
+    var gooseChatIsThinking:Bool{GooseChatController.shared.isThinking}
 }

@@ -14,6 +14,20 @@ enum GooseFrequency:Int,CaseIterable {
     var label:String {name+" · "+String(Int(range.lowerBound))+"–"+String(Int(range.upperBound))+" сек."}
     func next(after now:Double)->Double {now+Double.random(in:range)}
 }
+/// All behavioral ranges are bounded and monotonically change across the six
+/// levels; manual content timing is independent of the physical temperament.
+struct GooseTemperament {
+    let level:Int
+    init(_ level:Int){self.level=max(0,min(5,level))}
+    var frequency:GooseFrequency {GooseFrequency(rawValue:5-level)!}
+    var sleepInterval:ClosedRange<Double> {[75...150,120...240,180...420,240...480,360...720,600...1200][level]}
+    var sleepDuration:ClosedRange<Double> {[120...300,80...260,45...220,30...180,30...130,30...80][level]}
+    var movementInterval:ClosedRange<Double> {[18...35,12...24,5...12,3...8,2...5,1...3][level]}
+    var prankInterval:ClosedRange<Double> {[150...300,95...180,45...100,35...80,25...60,20...45][level]}
+    var grabChance:Double {[0.10,0.18,0.27,0.32,0.38,0.43][level]}
+    var muddyInterval:ClosedRange<Double> {[150...260,95...180,48...100,32...70,20...45,12...30][level]}
+    static func contextProbability(_ attention:Int)->Double {[0.10,0.25,0.45,0.65,0.82,0.95][max(0,min(5,attention))]}
+}
 struct GooseQueuePreview:Identifiable,Equatable {
     let id:UUID;let title:String;let detail:String;let isManual:Bool
 }
@@ -118,10 +132,29 @@ final class GoosePanel: NSPanel {
     var adviceFrequency:GooseFrequency = .quiet
     var nextAdviceAt=0.0
     var sarcasmLevel=3
+    var activityLevel=2,attentionLevel=3,frequencyMode=0
+    var temperament:GooseTemperament {GooseTemperament(activityLevel)}
+    var gifFrequency:GooseFrequency = .moderate
+    var autoGIFEnabled=true
+    var nextGIFAt=0.0
+    func effectiveFrequency(_ manual:GooseFrequency)->GooseFrequency {frequencyMode==0 ? temperament.frequency:manual}
+    var effectiveTextFrequency:GooseFrequency {effectiveFrequency(textFrequency)}
+    var effectiveMemeFrequency:GooseFrequency {effectiveFrequency(memeFrequency)}
+    var effectiveGIFFrequency:GooseFrequency {effectiveFrequency(gifFrequency)}
+    var effectiveAdviceFrequency:GooseFrequency {effectiveFrequency(adviceFrequency)}
+    var mudInterval:ClosedRange<Double> {frequencyMode==0 ? temperament.muddyInterval:48...100}
+    var contextProbability:Double {GooseTemperament.contextProbability(attentionLevel)}
+    func resetContentTimers(now:Double) {
+        nextTextAt=effectiveTextFrequency.next(after:now)
+        nextAutoMeme=effectiveMemeFrequency.next(after:now)
+        nextGIFAt=effectiveGIFFrequency.next(after:now)
+        nextAdviceAt=effectiveAdviceFrequency.next(after:now)
+    }
+    func resetAutoContentQueue(){actionQueue.remove{!$0.manual && ["text","meme","gif","advice"].contains($0.action.family)}}
     var gooseRole=""
     func setGooseRole(_ value:String){gooseRole=String(value.prefix(1500));prefs.set(gooseRole,forKey:"gooseRole")}
     // 0 random, 1 context only, 2 both. Disabling observation always enforces random.
-    var jokeContentMode=2, memeContentMode=2, adviceContentMode=2
+    var jokeContentMode=2, memeContentMode=2, gifContentMode=2, adviceContentMode=2
     var chatInProgress=false
     var historyPreview:[GooseHistoryPreview]=[]
     var currentHistoryID:UUID?
@@ -141,9 +174,9 @@ final class GoosePanel: NSPanel {
     }
     @objc func clearActionHistory(){historyPreview.removeAll();currentHistoryID=nil}
     static func actionMode(_ saved:Int,observing:Bool)->Int {observing ? (saved==1 ? 1:2):0}
-    static func choosesContext(_ mode:Int,observing:Bool,roll:Double)->Bool {
+    static func choosesContext(_ mode:Int,observing:Bool,roll:Double,attention:Int=3)->Bool {
         let effective=actionMode(mode,observing:observing)
-        return effective==1 || (effective==2 && roll<0.72)
+        return effective==1 || (effective==2 && roll<GooseTemperament.contextProbability(attention))
     }
     var autoMemesEnabled=true
     var nextAutoMeme=0.0
@@ -191,10 +224,17 @@ final class GoosePanel: NSPanel {
         textFrequency=GooseFrequency(rawValue:prefs.object(forKey:"textFrequency") as? Int ?? 2) ?? .moderate
         memeFrequency=GooseFrequency(rawValue:prefs.object(forKey:"memeFrequency") as? Int ?? 2) ?? .moderate
         adviceFrequency=GooseFrequency(rawValue:prefs.object(forKey:"adviceFrequency") as? Int ?? 4) ?? .quiet
+        gifFrequency=GooseFrequency(rawValue:prefs.object(forKey:"gifFrequency") as? Int ?? memeFrequency.rawValue) ?? .moderate
+        activityLevel=max(0,min(5,prefs.object(forKey:"activityLevel") as? Int ?? 2))
+        attentionLevel=max(0,min(5,prefs.object(forKey:"attentionLevel") as? Int ?? 3))
+        // Preserve old independently configured timers on upgrade.
+        frequencyMode=prefs.object(forKey:"frequencyMode") as? Int ?? (prefs.object(forKey:"textFrequency") != nil || prefs.object(forKey:"memeFrequency") != nil || prefs.object(forKey:"adviceFrequency") != nil ? 1:0)
+        frequencyMode=frequencyMode==1 ? 1:0
         sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
         gooseRole=String((prefs.string(forKey:"gooseRole") ?? "").prefix(1500))
         jokeContentMode=prefs.integer(forKey:"jokeContentMode")==1 ? 1:2
         memeContentMode=prefs.integer(forKey:"memeContentMode")==1 ? 1:2
+        gifContentMode=(prefs.object(forKey:"gifContentMode") as? Int ?? memeContentMode)==1 ? 1:2
         adviceContentMode=prefs.integer(forKey:"adviceContentMode")==1 ? 1:2
         autoAdviceEnabled=prefs.object(forKey:"autoAdviceEnabled") as? Bool ?? true
         let s=prefs.double(forKey:"size");sizeFactor=s>0 ? CGFloat(s) : 1
@@ -210,13 +250,15 @@ final class GoosePanel: NSPanel {
         honkEnabled=prefs.object(forKey:"honkEnabled") as? Bool ?? true
         randomRemarksEnabled=prefs.object(forKey:"randomRemarksEnabled") as? Bool ?? true
         autoMemesEnabled=prefs.object(forKey:"autoMemesEnabled") as? Bool ?? true
+        autoGIFEnabled=prefs.object(forKey:"autoGIFEnabled") as? Bool ?? autoMemesEnabled
         let scheduleStart=Date().timeIntervalSinceReferenceDate
-        nextAutoMeme=memeFrequency.next(after:scheduleStart)
-        nextTextAt=textFrequency.next(after:scheduleStart)
-        nextAdviceAt=adviceFrequency.next(after:scheduleStart)
+        resetContentTimers(now:scheduleStart)
+        nextNap=scheduleStart+Double.random(in:temperament.sleepInterval)
+        nextMove=scheduleStart+Double.random(in:temperament.movementInterval)
+        nextMud=scheduleStart+Double.random(in:mudInterval)
         _=hotkey.register()
         prankEnabled=hotkey.registered && (prefs.object(forKey:"prankEnabled") as? Bool ?? true) && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")})
-        if prankEnabled {nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:45...100)}
+        if prankEnabled {nextPrank=scheduleStart+Double.random(in:temperament.prankInterval)}
         setupMenu()
         setupWindows()
         if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {
@@ -359,8 +401,33 @@ final class GoosePanel: NSPanel {
     @objc func clearActionQueue(){actionQueue.clear()}
     @objc func checkUpdatesNow(){GooseUpdater.shared.checkNow()}
     @objc func enqueueRandomTip(){enqueue(.randomTip)}
-    @objc func toggleAutoAdvice(){autoAdviceEnabled.toggle();prefs.set(autoAdviceEnabled,forKey:"autoAdviceEnabled");nextAdviceAt=adviceFrequency.next(after:Date().timeIntervalSinceReferenceDate)}
-    @objc func setAdviceFrequency(_ sender:NSMenuItem){if let f=GooseFrequency(rawValue:sender.tag){adviceFrequency=f;prefs.set(f.rawValue,forKey:"adviceFrequency");nextAdviceAt=f.next(after:Date().timeIntervalSinceReferenceDate)}}
+    @objc func toggleAutoAdvice(){autoAdviceEnabled.toggle();prefs.set(autoAdviceEnabled,forKey:"autoAdviceEnabled");nextAdviceAt=effectiveAdviceFrequency.next(after:Date().timeIntervalSinceReferenceDate)}
+    @objc func setAdviceFrequency(_ sender:NSMenuItem){if let f=GooseFrequency(rawValue:sender.tag){adviceFrequency=f;prefs.set(f.rawValue,forKey:"adviceFrequency");nextAdviceAt=effectiveAdviceFrequency.next(after:Date().timeIntervalSinceReferenceDate)}}
+    @objc func toggleAutoGIF(){autoGIFEnabled.toggle();prefs.set(autoGIFEnabled,forKey:"autoGIFEnabled")
+        nextGIFAt=effectiveGIFFrequency.next(after:Date().timeIntervalSinceReferenceDate)
+        if !autoGIFEnabled{actionQueue.remove{!$0.manual && $0.action.family=="gif"}}
+    }
+    @objc func setGIFFrequency(_ sender:NSMenuItem){if let f=GooseFrequency(rawValue:sender.tag){
+        gifFrequency=f;prefs.set(f.rawValue,forKey:"gifFrequency");nextGIFAt=effectiveGIFFrequency.next(after:Date().timeIntervalSinceReferenceDate)
+    }}
+    @objc func setActivityLevel(_ sender:NSMenuItem){
+        activityLevel=max(0,min(5,sender.tag));prefs.set(activityLevel,forKey:"activityLevel")
+        let now=Date().timeIntervalSinceReferenceDate
+        nextNap=now+Double.random(in:temperament.sleepInterval)
+        nextMove=now+Double.random(in:temperament.movementInterval)
+        if prankEnabled,pull==nil,chaseAt==nil,!manualPrank {nextPrank=now+Double.random(in:temperament.prankInterval)}
+        actionQueue.remove{!$0.manual && ($0.action == .nap || $0.action == .steal)}
+        if frequencyMode==0 {resetContentTimers(now:now);resetAutoContentQueue();nextMud=now+Double.random(in:mudInterval)}
+    }
+    @objc func setAttentionLevel(_ sender:NSMenuItem){
+        attentionLevel=max(0,min(5,sender.tag));prefs.set(attentionLevel,forKey:"attentionLevel");resetAutoContentQueue()
+    }
+    @objc func setFrequencyMode(_ sender:NSMenuItem){
+        frequencyMode=sender.tag==1 ? 1:0;prefs.set(frequencyMode,forKey:"frequencyMode")
+        let now=Date().timeIntervalSinceReferenceDate
+        resetContentTimers(now:now);resetAutoContentQueue();nextMud=now+Double.random(in:mudInterval)
+    }
+    @objc func setGIFContentMode(_ sender:NSMenuItem){guard observing else{return};gifContentMode=sender.tag==1 ? 1:2;prefs.set(gifContentMode,forKey:"gifContentMode");actionQueue.remove{!$0.manual && $0.action.family=="gif"}}
     @objc func setSarcasmLevel(_ sender:NSMenuItem){sarcasmLevel=max(0,min(5,sender.tag));spicy=sarcasmLevel>=3;prefs.set(sarcasmLevel,forKey:"sarcasmLevel");prefs.set(spicy,forKey:"spicy")}
     @objc func setJokeContentMode(_ sender:NSMenuItem){guard observing else{return};jokeContentMode=sender.tag==1 ? 1:2;prefs.set(jokeContentMode,forKey:"jokeContentMode");actionQueue.remove{!$0.manual && $0.action.family=="text"}}
     @objc func setMemeContentMode(_ sender:NSMenuItem){guard observing else{return};memeContentMode=sender.tag==1 ? 1:2;prefs.set(memeContentMode,forKey:"memeContentMode");actionQueue.remove{!$0.manual && $0.action.family=="meme"}}
@@ -387,6 +454,7 @@ final class GoosePanel: NSPanel {
                 if a.family=="text" && !randomRemarksEnabled {continue}
                 if a.family=="advice" && !autoAdviceEnabled {continue}
                 if a.family=="meme" && !autoMemesEnabled {continue}
+                if a.family=="gif" && !autoGIFEnabled {continue}
                 if a == .honk && !honkEnabled {continue}
             }
             recordAction(e)
@@ -476,26 +544,29 @@ final class GoosePanel: NSPanel {
         if manualPrank && now>=manualPrankExpires {releaseCursor()}
         var due:[(Double,GooseAction)]=[]
         if randomRemarksEnabled && now>=nextTextAt {
-            let context=Self.choosesContext(jokeContentMode,observing:observing,roll:Double.random(in:0..<1))
-            due.append((nextTextAt,context ? .comment:.joke));nextTextAt=textFrequency.next(after:now)
+            let context=Self.choosesContext(jokeContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
+            due.append((nextTextAt,context ? .comment:.joke));nextTextAt=effectiveTextFrequency.next(after:now)
         }
         if autoMemesEnabled && internetMemes && now>=nextAutoMeme {
-            let context=Self.choosesContext(memeContentMode,observing:observing,roll:Double.random(in:0..<1))
-            let gif=Bool.random()
-            due.append((nextAutoMeme,context ? (gif ? .contextGIF:.contextMeme):(gif ? .trendingGIF:.randomMeme)));scheduleAutoMeme(now:now)
+            let context=Self.choosesContext(memeContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
+            due.append((nextAutoMeme,context ? .contextMeme:.randomMeme));scheduleAutoMeme(now:now)
+        }
+        if autoGIFEnabled && internetMemes && now>=nextGIFAt {
+            let context=Self.choosesContext(gifContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
+            due.append((nextGIFAt,context ? .contextGIF:.trendingGIF));nextGIFAt=effectiveGIFFrequency.next(after:now)
         }
         if autoAdviceEnabled && now>=nextAdviceAt {
-            let context=Self.choosesContext(adviceContentMode,observing:observing,roll:Double.random(in:0..<1))
-            due.append((nextAdviceAt,context ? .tip:.randomTip));nextAdviceAt=adviceFrequency.next(after:now)
+            let context=Self.choosesContext(adviceContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
+            due.append((nextAdviceAt,context ? .tip:.randomTip));nextAdviceAt=effectiveAdviceFrequency.next(after:now)
         }
         if honkEnabled && now>=nextHonk {
             due.append((nextHonk,.honk));nextHonk=now+Double.random(in:20...55)
         }
         if prankEnabled && !manualPrank && chaseAt==nil && pull==nil && now>=nextPrank {
-            due.append((nextPrank,.steal));nextPrank=now+Double.random(in:55...115)
+            due.append((nextPrank,.steal));nextPrank=now+Double.random(in:temperament.prankInterval)
         }
         if now>=nextNap && !follow {
-            due.append((nextNap,.nap));nextNap=now+Double.random(in:180...420)
+            due.append((nextNap,.nap));nextNap=now+Double.random(in:temperament.sleepInterval)
         }
         for (_,a) in due.sorted(by:{$0.0<$1.0}) {enqueue(a,manual:false)}
         dispatchNextAction(now:now)
@@ -625,7 +696,7 @@ final class GoosePanel: NSPanel {
         goose.updateStride(distance:distance,phaseDelta:delta)
         goose.phase += delta*(backward ? -1:1)
     }
-    func scheduleAutoMeme(now:Double) {nextAutoMeme=memeFrequency.next(after:now)}
+    func scheduleAutoMeme(now:Double) {nextAutoMeme=effectiveMemeFrequency.next(after:now)}
     @objc func toggleAutoMemes(){
         autoMemesEnabled.toggle();prefs.set(autoMemesEnabled,forKey:"autoMemesEnabled");scheduleAutoMeme(now:Date().timeIntervalSinceReferenceDate)
     }
@@ -635,6 +706,7 @@ final class GoosePanel: NSPanel {
     }
     func tick() {
         if hidden{return}
+        defer {if gooseChatIsVisible {updateGooseChatAnchor()}}
         let now=Date().timeIntervalSinceReferenceDate,elapsed=now-lastTime,dt=min(0.045,max(0.001,elapsed));lastTime=now
         if fpsProbe {frameIntervals.append(elapsed)}
         if isNapping && now>=sleepUntil {wakeNap()}
@@ -642,7 +714,7 @@ final class GoosePanel: NSPanel {
         let previous=position
         if now>bubbleUntil,bubble.isVisible{bubble.orderOut(nil)}
         updateHonk(now:now)
-        goose.thinking=contextThinking && journey==nil && pull==nil && chaseAt==nil && !actualUnder
+        goose.thinking=(contextThinking || gooseChatIsThinking) && journey==nil && pull==nil && chaseAt==nil && !actualUnder
         goose.lookHeading=nil;goose.lookElevation=0
         if isNapping {
             goose.walking=false;goose.phase+=dt*1.7;goose.syncPose()
@@ -676,6 +748,11 @@ final class GoosePanel: NSPanel {
                 return
             }
         }
+        if chatInProgress && layerTransition==nil {
+            goal=position;walkingSpeed=0;goose.walking=false;goose.syncPose()
+            if bubble.isVisible{bubble.orderOut(nil)}
+            updateTracks(now:now,from:previous);return
+        }
         if specialTick(now:now,dt:dt,mouse:mouse) {
             placeGoose();goose.syncPose()
             updateTracks(now:now,from:previous)
@@ -688,15 +765,16 @@ final class GoosePanel: NSPanel {
         else if follow {
             if followHome==nil {followHome=position}
             goal=clampGoal(P(mouse.x-petSize.width*0.75,mouse.y-petSize.height*0.46),screen:screenFor(mouse))
-        } else if now>nextMove {
+        } else if now>nextMove && hypot(goal.x-position.x,goal.y-position.y)<=3.5 {
             let f=screenFor(position).visibleFrame
             let proposed=P(position.x+CGFloat.random(in:-310...310),position.y+CGFloat.random(in:-220...220))
             goal=clampGoal(proposed,screen:screenFor(P(f.midX,f.midY)))
-            nextMove=now+Double.random(in:3...8)
+            nextMove=now+Double.random(in:temperament.movementInterval)
         }
         let dx=goal.x-position.x,dy=goal.y-position.y,d=hypot(dx,dy)
         let walking=d>3
         if returningHome && !walking {returningHome=false;nextMove=now+3}
+        else if !walking && goose.walking && !follow {nextMove=max(nextMove,now+Double.random(in:temperament.movementInterval))}
         if walking {
             // Some quick scampering bursts instead of a monotonous walk.
             let desired:CGFloat=now<fleeUntil ? 220 : follow ? min(225,90+d*0.9) : (d>140 ? 132 : 86)
@@ -738,16 +816,16 @@ final class GoosePanel: NSPanel {
     }
     func startNap(now:Double){
         guard !hidden,journey==nil,pull==nil,chaseAt==nil,activeTask==nil,dragOffset==nil,layerTransition==nil else{return}
-        sleepUntil=now+Double.random(in:30...300);goose.sleeping=true;goose.walking=false
+        sleepUntil=now+Double.random(in:temperament.sleepDuration);goose.sleeping=true;goose.walking=false
         goal=position;walkingSpeed=0;honkRemaining=0;honkUntil=0;goose.honk=0;honkPlayer?.stop()
         bubble.orderOut(nil);bubbleUntil=0
     }
     func wakeNap(){
         guard isNapping else{return}
         let now=Date().timeIntervalSinceReferenceDate
-        sleepUntil=0;goose.sleeping=false;nextNap=now+Double.random(in:180...420)
+        sleepUntil=0;goose.sleeping=false;nextNap=now+Double.random(in:temperament.sleepInterval)
         nextHonk=now+20;nextMove=now+1;nextPrank=max(nextPrank,now+20)
-        nextTextAt=max(nextTextAt,now+4);nextAutoMeme=max(nextAutoMeme,now+6);nextAdviceAt=max(nextAdviceAt,now+8)
+        nextTextAt=max(nextTextAt,now+4);nextAutoMeme=max(nextAutoMeme,now+6);nextGIFAt=max(nextGIFAt,now+7);nextAdviceAt=max(nextAdviceAt,now+8)
     }
     @objc func toggleNap(){
         if isNapping {wakeNap()}
@@ -804,7 +882,7 @@ final class GoosePanel: NSPanel {
     }
     @objc func toggleSound(){sound.toggle();prefs.set(sound,forKey:"voice");if !sound{synth.stopSpeaking(at:.immediate)}}
     @objc func toggleSpicy(){spicy.toggle();prefs.set(spicy,forKey:"spicy")}
-    @objc func setTextFrequency(_ s:NSMenuItem){if let f=GooseFrequency(rawValue:s.tag){textFrequency=f;prefs.set(f.rawValue,forKey:"textFrequency");nextTextAt=f.next(after:Date().timeIntervalSinceReferenceDate)}}
+    @objc func setTextFrequency(_ s:NSMenuItem){if let f=GooseFrequency(rawValue:s.tag){textFrequency=f;prefs.set(f.rawValue,forKey:"textFrequency");nextTextAt=effectiveTextFrequency.next(after:Date().timeIntervalSinceReferenceDate)}}
     @objc func setMemeFrequency(_ s:NSMenuItem){if let f=GooseFrequency(rawValue:s.tag){memeFrequency=f;prefs.set(f.rawValue,forKey:"memeFrequency");scheduleAutoMeme(now:Date().timeIntervalSinceReferenceDate)}}
     @objc func setSize(_ s:NSMenuItem){
         cancelDelivery();releaseCursor()
@@ -823,7 +901,7 @@ final class GoosePanel: NSPanel {
         if let u=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"){ NSWorkspace.shared.open(u) }
     }
     @objc func privacy(){
-        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Контекст анализируется локально. Интернет используется для публичных шаблонов Imgflip, GIF GIPHY и проверки подписанных релизов GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История действий хранится только в памяти. Без API-ключей, сохранения снимков, аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
+        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Контекст анализируется локально. Интернет используется для публичных шаблонов Imgflip, GIF GIPHY и проверки подписанных релизов GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы локального AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Без API-ключей, сохранения снимков, аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
         a.addButton(withTitle:"Понятно");NSApp.activate(ignoringOtherApps:true);a.runModal()
     }
     @objc func quit(){pause(reason:"Выход");NSApp.terminate(nil)}
@@ -853,6 +931,58 @@ final class GoosePanel: NSPanel {
             } else {result="3D_RENDER_ERROR"}
             try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-3d-result.txt"),atomically:true,encoding:.utf8)
             return
+        }
+        if CommandLine.arguments.contains("--probe-chat-roundtrip") {
+            app.setActivationPolicy(.prohibited)
+            Task{@MainActor in
+                let folder=FileManager.default.temporaryDirectory.appendingPathComponent("goose-chat-native-"+UUID().uuidString,isDirectory:true)
+                defer{try? FileManager.default.removeItem(at:folder)}
+                let url=folder.appendingPathComponent("conversation.json")
+                let archive=GooseConversationStore(url:url)
+                let fixture=GooseApp()
+                fixture.gooseRole="Answer in simple English, accurately and briefly."
+                let chat=GooseChatModel(app:fixture,archive:archive)
+                chat.draft="For this fictional conversation, my pet name is Maple. Please remember it and reply in one sentence.";chat.send()
+                for _ in 0..<100 where chat.busy {try? await Task.sleep(for:.milliseconds(300))}
+                let first = archive.conversations.first?.messages.count==2
+                chat.continueChat();chat.draft="What is the fictional pet name I gave you?";chat.send()
+                for _ in 0..<100 where chat.busy {try? await Task.sleep(for:.milliseconds(300))}
+                let reloaded=GooseConversationStore(url:url)
+                let stored=reloaded.conversations.count==1 && reloaded.conversations.first?.messages.count==4
+                let reply=reloaded.conversations.first?.messages.last?.text ?? ""
+                let recall=reply.lowercased().contains("maple")
+                let result="CHAT_ROUNDTRIP_\(first && stored && recall ? "OK":"PARTIAL"): first=\(first), stored=\(stored), recall=\(recall), status=\(GooseBrain.availabilityText()), synthetic reply=\(reply.prefix(160))"
+                try? result.write(to:URL(fileURLWithPath:"/tmp/goose-v11-chat-roundtrip.txt"),atomically:true,encoding:.utf8)
+                chat.clear();app.terminate(nil)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-v11") {
+            let delegate=GooseApp();app.delegate=delegate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.6){
+                delegate.animation?.invalidate();delegate.checkTimer?.invalidate()
+                delegate.setLayerNow(under:false);delegate.layerTransition=nil
+                delegate.frequencyMode=1;delegate.textFrequency = .chaos;delegate.memeFrequency = .rare;delegate.gifFrequency = .calm;delegate.adviceFrequency = .quiet
+                delegate.activityLevel=5
+                let manual=delegate.effectiveTextFrequency == .chaos && delegate.effectiveMemeFrequency == .rare && delegate.effectiveGIFFrequency == .calm && delegate.effectiveAdviceFrequency == .quiet && delegate.mudInterval==48...100
+                delegate.frequencyMode=0
+                let personality=delegate.effectiveTextFrequency == .chaos && delegate.effectiveMemeFrequency == .chaos && delegate.effectiveGIFFrequency == .chaos && delegate.effectiveAdviceFrequency == .chaos
+                delegate.activityLevel=0
+                let lazy=delegate.effectiveGIFFrequency == .calm && delegate.mudInterval==150...260
+                delegate.openGooseChat()
+                delegate.updateGooseChatAnchor()
+                let chat=delegate.gooseChatIsVisible && delegate.chatInProgress && delegate.actionBusy
+                delegate.closeGooseChat()
+                let closed = !delegate.gooseChatIsVisible && !delegate.chatInProgress
+                let archive=GooseChatController.fixtureChecks()
+                let previewInput=GooseChatController.fixturePreview(app:delegate,to:URL(fileURLWithPath:"/tmp/goose-v11-chat-input.png"))
+                let previewReply=GooseChatController.fixturePreview(app:delegate,to:URL(fileURLWithPath:"/tmp/goose-v11-chat-reply.png"),reply:true)
+                let passed=manual && personality && lazy && chat && closed && archive && previewInput && previewReply
+                let result="V11_\(passed ? "OK":"FAIL"): manual=\(manual), character=\(personality), lazy=\(lazy), chat=\(chat), closed=\(closed), archive=\(archive), preview=\(previewInput && previewReply)"
+                try? result.write(to:URL(fileURLWithPath:"/tmp/goose-v11-native.txt"),atomically:true,encoding:.utf8)
+                app.terminate(nil)
+            }
+            app.run();return
         }
         if CommandLine.arguments.contains("--probe-v10") {
             let delegate=GooseApp();app.delegate=delegate
@@ -1418,6 +1548,17 @@ final class GoosePanel: NSPanel {
             ensure(GooseApp.choosesContext(2,observing:true,roll:0.2) && !GooseApp.choosesContext(2,observing:true,roll:0.9),"mixed scheduling")
             q.push(.tip,manual:false);q.push(.comment,manual:false);q.push(.randomTip,manual:false)
             ensure(q.count==2,"independent advice queue")
+            q.push(.contextMeme,manual:false);q.push(.contextGIF,manual:false);q.push(.trendingGIF,manual:false)
+            ensure(q.count==4,"independent meme and GIF queue")
+            let profiles=(0...5).map(GooseTemperament.init)
+            ensure(profiles.map{$0.frequency.rawValue}==[5,4,3,2,1,0],"activity frequency direction")
+            ensure(profiles.first!.sleepInterval.upperBound<profiles.last!.sleepInterval.lowerBound,"sleep less often at high activity")
+            ensure(profiles.first!.prankInterval.lowerBound>profiles.last!.prankInterval.upperBound,"prank interval scales")
+            ensure(profiles.first!.movementInterval.lowerBound>profiles.last!.movementInterval.upperBound,"movement interval scales")
+            ensure(profiles.first!.muddyInterval.lowerBound>profiles.last!.muddyInterval.upperBound,"mud interval scales")
+            ensure(!GooseApp.choosesContext(2,observing:true,roll:0.5,attention:0) && GooseApp.choosesContext(2,observing:true,roll:0.5,attention:5),"attentiveness affects mixed only")
+            ensure(!GooseApp.choosesContext(2,observing:false,roll:0,attention:5),"no observation means random even at oversight")
+            ensure(GooseApp.choosesContext(1,observing:true,roll:0.99,attention:0),"context-only overrides temperament")
             print("PASS \(checks)/\(checks); \(GooseBrain.availabilityText())")
             return
         }

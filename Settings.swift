@@ -13,9 +13,13 @@ import Combine
     var honk: Bool
     var voice: Bool
     var sarcasmLevel: Int
+    var activityLevel: Int
+    var attentionLevel: Int
+    var frequencyMode: Int
     var randomRemarks: Bool
     var automaticMemes: Bool
     var automaticAdvice: Bool
+    var automaticGIF: Bool
     var internet: Bool
     var observing: Bool
     var screenPermission: Bool
@@ -24,8 +28,14 @@ import Combine
     var textFrequency: Int
     var memeFrequency: Int
     var adviceFrequency: Int
+    var gifFrequency: Int
+    var effectiveTextFrequency: Int
+    var effectiveMemeFrequency: Int
+    var effectiveGIFFrequency: Int
+    var effectiveAdviceFrequency: Int
     var jokeMode: Int
     var memeMode: Int
+    var gifMode: Int
     var adviceMode: Int
     var intelligence: String
     var russianAI: Bool
@@ -40,12 +50,15 @@ import Combine
         follows = app.follow; grabs = app.prankEnabled; canGrab = app.hotkey.registered
         mud = app.mudEnabled; honk = app.honkEnabled; voice = app.sound
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
-        automaticMemes = app.autoMemesEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
+        activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode
+        automaticMemes = app.autoMemesEnabled; automaticGIF = app.autoGIFEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
         observing = app.observing; screenPermission = CGPreflightScreenCaptureAccess()
         layer = app.layerMode; size = Int((app.sizeFactor * 100).rounded())
         textFrequency = app.textFrequency.rawValue; memeFrequency = app.memeFrequency.rawValue
-        adviceFrequency = app.adviceFrequency.rawValue
-        jokeMode = app.jokeContentMode; memeMode = app.memeContentMode; adviceMode = app.adviceContentMode
+        adviceFrequency = app.adviceFrequency.rawValue; gifFrequency = app.gifFrequency.rawValue
+        effectiveTextFrequency = app.effectiveTextFrequency.rawValue; effectiveMemeFrequency = app.effectiveMemeFrequency.rawValue
+        effectiveGIFFrequency = app.effectiveGIFFrequency.rawValue; effectiveAdviceFrequency = app.effectiveAdviceFrequency.rawValue
+        jokeMode = app.jokeContentMode; memeMode = app.memeContentMode; gifMode = app.gifContentMode; adviceMode = app.adviceContentMode
         intelligence = GooseBrain.availabilityText()
         russianAI = GooseBrain.supportsRussian()
         role = app.gooseRole
@@ -63,6 +76,8 @@ import Combine
     @Published private(set) var state: GooseSettingsState
     @Published var tab: GooseSettingsTab = .behaviour
     @Published var logSection: Int = 0
+    @Published var funSection: Int = 0
+    @Published var selectedConversationID: UUID?
     @Published private(set) var roleDraft: String
 
     init(_ app: GooseApp) {
@@ -133,7 +148,7 @@ import Combine
 }
 
 private enum GooseSettingsTab: String, CaseIterable, Identifiable {
-    case behaviour, fun, sounds, intelligence, activity
+    case behaviour, fun, sounds, intelligence, activity, conversations
     var id: Self { self }
     var title: String {
         switch self {
@@ -142,6 +157,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         case .sounds: return "Характер и звуки"
         case .intelligence: return "Интеллект"
         case .activity: return "Очередь и история"
+        case .conversations: return "Беседы"
         }
     }
     var icon: String {
@@ -151,6 +167,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         case .sounds: return "waveform"
         case .intelligence: return "sparkles"
         case .activity: return "list.bullet.clipboard"
+        case .conversations: return "bubble.left.and.bubble.right.fill"
         }
     }
     var subtitle: String {
@@ -160,6 +177,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         case .sounds: return "Гусиный голос, характер и маленькие следы."
         case .intelligence: return "Локальный интеллект, роль гуся и область наблюдения."
         case .activity: return "Что запланировал гусь и чем он уже успел заняться."
+        case .conversations: return "Твои переписки с гусём, сохранённые на этом Mac."
         }
     }
 }
@@ -338,12 +356,13 @@ private struct GooseLevelSlider: View {
                             case .sounds: sounds
                             case .intelligence: intelligence
                             case .activity: activity
+                            case .conversations: GooseConversationsView(model: model)
                             }
                         }
                         .padding(.horizontal, 27).padding(.top, 6).padding(.bottom, 24)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
-                    .id(tab)
+                    .id(tab.rawValue + (tab == .conversations ? (model.selectedConversationID?.uuidString ?? "list") : ""))
                     .scrollIndicators(.visible)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -365,14 +384,14 @@ private struct GooseLevelSlider: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .center, spacing: 5) {
                 ZStack {
-                    Circle().fill(GoosePalette.lightSage).frame(width: 85, height: 85)
+                    Circle().fill(GoosePalette.lightSage).frame(width: 76, height: 76)
                     Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
-                        .frame(width: 77, height: 77)
+                        .frame(width: 68, height: 68)
                     if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
                        let image = NSImage(contentsOf: path) {
-                        Image(nsImage: image).resizable().scaledToFit().frame(width: 82, height: 82)
+                        Image(nsImage: image).resizable().scaledToFit().frame(width: 72, height: 72)
                     } else {
-                        Text("🪿").font(.system(size: 57))
+                        Text("🪿").font(.system(size: 50))
                     }
                 }
                 .accessibilityHidden(true)
@@ -397,7 +416,7 @@ private struct GooseLevelSlider: View {
                             Spacer(minLength: 0)
                         }
                         .foregroundStyle(tab == item ? Color.white : GoosePalette.ink)
-                        .padding(.horizontal, 11).padding(.vertical, 11)
+                        .padding(.horizontal, 11).padding(.vertical, 9)
                         .background(tab == item ? GoosePalette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 11))
                         .contentShape(Rectangle())
                     }
@@ -431,7 +450,7 @@ private struct GooseLevelSlider: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14).padding(.top, 39).padding(.bottom, 18)
+        .padding(.horizontal, 14).padding(.top, 35).padding(.bottom, 15)
         .frame(width: 203)
         .background(GoosePalette.sidebar)
     }
@@ -529,47 +548,111 @@ private struct GooseLevelSlider: View {
 
     private var fun: some View {
         VStack(alignment: .leading, spacing: 13) {
-            GooseSettingsCard("ШУТКИ", icon: "quote.bubble.fill") {
-                toggle("Автоматические шутки", "Гусь иногда высказывает неожиданную мысль.", model.toggle(\.randomRemarks) { $0.toggleRandomRemarks() })
-                GooseSeparator()
-                frequency("Частота шуток и записок", model.pick(\.textFrequency) { $0.setTextFrequency($1) })
-                    .opacity(model.state.randomRemarks ? 1 : 0.48)
-                    .disabled(!model.state.randomRemarks)
-                GooseSeparator()
-                modeSelector(model.pick(\.jokeMode) { $0.setJokeContentMode($1) })
-                    .opacity(model.state.randomRemarks ? 1 : 0.48)
-                    .disabled(!model.state.randomRemarks)
-            }
-            GooseSettingsCard("МЕМЫ И GIF", icon: "photo.on.rectangle.angled") {
-                toggle("Интернет-мемы", "Загружать общедоступные картинки и GIF.", model.toggle(\.internet) { $0.toggleInternetMemes() })
-                GooseSeparator()
-                toggle("Автоматически приносить", "Гусь сам ходит за мемами без твоего запроса.", model.toggle(\.automaticMemes) { $0.toggleAutoMemes() })
-                    .disabled(!model.state.internet)
-                GooseSeparator()
-                frequency("Частота мемов и GIF", model.pick(\.memeFrequency) { $0.setMemeFrequency($1) })
-                    .opacity(model.state.automaticMemes && model.state.internet ? 1 : 0.48)
-                    .disabled(!model.state.automaticMemes || !model.state.internet)
-                GooseSeparator()
-                modeSelector(model.pick(\.memeMode) { $0.setMemeContentMode($1) })
-                    .opacity(model.state.automaticMemes && model.state.internet ? 1 : 0.48)
-                    .disabled(!model.state.automaticMemes || !model.state.internet)
-                GooseSeparator()
-                GooseSettingRow("Трендовые GIF · случайный из подборки до 100", "Публичная подборка GIPHY без ключа. Недавно показанные пропускаются; при сбое берётся доступная часть.") {
-                    Image(systemName: "shuffle").font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(GoosePalette.sage)
+            GooseSettingsCard("ЧАСТОТА АКТИВНОСТИ", icon: "timer") {
+                GooseChoice(options: [
+                    .init(0, "По характеру гуся", icon: "pawprint.fill"),
+                    .init(1, "Вручную", icon: "slider.horizontal.3")
+                ], selection: model.pick(\.frequencyMode) { $0.setFrequencyMode($1) })
+                    .padding(.top, 5).padding(.bottom, 7)
+                Text(model.state.frequencyMode == 0
+                     ? "Интервалы определяет активность гуся. Ручные значения сохранены."
+                     : "Настраивай частоту каждого развлечения независимо.")
+                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+                HStack(spacing: 5) {
+                    frequencySummary("Шутки", effective: model.state.effectiveTextFrequency, enabled: model.state.randomRemarks)
+                    frequencySummary("Мемы", effective: model.state.effectiveMemeFrequency, enabled: model.state.automaticMemes && model.state.internet)
+                    frequencySummary("GIF", effective: model.state.effectiveGIFFrequency, enabled: model.state.automaticGIF && model.state.internet)
+                    frequencySummary("Советы", effective: model.state.effectiveAdviceFrequency, enabled: model.state.automaticAdvice)
                 }
             }
-            GooseSettingsCard("СОВЕТЫ", icon: "lightbulb.fill") {
-                toggle("Автоматические советы", "Иногда гусь подсказывает, как облегчить работу.", model.toggle(\.automaticAdvice) { $0.toggleAutoAdvice() })
-                GooseSeparator()
-                frequency("Частота советов", model.pick(\.adviceFrequency) { $0.setAdviceFrequency($1) })
-                    .opacity(model.state.automaticAdvice ? 1 : 0.48)
-                    .disabled(!model.state.automaticAdvice)
-                GooseSeparator()
-                modeSelector(model.pick(\.adviceMode) { $0.setAdviceContentMode($1) })
-                    .opacity(model.state.automaticAdvice ? 1 : 0.48)
-                    .disabled(!model.state.automaticAdvice)
+            GooseChoice(options: [
+                .init(0, "Шутки", icon: "quote.bubble.fill"), .init(1, "Мемы", icon: "photo"),
+                .init(2, "GIF", icon: "play.rectangle"), .init(3, "Советы", icon: "lightbulb.fill")
+            ], selection: Binding(get: { model.funSection }, set: { model.funSection = $0 }))
+            switch model.funSection {
+            case 1: memeSettings
+            case 2: gifSettings
+            case 3: adviceSettings
+            default: jokeSettings
             }
+        }
+    }
+
+    private func frequencySummary(_ title: String, effective: Int, enabled: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.muted)
+                .lineLimit(1)
+            Text(enabled ? Self.frequencyRanges[Self.frequencyIndex(effective)] : "Выкл.")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(enabled ? GoosePalette.sage : GoosePalette.muted)
+                .lineLimit(1).minimumScaleFactor(0.78)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7).padding(.vertical, 7)
+        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var jokeSettings: some View {
+        GooseSettingsCard("ШУТКИ", icon: "quote.bubble.fill") {
+            toggle("Автоматические шутки", "Гусь иногда высказывает неожиданную мысль.", model.toggle(\.randomRemarks) { $0.toggleRandomRemarks() })
+            GooseSeparator()
+            frequency("Частота шуток и записок", model.pick(\.textFrequency) { $0.setTextFrequency($1) },
+                      effective: model.state.effectiveTextFrequency, enabled: model.state.randomRemarks)
+            GooseSeparator()
+            modeSelector(model.pick(\.jokeMode) { $0.setJokeContentMode($1) })
+                .opacity(model.state.randomRemarks ? 1 : 0.48)
+                .disabled(!model.state.randomRemarks)
+        }
+    }
+
+    private var memeSettings: some View {
+        GooseSettingsCard("МЕМЫ", icon: "photo.on.rectangle.angled") {
+            toggle("Интернет-мемы и GIF", "Загружать общедоступные картинки и GIF.", model.toggle(\.internet) { $0.toggleInternetMemes() })
+            GooseSeparator()
+            toggle("Автоматически приносить мемы", "Гусь сам ходит за картинками без твоего запроса.", model.toggle(\.automaticMemes) { $0.toggleAutoMemes() })
+                .disabled(!model.state.internet)
+            GooseSeparator()
+            frequency("Частота мемов", model.pick(\.memeFrequency) { $0.setMemeFrequency($1) },
+                      effective: model.state.effectiveMemeFrequency, enabled: model.state.automaticMemes && model.state.internet)
+            GooseSeparator()
+            modeSelector(model.pick(\.memeMode) { $0.setMemeContentMode($1) })
+                .opacity(model.state.automaticMemes && model.state.internet ? 1 : 0.48)
+                .disabled(!model.state.automaticMemes || !model.state.internet)
+        }
+    }
+
+    private var gifSettings: some View {
+        GooseSettingsCard("GIF", icon: "play.rectangle.fill") {
+            toggle("Интернет-мемы и GIF", "Общий доступ к общедоступным картинкам и GIF.", model.toggle(\.internet) { $0.toggleInternetMemes() })
+            GooseSeparator()
+            toggle("Автоматически приносить GIF", "Гусь сам ходит за анимациями без твоего запроса.", model.toggle(\.automaticGIF) { $0.toggleAutoGIF() })
+                .disabled(!model.state.internet)
+            GooseSeparator()
+            frequency("Частота GIF", model.pick(\.gifFrequency) { $0.setGIFFrequency($1) },
+                      effective: model.state.effectiveGIFFrequency, enabled: model.state.automaticGIF && model.state.internet)
+            GooseSeparator()
+            modeSelector(model.pick(\.gifMode) { $0.setGIFContentMode($1) })
+                .opacity(model.state.automaticGIF && model.state.internet ? 1 : 0.48)
+                .disabled(!model.state.automaticGIF || !model.state.internet)
+            GooseSeparator()
+            GooseSettingRow("Трендовые GIF · случайный из подборки до 100", "Публичная подборка GIPHY без ключа. Недавно показанные пропускаются; при сбое берётся доступная часть.") {
+                Image(systemName: "shuffle").font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(GoosePalette.sage)
+            }
+        }
+    }
+
+    private var adviceSettings: some View {
+        GooseSettingsCard("СОВЕТЫ", icon: "lightbulb.fill") {
+            toggle("Автоматические советы", "Иногда гусь подсказывает, как облегчить работу.", model.toggle(\.automaticAdvice) { $0.toggleAutoAdvice() })
+            GooseSeparator()
+            frequency("Частота советов", model.pick(\.adviceFrequency) { $0.setAdviceFrequency($1) },
+                      effective: model.state.effectiveAdviceFrequency, enabled: model.state.automaticAdvice)
+            GooseSeparator()
+            modeSelector(model.pick(\.adviceMode) { $0.setAdviceContentMode($1) })
+                .opacity(model.state.automaticAdvice ? 1 : 0.48)
+                .disabled(!model.state.automaticAdvice)
         }
     }
 
@@ -581,7 +664,7 @@ private struct GooseLevelSlider: View {
                                       .init(2, "Случайно + контекст", icon: "shuffle")],
                             selection: Binding(get: { selection.wrappedValue == 1 ? 1 : 2 },
                                                set: { selection.wrappedValue = $0 }))
-                Text("Контекст используется после твоего разрешения, обработка локальная.")
+                Text("Контекст используется после твоего разрешения. В смешанном режиме доля контекста зависит от внимательности.")
                     .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
             } else {
                 HStack(spacing: 7) {
@@ -605,15 +688,27 @@ private struct GooseLevelSlider: View {
 
     private var sounds: some View {
         VStack(alignment: .leading, spacing: 13) {
+            GooseSettingsCard("ХАРАКТЕР", icon: "face.smiling.inverse") {
+                GooseLevelSlider(title: "Активность", ticks: Self.activityNames,
+                                 detail: Self.activityDetails,
+                                 selection: model.pick(\.activityLevel) { $0.setActivityLevel($1) })
+                GooseSeparator()
+                GooseLevelSlider(title: "Внимательность", ticks: Self.attentionNames,
+                                 detail: Self.attentionDetails,
+                                 selection: model.pick(\.attentionLevel) { $0.setAttentionLevel($1) })
+                GooseSeparator()
+                GooseLevelSlider(title: "Язвительность", ticks: Self.sarcasmNames,
+                                 detail: Self.sarcasmDetails,
+                                 selection: model.pick(\.sarcasmLevel) { $0.setSarcasmLevel($1) })
+                Text("Активность определяет интервалы в режиме «По характеру гуся». Внимательность влияет на долю контекстных действий в смешанном режиме.")
+                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2).padding(.bottom, 6)
+            }
             GooseSettingsCard("ГОЛОС", icon: "speaker.wave.2.fill") {
                 toggle("Гусиные звуки", "Издавать короткие «га-га!» во время прогулок.", model.toggle(\.honk) { $0.toggleHonk() })
                 GooseSeparator()
                 toggle("Голосовые реплики", "Озвучивать шутки системным голосом macOS.", model.toggle(\.voice) { $0.toggleSound() })
-            }
-            GooseSettingsCard("ХАРАКТЕР", icon: "face.smiling.inverse") {
-                GooseLevelSlider(title: "Сарказм", ticks: Self.sarcasmNames,
-                                 detail: Self.sarcasmDetails,
-                                 selection: model.pick(\.sarcasmLevel) { $0.setSarcasmLevel($1) })
             }
             GooseSettingsCard("МАЛЕНЬКИЕ МЕЛОЧИ", icon: "pawprint.fill") {
                 toggle("Грязные следы", "Время от времени оставлять отпечатки лапок.", model.toggle(\.mud) { $0.toggleMud() })
@@ -690,7 +785,7 @@ private struct GooseLevelSlider: View {
                 }
             }
             GooseSettingsCard("ПРИВАТНОСТЬ", icon: "hand.raised.fill") {
-                Text("Гусь не хранит снимки, не отправляет содержимое экрана в сеть и не подглядывает в системные настройки. Чувствительные данные по возможности скрываются. История этого сеанса содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста. Историю можно удалить.")
+                Text("Гусь не хранит снимки, не отправляет содержимое экрана в сеть и не подглядывает в системные настройки. Чувствительные данные по возможности скрываются. История этого сеанса содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста. Историю можно удалить. Беседы, в которых ты сам пишешь гусю, сохраняются на Mac отдельно, без наблюдений за экраном.")
                     .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
@@ -724,7 +819,7 @@ private struct GooseLevelSlider: View {
                     .frame(height: 92)
                     .accessibilityLabel("Кто я? Роль и пожелания пользователя")
                 if model.roleDraft.isEmpty {
-                    Text("Ты специалист по PHP, помоги с…")
+                    Text("Я специалист по хаосу, я помогу с... ")
                         .font(.system(size: 13))
                         .foregroundStyle(GoosePalette.muted.opacity(0.75))
                         .padding(.horizontal, 12).padding(.vertical, 14)
@@ -777,12 +872,32 @@ private struct GooseLevelSlider: View {
 
     private static let sarcasmNames = ["Добкряк", "Мягкряк", "Хитрокряк", "Язвокряк", "Злюкряк", "Злокряк"]
     private static let sarcasmDetails = ["Добряк — тепло и поддерживающе", "Мягкий — безобидные подколы", "Хитрец — игривый и остроумный", "Остряк — язвительные замечания", "Злюка — дерзко и колко", "Злодей — гусиная бездна сарказма"]
+    private static let activityNames = ["Ленивый", "Дремлющий", "Спокойный", "Подвижный", "Шустрый", "Непоседа"]
+    private static let activityDetails = ["Почти не отвлекает", "Предпочитает отдых", "Размеренные прогулки", "Чаще занимается своими делами", "Бодрый и общительный", "Постоянно ищет приключения"]
+    private static let attentionNames = ["Растяпа", "Рассеянный", "Любопытный", "Внимательный", "Наблюдатель", "Надзор"]
+    private static let attentionDetails = ["Почти всегда выбирает случайные действия", "Редко вспоминает контекст", "Иногда интересуется происходящим", "Чаще замечает контекст", "Много внимания к происходящему", "Предпочитает контекст при разрешённом наблюдении"]
+    private static let frequencyNames = ["Хаос", "Часто", "Умеренно", "Редко", "Тихо", "Штиль"]
+    private static let frequencyRanges = ["10–30 сек.", "30–90 сек.", "45–240 сек.", "120–480 сек.", "300–900 сек.", "600–1800 сек."]
+    private static func frequencyIndex(_ value: Int) -> Int { min(max(value, 0), 5) }
 
-    private func frequency(_ title: String, _ selection: Binding<Int>) -> some View {
-        GooseLevelSlider(title: title,
-                         ticks: ["Хаос", "Часто", "Умеренно", "Редко", "Тихо", "Штиль"],
-                         detail: ["10–30 сек.", "30–90 сек.", "45–240 сек.", "120–480 сек.", "300–900 сек.", "600–1800 сек."],
-                         selection: selection)
+    private func frequency(_ title: String, _ selection: Binding<Int>, effective: Int, enabled: Bool) -> some View {
+        let manualMode = model.state.frequencyMode == 1
+        let displayed = Binding(get: { manualMode ? selection.wrappedValue : effective },
+                                set: { if manualMode { selection.wrappedValue = $0 } })
+        return VStack(alignment: .leading, spacing: 0) {
+            GooseLevelSlider(title: title, ticks: Self.frequencyNames,
+                             detail: Self.frequencyRanges, selection: displayed)
+                .disabled(!manualMode || !enabled)
+            if !manualMode {
+                HStack(spacing: 5) {
+                    Image(systemName: "lock.fill")
+                    Text("По характеру · ручная частота: " + Self.frequencyRanges[Self.frequencyIndex(selection.wrappedValue)])
+                }
+                .font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.muted)
+                .padding(.bottom, 10)
+            }
+        }
+        .opacity(enabled ? 1 : 0.48)
     }
 
     private var activity: some View {
@@ -917,6 +1032,207 @@ private struct GooseLevelSlider: View {
         .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
     }
 
+}
+
+// Read-only details use only explicitly written conversations from the durable
+// local store; no active-window OCR or activity history is included.
+@MainActor private struct GooseConversationsView: View {
+    @ObservedObject var model: GooseSettingsModel
+    @ObservedObject private var store = GooseConversationStore.shared
+
+    private var selected: GooseConversation? {
+        guard let id = model.selectedConversationID else { return nil }
+        return store.conversations.first { $0.id == id }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            if let error = store.storageError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(error).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(GoosePalette.orange)
+                .padding(12)
+                .background(GoosePalette.orangeWash, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if let conversation = selected {
+                detail(conversation)
+            } else {
+                conversationList
+            }
+        }
+    }
+
+    private var conversationList: some View {
+        GooseSettingsCard("СОХРАНЁННЫЕ БЕСЕДЫ", icon: "bubble.left.and.bubble.right.fill") {
+            HStack {
+                Text("Бесед: \(store.conversations.count)")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                Spacer()
+                Button { confirmClear() } label: {
+                    Label("Удалить все", systemImage: "trash")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.orange)
+                }
+                .buttonStyle(.plain).disabled(store.conversations.isEmpty)
+            }
+            .padding(.vertical, 8)
+            Text("Сохраняются только сообщения из диалога с гусём. Данные наблюдения за экраном сюда не попадают.")
+                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
+            if store.conversations.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 26, weight: .medium)).foregroundStyle(GoosePalette.sage)
+                    Text("Пока нет бесед")
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    Text("Здесь будут диалоги, которые ты начнёшь с гусём.")
+                        .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                }
+                .padding(.vertical, 28).frame(maxWidth: .infinity)
+            } else {
+                ForEach(store.conversations.sorted { $0.createdAt > $1.createdAt }) { conversation in
+                    GooseSeparator()
+                    conversationRow(conversation)
+                }
+            }
+        }
+    }
+
+    private func conversationRow(_ conversation: GooseConversation) -> some View {
+        Button {
+            model.selectedConversationID = conversation.id
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(GoosePalette.sage)
+                    .frame(width: 34, height: 34)
+                    .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(conversation.title.isEmpty ? "Беседа с гусём" : conversation.title)
+                            .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        Spacer(minLength: 7)
+                        dateLabel(conversation.createdAt)
+                    }
+                    Text(conversation.messages.last?.text ?? "Нет сообщений")
+                        .font(.system(size: 11)).foregroundStyle(GoosePalette.muted).lineLimit(2)
+                    Text("Сообщений: \(conversation.messages.count)")
+                        .font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.sage)
+                }
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(GoosePalette.muted)
+            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Открыть сохранённую беседу")
+    }
+
+    private func detail(_ conversation: GooseConversation) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Button {
+                    model.selectedConversationID = nil
+                } label: {
+                    Label("Все беседы", systemImage: "chevron.left")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.sage)
+                }.buttonStyle(.plain)
+                Spacer()
+                Button {
+                    confirmDelete(conversation)
+                } label: {
+                    Label("Удалить беседу", systemImage: "trash")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.orange)
+                }.buttonStyle(.plain)
+            }
+            GooseSettingsCard {
+                Text(conversation.title.isEmpty ? "Беседа с гусём" : conversation.title)
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 7) {
+                    dateLabel(conversation.createdAt)
+                    Text("· Сообщений: \(conversation.messages.count)")
+                        .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                }
+                .padding(.top, 5)
+            }
+            if conversation.messages.isEmpty {
+                Text("В этой беседе нет сообщений.")
+                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                    .padding(.vertical, 12)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(conversation.messages) { message in
+                        messageBubble(text: message.text, human: message.human, date: message.date)
+                    }
+                }
+            }
+        }
+    }
+
+    private func messageBubble(text: String, human: Bool, date: Date) -> some View {
+        HStack(alignment: .top, spacing: 5) {
+            if human { Spacer(minLength: 24) }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Text(human ? "Ты" : "Гусь")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(GoosePalette.sage)
+                    Spacer(minLength: 12)
+                    dateLabel(date)
+                }
+                Text(text).font(.system(size: 13))
+                    .foregroundStyle(GoosePalette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(12)
+            .frame(maxWidth: 440, alignment: .leading)
+            .background(human ? GoosePalette.lightSage.opacity(0.74) : GoosePalette.card,
+                        in: RoundedRectangle(cornerRadius: 15))
+            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(GoosePalette.stroke, lineWidth: 1))
+            if !human { Spacer(minLength: 24) }
+        }
+    }
+
+    private func dateLabel(_ date: Date) -> some View {
+        Text(date, format: .dateTime.day().month().hour().minute().locale(Locale(identifier: "ru_RU")))
+            .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+            .lineLimit(1)
+    }
+
+    private func confirmDelete(_ conversation: GooseConversation) {
+        let alert = NSAlert()
+        alert.messageText = "Удалить эту беседу?"
+        alert.informativeText = "Сообщения этой беседы будут удалены с Mac. Восстановить их не получится."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Удалить")
+        alert.addButton(withTitle: "Отмена")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        store.delete(conversation.id)
+        if !store.conversations.contains(where: { $0.id == conversation.id }) {
+            model.selectedConversationID = nil
+        }
+    }
+
+    private func confirmClear() {
+        guard !store.conversations.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = "Удалить все беседы?"
+        alert.informativeText = "Все сохранённые диалоги с гусём будут удалены с Mac. Это действие нельзя отменить."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Удалить всё")
+        alert.addButton(withTitle: "Отмена")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        store.clear()
+        if store.conversations.isEmpty { model.selectedConversationID = nil }
+    }
 }
 
 @MainActor private final class GooseSettingsController {
