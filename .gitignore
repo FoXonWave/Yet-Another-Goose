@@ -1,0 +1,10 @@
+/dist/
+.DS_Store
+*.private
+*.pem
+*.key
+*.p12
+*.mobileprovision
+.env*
+/Resources/Goose-reference.png
+/Resources/GoosePreview.png

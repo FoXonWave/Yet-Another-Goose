@@ -1,0 +1,764 @@
+import AppKit
+import SceneKit
+import Metal
+import simd
+
+final class RenderFrameMeter:NSObject,SCNSceneRendererDelegate {
+    private let lock=NSLock()
+    private var times:[Double]=[]
+    func renderer(_ renderer:any SCNSceneRenderer,didRenderScene scene:SCNScene,atTime time:TimeInterval){
+        lock.lock();times.append(ProcessInfo.processInfo.systemUptime);lock.unlock()
+    }
+    func reset(){lock.lock();times=[];lock.unlock()}
+    func values()->[Double]{lock.lock();defer{lock.unlock()};return times}
+}
+
+/// Original native 3D goose. The scene is deliberately small: a hand-shaped
+/// silhouette, a soft shadow, and independently articulated legs and neck.
+/// No image textures, third-party models, or desktop access are needed.
+@MainActor
+final class Goose3DView: NSView {
+    var facing: CGFloat = 1
+    var phase: CGFloat = 0
+    var walking = false
+    var blinking = false
+    var carrying = false
+    /// 0: standing on the surface; 1: fully tucked below the ground.
+    var burrow: CGFloat = 0
+    /// Open bill and stretch the neck, driven by the caller in 0...1.
+    var honk: CGFloat = 0
+    /// Optional movement heading in AppKit screen coordinates (atan2(dy, dx)).
+    var screenHeading: CGFloat?
+    var lookHeading: CGFloat?
+    var lookElevation:CGFloat=0
+    var liftLookHeading:CGFloat?
+    private var neckTurn:CGFloat=0
+    private var gazePitch:CGFloat=0
+    var thinking=false
+    var lifted=false
+    var sleeping=false
+    private var sleepBlend:CGFloat=0
+    private var trackingHead=false
+    private var shadowLight:SCNLight?
+    private var shadowLift:CGFloat = -1
+    private let meter=RenderFrameMeter()
+    func startFrameMeter(){meter.reset();rendererView.delegate=meter}
+    func stopFrameMeter()->[Double]{rendererView.delegate=nil;return meter.values()}
+    var currentYaw:CGFloat {yaw}
+    var sleepAmount:CGFloat {sleepBlend}
+    var isTrackingHead:Bool {trackingHead}
+    var dragTilt:CGFloat=0
+    private var liftBlend:CGFloat=0
+    private var liftTilt:CGFloat=0
+    private var headTurn:CGFloat=0
+    private var thinkBlend:CGFloat=0
+    private var strideHalf:Float=0.30
+    private var desiredStrideHalf:Float=0.30
+
+    private final class ClearSceneView: SCNView {
+        override var isOpaque: Bool { false }
+    }
+
+    private let rendererView: SCNView
+    private let world = SCNScene()
+    private let yawRoot = SCNNode()
+    private let bodyRig = SCNNode()
+    private let neckRig = SCNNode()
+    private let headRig = SCNNode()
+    private let mandible = SCNNode()
+    private let note = SCNNode()
+    private let cameraNode = SCNNode()
+    private let shadowNode = SCNNode()
+    private var planted: [Bool] = [true, true]
+
+    private struct Leg {
+        let thigh: SCNNode  // hip bone
+        let shin: SCNNode   // knee bone, child of hip
+        let thighMesh:SCNNode
+        let shinMesh:SCNNode
+        let foot: SCNNode   // ankle bone, child of knee
+        let z: Float
+        let hipX: Float
+    }
+    private var legs: [Leg] = []
+    private var eyes: [SCNNode] = []
+    private var yaw: CGFloat = -0.58
+    private var gait: CGFloat = 0
+    private var eyelid: CGFloat = 1
+    private var carryBlend: CGFloat = 0
+
+    override var isOpaque: Bool { false }
+
+    override init(frame frameRect: NSRect = .zero) {
+        let view = ClearSceneView(frame: CGRect(origin: .zero, size: frameRect.size),
+                                  options: [SCNView.Option.preferredRenderingAPI.rawValue: SCNRenderingAPI.metal.rawValue])
+        rendererView = view
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.isOpaque = false
+        view.autoresizingMask = [.width, .height]
+        view.backgroundColor = .clear
+        view.antialiasingMode = .multisampling2X
+        view.preferredFramesPerSecond = 60
+        view.scene = world
+        view.allowsCameraControl = false
+        view.autoenablesDefaultLighting = false
+        view.rendersContinuously = false
+        view.isPlaying = true
+        view.wantsLayer = true
+        view.layer?.isOpaque = false
+        view.layer?.backgroundColor = NSColor.clear.cgColor
+        addSubview(view)
+        makeScene()
+        view.pointOfView = cameraNode
+        syncPose()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("Goose3DView is constructed in code")
+    }
+
+    private static func color(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
+                green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255,
+                alpha: alpha)
+    }
+
+    private static func material(_ name: String, _ hex: UInt32,
+                                 roughness: CGFloat = 0.78,
+                                 specular: CGFloat = 0.10) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.name = name
+        m.lightingModel = .lambert
+        m.diffuse.contents = color(hex)
+        m.roughness.contents = roughness
+        m.metalness.contents = 0.0
+        m.specular.contents = NSColor(white: specular, alpha: 1)
+        m.isDoubleSided = false
+        return m
+    }
+
+    @discardableResult
+    private func ellipsoid(_ name: String, parent: SCNNode, center: SIMD3<Float>,
+                           size: SIMD3<Float>, material: SCNMaterial,
+                           segments: Int = 32) -> SCNNode {
+        let shape = SCNSphere(radius: 1)
+        shape.segmentCount = segments
+        shape.firstMaterial = material
+        let node = SCNNode(geometry: shape)
+        node.name = name
+        node.simdPosition = center
+        node.simdScale = size
+        parent.addChildNode(node)
+        return node
+    }
+
+    /// Continuous rounded tube whose local X/Y/Z samples express a true
+    /// three-dimensional silhouette. Neighbouring rings share normals.
+    private static func loft(_ points: [SIMD3<Float>], radii: [SIMD2<Float>],
+                             sides: Int = 28, material: SCNMaterial) -> SCNGeometry {
+        precondition(points.count == radii.count && points.count > 1)
+        var vertices = [SCNVector3]()
+        var normals = [SCNVector3]()
+        var indices = [Int32]()
+        for j in points.indices {
+            let a = points[max(0, j - 1)]
+            let b = points[min(points.count - 1, j + 1)]
+            let tangent = simd_normalize(b - a)
+            // The goose's contour lies in the X/Y plane, so a constant Z
+            // reference yields a smooth and well-conditioned frame.
+            var normal = simd_cross(SIMD3<Float>(0, 0, 1), tangent)
+            if simd_length_squared(normal) < 0.00001 {
+                normal = simd_cross(SIMD3<Float>(1, 0, 0), tangent)
+            }
+            normal = simd_normalize(normal)
+            let binormal = simd_normalize(simd_cross(tangent, normal))
+            for k in 0..<sides {
+                let theta = Float(k) * 2 * .pi / Float(sides)
+                let co = cos(theta), si = sin(theta)
+                let r0 = max(0.0001, radii[j].x)
+                let r1 = max(0.0001, radii[j].y)
+                let v = points[j] + normal * (r0 * co) + binormal * (r1 * si)
+                let n = simd_normalize(normal * (co / r0) + binormal * (si / r1))
+                vertices.append(SCNVector3(CGFloat(v.x), CGFloat(v.y), CGFloat(v.z)))
+                normals.append(SCNVector3(CGFloat(n.x), CGFloat(n.y), CGFloat(n.z)))
+            }
+        }
+        for j in 0..<(points.count - 1) {
+            for k in 0..<sides {
+                let a = Int32(j * sides + k)
+                let b = Int32(j * sides + (k + 1) % sides)
+                let c = a + Int32(sides)
+                let d = b + Int32(sides)
+                indices.append(contentsOf: [a, b, c, b, d, c])
+            }
+        }
+        // Endcaps are hidden inside the body/head or rounded to fine tips.
+        let n = SCNGeometrySource(normals: normals)
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), n],
+                                   elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+        geometry.firstMaterial = material
+        return geometry
+    }
+
+    /// Cubic Catmull-Rom interpolation of the sculpted neck and tapered radii.
+    private static func smoothLoft(_ control: [SIMD3<Float>], radii: [SIMD2<Float>],
+                                   material: SCNMaterial, subdivisions: Int = 7) -> SCNGeometry {
+        var centerline = [SIMD3<Float>]()
+        var smoothR = [SIMD2<Float>]()
+        for i in 0..<(control.count - 1) {
+            let a = control[max(0, i - 1)]
+            let b = control[i]
+            let c = control[i + 1]
+            let d = control[min(control.count - 1, i + 2)]
+            for k in 0..<subdivisions {
+                let t = Float(k) / Float(subdivisions)
+                let t2 = t * t, t3 = t2 * t
+                // Written in several operations to avoid Swift's complex
+                // SIMD expression type-checking cost.
+                let q0 = b * 2
+                let q1 = (c - a) * t
+                let q2 = (a * 2 - b * 5 + c * 4 - d) * t2
+                let q3 = (-a + b * 3 - c * 3 + d) * t3
+                centerline.append((q0 + q1 + q2 + q3) * 0.5)
+                smoothR.append(radii[i] * (1 - t) + radii[i + 1] * t)
+            }
+        }
+        centerline.append(control.last!)
+        smoothR.append(radii.last!)
+        return loft(centerline, radii: smoothR, material: material)
+    }
+
+    /// Single continuous sculpted mesh. The body, tail, neck and head are
+    /// one surface and use three actual SceneKit skinning bones. The
+    /// broad pear-shaped rump narrows naturally through the S-neck.
+    private func makeContinuousBody(material: SCNMaterial) {
+        let control: [SIMD3<Float>] = [
+            SIMD3(-1.14, 1.10, 0), SIMD3(-0.99, 1.04, 0),
+            SIMD3(-0.73, 0.89, 0), SIMD3(-0.29, 0.72, 0),
+            SIMD3( 0.07, 0.74, 0), SIMD3( 0.38, 0.83, 0),
+            SIMD3( 0.52, 1.03, 0), SIMD3( 0.53, 1.25, 0),
+            SIMD3( 0.50, 1.47, 0), SIMD3( 0.53, 1.66, 0),
+            SIMD3( 0.65, 1.80, 0), SIMD3( 0.81, 1.84, 0),
+            SIMD3( 0.97, 1.81, 0), SIMD3( 1.055, 1.77, 0)
+        ]
+        let sections: [SIMD2<Float>] = [
+            SIMD2(0.008,0.032), SIMD2(0.100,0.171),
+            SIMD2(0.278,0.370), SIMD2(0.409,0.490),
+            SIMD2(0.428,0.500), SIMD2(0.340,0.420),
+            SIMD2(0.223,0.265), SIMD2(0.147,0.174),
+            SIMD2(0.117,0.137), SIMD2(0.121,0.139),
+            SIMD2(0.151,0.149), SIMD2(0.170,0.164),
+            SIMD2(0.105,0.109), SIMD2(0.013,0.037)
+        ]
+        let sides = 36, subdivisions = 6
+        var points = [SIMD3<Float>]()
+        var radii = [SIMD2<Float>]()
+        var spineSample = [Float]()
+        for i in 0..<(control.count - 1) {
+            let a = control[max(0, i - 1)], b = control[i]
+            let c = control[i + 1], d = control[min(control.count - 1, i + 2)]
+            for k in 0..<subdivisions {
+                let t = Float(k) / Float(subdivisions), t2 = t*t, t3 = t2*t
+                let q0 = b * 2
+                let q1 = (c-a)*t
+                let q2 = (a*2-b*5+c*4-d)*t2
+                let q3 = (-a+b*3-c*3+d)*t3
+                points.append((q0+q1+q2+q3)*0.5)
+                // Smooth cross-section radii as well as the spine. This
+                // prevents visible shelves at the shoulder and neck.
+                let ra = sections[max(0, i - 1)], rb = sections[i]
+                let rc = sections[i + 1], rd = sections[min(sections.count - 1, i + 2)]
+                let r0 = rb * 2
+                let r1 = (rc-ra)*t
+                let r2 = (ra*2-rb*5+rc*4-rd)*t2
+                let r3 = (-ra+rb*3-rc*3+rd)*t3
+                radii.append(simd_max((r0+r1+r2+r3)*0.5, SIMD2<Float>(repeating:0.004)))
+                spineSample.append(Float(i)+t)
+            }
+        }
+        points.append(control.last!)
+        radii.append(sections.last!)
+        spineSample.append(Float(control.count-1))
+        let geometry = Self.loft(points, radii:radii, sides:sides, material:material)
+
+        // Bind-pose bones. The eye, bill, mandible and paper attach to
+        // HeadPivot; the visible skin shares the same moving head.
+        let bodyBone = SCNNode()
+        bodyBone.name="BodySkinBone"
+        bodyRig.addChildNode(bodyBone)
+        neckRig.name="NeckPivot"
+        neckRig.simdPosition=SIMD3<Float>(0.51,1.04,0)
+        bodyRig.addChildNode(neckRig)
+        headRig.name="HeadPivot"
+        headRig.simdPosition=SIMD3<Float>(0.30,0.80,0)
+        neckRig.addChildNode(headRig)
+
+        var weights = [Float]()
+        var indices = [UInt16]()
+        func ramp(_ lo:Float,_ hi:Float,_ t:Float)->Float {
+            let x=max(0,min(1,(t-lo)/(hi-lo)))
+            return x*x*(3-2*x)
+        }
+        for t in spineSample {
+            let n = ramp(5.1,7.8,t)
+            let h = ramp(9.1,10.8,t)
+            for _ in 0..<sides {
+                weights.append(contentsOf:[1-n,n*(1-h),n*h,0])
+                indices.append(contentsOf:[0,1,2,0])
+            }
+        }
+        let weightData=weights.withUnsafeBufferPointer { Data(buffer:$0) }
+        let indexData=indices.withUnsafeBufferPointer { Data(buffer:$0) }
+        let count=points.count*sides
+        let weightSource=SCNGeometrySource(data:weightData,semantic:.boneWeights,
+            vectorCount:count,usesFloatComponents:true,componentsPerVector:4,
+            bytesPerComponent:MemoryLayout<Float>.size,dataOffset:0,dataStride:4*MemoryLayout<Float>.size)
+        let indexSource=SCNGeometrySource(data:indexData,semantic:.boneIndices,
+            vectorCount:count,usesFloatComponents:false,componentsPerVector:4,
+            bytesPerComponent:MemoryLayout<UInt16>.size,dataOffset:0,dataStride:4*MemoryLayout<UInt16>.size)
+        let inverse:[NSValue]=[
+            NSValue(scnMatrix4:SCNMatrix4Identity),
+            NSValue(scnMatrix4:SCNMatrix4MakeTranslation(-0.51,-1.04,0)),
+            NSValue(scnMatrix4:SCNMatrix4MakeTranslation(-0.81,-1.84,0))
+        ]
+        let skin=SCNSkinner(baseGeometry:geometry,bones:[bodyBone,neckRig,headRig],
+                            boneInverseBindTransforms:inverse,
+                            boneWeights:weightSource,boneIndices:indexSource)
+        skin.skeleton=bodyRig
+        let goose=SCNNode(geometry:geometry)
+        goose.name="Seamless body-neck-head mesh"
+        goose.skinner=skin
+        bodyRig.addChildNode(goose)
+    }
+
+    private func makeScene() {
+        // The panel itself remains transparent; only the bird and its soft
+        // contact shadow are drawn.
+        world.background.contents = NSColor.clear
+        let ivory = Self.material("Soft matte white", 0xffffff)
+        let beakOrange = Self.material("Bright orange", 0xff8b20)
+        let feetOrange = Self.material("Webbed feet", 0xff8b20)
+        let lowerOrange = Self.material("Bill underside", 0xf17d12)
+        let pupil = Self.material("Small black eye", 0x171b1c)
+        pupil.lightingModel = .constant
+        let nostril = Self.material("Nostril", 0xd36b16)
+
+        world.rootNode.addChildNode(yawRoot)
+        yawRoot.name = "FacingRoot"
+        yawRoot.addChildNode(bodyRig)
+        bodyRig.name = "BodyRig"
+        addShadow()
+        makeContinuousBody(material:ivory)
+
+        // Tiny dark eyes are placed on the continuous skin's two cheeks.
+        for side: Float in [-1, 1] {
+            let eye = ellipsoid("Eye", parent: headRig,
+                                center: SIMD3(0.075, 0.052, side * 0.143),
+                                size: SIMD3(0.052, 0.056, 0.012), material: pupil,
+                                segments: 18)
+            eye.simdEulerAngles.y = side * 0.19
+            eyes.append(eye)
+        }
+        // The bill is a flattened, tapered three-dimensional loft, with a
+        // separate lower jaw for the note-carrying animation.
+        let bill = SCNNode(geometry: Self.smoothLoft(
+            [SIMD3(0.153, -0.031, 0), SIMD3(0.244, -0.053, 0),
+             SIMD3(0.362, -0.128, 0), SIMD3(0.440, -0.169, 0)],
+            radii: [SIMD2(0.084, 0.115), SIMD2(0.067, 0.101),
+                    SIMD2(0.045, 0.083), SIMD2(0.014, 0.054)],
+            material: beakOrange, subdivisions: 5))
+        bill.name = "Upper orange bill"
+        headRig.addChildNode(bill)
+        mandible.name = "LowerBillPivot"
+        mandible.simdPosition = SIMD3(0.150, -0.080, 0)
+        headRig.addChildNode(mandible)
+        let jaw = SCNNode(geometry: Self.smoothLoft(
+            [SIMD3(0.010, 0.000, 0), SIMD3(0.096, -0.017, 0),
+             SIMD3(0.212, -0.083, 0), SIMD3(0.283, -0.109, 0)],
+            radii: [SIMD2(0.026, 0.096), SIMD2(0.026, 0.093),
+                    SIMD2(0.018, 0.072), SIMD2(0.009, 0.051)],
+            material: lowerOrange, subdivisions: 5))
+        mandible.addChildNode(jaw)
+        for side: Float in [-1, 1] {
+            ellipsoid("Nostril", parent: headRig,
+                      center: SIMD3(0.234, -0.024, side * 0.100),
+                      size: SIMD3(0.010, 0.006, 0.004), material: nostril, segments: 12)
+        }
+
+        makeNote()
+        for i in 0..<2 {
+            let z: Float = i == 0 ? -0.20 : 0.20
+            let shinColor = feetOrange
+            let upper = SCNCylinder(radius: 0.028, height: 1)
+            upper.radialSegmentCount = 12
+            upper.firstMaterial = shinColor
+            let thigh = SCNNode();let thighMesh=SCNNode(geometry:upper)
+            let lower = SCNCylinder(radius: 0.025, height: 1)
+            lower.radialSegmentCount = 12
+            lower.firstMaterial = shinColor
+            let shin = SCNNode();let shinMesh=SCNNode(geometry:lower)
+            let foot = makeFoot(material: shinColor)
+            thigh.name = "HipBone \(i)";thighMesh.name="Upper leg mesh \(i)"
+            shin.name = "KneeBone \(i)";shinMesh.name="Lower leg mesh \(i)"
+            foot.name = "AnkleBone \(i)"
+            yawRoot.addChildNode(thigh)
+            thigh.addChildNode(thighMesh);thigh.addChildNode(shin)
+            shin.addChildNode(shinMesh);shin.addChildNode(foot)
+            legs.append(Leg(thigh: thigh, shin: shin, thighMesh:thighMesh,shinMesh:shinMesh,foot: foot, z: z,
+                            hipX: i == 0 ? -0.07 : 0.06))
+        }
+
+        cameraNode.name = "Orthographic stage camera"
+        let camera = SCNCamera()
+        camera.usesOrthographicProjection = true
+        camera.orthographicScale = 1.74
+        camera.zNear = 0.05
+        camera.zFar = 30
+        camera.wantsHDR = false
+        cameraNode.camera = camera
+        cameraNode.simdPosition = SIMD3(0, 4.70, 5.30)
+        world.rootNode.addChildNode(cameraNode)
+        cameraNode.look(at: SCNVector3(0.02, 0.79, 0))
+
+        addLight(type: .ambient, intensity: 875, color: Self.color(0xf9fbff))
+        let key = addLight(type: .directional, intensity: 365, color: Self.color(0xfffbf5))
+        key.simdPosition = SIMD3(-1.8, 8, -3.2)
+        key.look(at: SCNVector3(0, 0.8, 0))
+        // Actual shadow cast by the animated, skinned mesh onto a transparent catcher.
+        key.light?.castsShadow=true
+        key.light?.shadowMode = .forward
+        key.light?.shadowMapSize=CGSize(width:512,height:512)
+        key.light?.shadowRadius=6.0
+        key.light?.shadowSampleCount=6
+        key.light?.shadowColor=NSColor.black.withAlphaComponent(0.095)
+        key.light?.orthographicScale=3.6
+        shadowLight=key.light
+        let rim = addLight(type: .directional, intensity: 90, color: Self.color(0xf5f8ff))
+        rim.simdPosition = SIMD3(-2, 3, -4)
+        rim.look(at: SCNVector3(0, 0.9, 0))
+    }
+
+    @discardableResult
+    private func addLight(type: SCNLight.LightType, intensity: CGFloat, color: NSColor) -> SCNNode {
+        let light = SCNLight()
+        light.type = type
+        light.intensity = intensity
+        light.color = color
+        light.castsShadow = false
+        let node = SCNNode()
+        node.light = light
+        world.rootNode.addChildNode(node)
+        return node
+    }
+
+    private func makeFoot(material: SCNMaterial) -> SCNNode {
+        // Closed, smooth 3-toed web silhouette, extruded into a rounded foot.
+        let p = NSBezierPath()
+        p.move(to: CGPoint(x: -0.080, y: -0.059))
+        p.curve(to: CGPoint(x: 0.045, y: -0.077),
+                controlPoint1: CGPoint(x: -0.043, y: -0.071),
+                controlPoint2: CGPoint(x: 0.007, y: -0.065))
+        p.curve(to: CGPoint(x: 0.213, y: -0.109),
+                controlPoint1: CGPoint(x: 0.12, y: -0.100),
+                controlPoint2: CGPoint(x: 0.198, y: -0.126))
+        p.curve(to: CGPoint(x: 0.211, y: -0.040),
+                controlPoint1: CGPoint(x: 0.255, y: -0.104),
+                controlPoint2: CGPoint(x: 0.251, y: -0.061))
+        p.curve(to: CGPoint(x: 0.250, y: 0.035),
+                controlPoint1: CGPoint(x: 0.227, y: -0.031),
+                controlPoint2: CGPoint(x: 0.269, y: 0.000))
+        p.curve(to: CGPoint(x: 0.201, y: 0.061),
+                controlPoint1: CGPoint(x: 0.248, y: 0.062),
+                controlPoint2: CGPoint(x: 0.219, y: 0.055))
+        p.curve(to: CGPoint(x: 0.205, y: 0.121),
+                controlPoint1: CGPoint(x: 0.246, y: 0.086),
+                controlPoint2: CGPoint(x: 0.239, y: 0.119))
+        p.curve(to: CGPoint(x: 0.031, y: 0.081),
+                controlPoint1: CGPoint(x: 0.157, y: 0.122),
+                controlPoint2: CGPoint(x: 0.097, y: 0.078))
+        p.curve(to: CGPoint(x: -0.080, y: 0.059),
+                controlPoint1: CGPoint(x: -0.015, y: 0.071),
+                controlPoint2: CGPoint(x: -0.054, y: 0.074))
+        p.curve(to: CGPoint(x: -0.080, y: -0.059),
+                controlPoint1: CGPoint(x: -0.105, y: 0.026),
+                controlPoint2: CGPoint(x: -0.105, y: -0.031))
+        p.close()
+        let shape = SCNShape(path: p, extrusionDepth: 0.035)
+        shape.chamferRadius = 0.012
+        shape.firstMaterial = material
+        let foot = SCNNode()
+        let web = SCNNode(geometry: shape)
+        // SCNShape's path is XY and its extrusion Z; rotate it onto the
+        // ground plane so the bill direction is still local +X.
+        web.simdEulerAngles.x = -.pi / 2
+        foot.addChildNode(web)
+        return foot
+    }
+
+    private func makeNote() {
+        let paperM = Self.material("Note", 0xffe8a5, roughness: 0.88)
+        let ink = Self.material("Note marks", 0xc8a360, roughness: 0.9)
+        let g = SCNBox(width: 0.235, height: 0.255, length: 0.014, chamferRadius: 0.006)
+        g.firstMaterial = paperM
+        note.name = "Note carried in bill"
+        note.simdPosition = SIMD3(0.405, -0.266, 0)
+        let sheet = SCNNode(geometry: g)
+        note.addChildNode(sheet)
+        for side: Float in [-1, 1] {
+            for i in 0..<3 {
+                let line = SCNBox(width: i == 2 ? 0.092 : 0.149, height: 0.012,
+                                  length: 0.002, chamferRadius: 0.001)
+                line.firstMaterial = ink
+                let mark = SCNNode(geometry: line)
+                mark.simdPosition = SIMD3(-0.012, 0.035 - Float(i) * 0.046, side * 0.008)
+                note.addChildNode(mark)
+            }
+        }
+        note.isHidden = true
+        headRig.addChildNode(note)
+    }
+
+    private func addShadow() {
+        let g=SCNPlane(width:8,height:8)
+        let m=SCNMaterial()
+        m.name="Live mesh shadow catcher"
+        m.lightingModel = .shadowOnly
+        m.diffuse.contents=NSColor.white
+        m.blendMode = .alpha
+        m.isDoubleSided=true
+        m.writesToDepthBuffer=false
+        g.firstMaterial=m
+        shadowNode.geometry=g
+        shadowNode.name="Live mesh shadow catcher"
+        shadowNode.simdPosition=SIMD3(0,-0.018,0)
+        shadowNode.simdEulerAngles.x = -.pi/2
+        shadowNode.castsShadow=false
+        shadowNode.renderingOrder = -100
+        world.rootNode.addChildNode(shadowNode)
+    }
+
+    private static func segment(_ node: SCNNode, from a: SIMD3<Float>, to b: SIMD3<Float>) {
+        let delta = b - a
+        let length = max(0.0001, simd_length(delta))
+        node.simdPosition = (a + b) * 0.5
+        node.simdOrientation = simd_quatf(from: SIMD3<Float>(0, 1, 0), to: delta / length)
+        node.simdScale = SIMD3(1, length, 1)
+    }
+
+    private static func ease(_ t: Float) -> Float {
+        t * t * (3 - 2 * t)
+    }
+
+    /// Call from the existing 30Hz pet timer after updating the public state.
+    /// Feet alternate between linear backward stance and a raised, rounded
+    /// swing, instead of sliding / only rotating at the hip.
+    func updateStride(distance:CGFloat,phaseDelta:CGFloat) {
+        guard phaseDelta>0.0001,distance>0 else{return}
+        let a=screenAnchor(yawRoot,SCNVector3(0,0,0)),b=screenAnchor(yawRoot,SCNVector3(1,0,0))
+        let pixelsPerUnit=max(28,hypot(b.x-a.x,b.y-a.y))
+        let estimate=Float((distance/phaseDelta)*(2 * .pi)*0.58/(2*pixelsPerUnit))
+        desiredStrideHalf=max(0.23,min(0.44,estimate))
+    }
+    static func canTrack(relative:CGFloat,wasTracking:Bool)->Bool {
+        abs(relative) <= (wasTracking ? 2.65 : 2.25)
+    }
+    func syncPose() {
+        let target: CGFloat
+        if let heading = screenHeading {
+            // Undo the elevated camera’s vertical foreshortening.
+            target = atan2(sin(heading) / 0.575, cos(heading))
+        } else {
+            target = facing < 0 ? .pi + 0.58 : -0.58
+        }
+        // Idle gaze never steers the body; hysteresis prevents a flip when
+        // the pointer crosses the rear arc. Lifting also keeps the body yaw.
+        let difference = atan2(sin(target-yaw),cos(target-yaw))
+        if !lifted && !sleeping {yaw += difference * 0.078}
+        var wanted:CGFloat=0
+        if let lookHeading,!walking,!carrying,!lifted,!sleeping,burrow<0.1 {
+            let angle=atan2(sin(lookHeading)/0.575,cos(lookHeading))
+            let relative=atan2(sin(angle-yaw),cos(angle-yaw))
+            trackingHead=Self.canTrack(relative:relative,wasTracking:trackingHead)
+            if trackingHead {wanted=relative}
+        } else {
+            trackingHead=false
+            if lifted {
+                let direction=liftLookHeading.map{atan2(sin($0)/0.575,cos($0))} ?? -.pi/2
+                let relative=atan2(sin(direction-yaw),cos(direction-yaw))
+                wanted=max(-2.30,min(2.30,relative))
+            }
+        }
+        // Distribute turns across flexible neck and head so the head doesn't
+        // hit its joint limit. The torso stays locked to the last travel yaw.
+        let desiredNeck=max(-1.03,min(1.03,wanted*0.43))
+        neckTurn+=(desiredNeck-neckTurn)*0.09
+        let desiredHead=max(-1.62,min(1.62,wanted-desiredNeck))
+        headTurn+=(desiredHead-headTurn)*0.11
+        let desiredPitch:CGFloat=trackingHead ? lookElevation : (lifted ? -0.12:0)
+        gazePitch+=(desiredPitch-gazePitch)*0.11
+        sleepBlend+=((sleeping ? 1:0)-sleepBlend)*0.065
+        thinkBlend+=((thinking ? 1:0)-thinkBlend)*0.12
+        liftBlend+=((lifted ? 1:0)-liftBlend)*0.10
+        liftTilt+=(dragTilt-liftTilt)*0.12
+        gait += ((walking && !lifted && !sleeping ? 1 : 0) - gait) * 0.12
+        strideHalf+=(desiredStrideHalf-strideHalf)*0.12
+        eyelid += ((blinking || sleeping ? 0.07 : 1.0) - eyelid) * 0.48
+        carryBlend += ((carrying ? 1 : 0) - carryBlend) * 0.24
+
+        // Smooth turning, a slight side-to-side waddle and counter-nod.
+        let p = Float(phase)
+        let walk = Float(gait)
+        let rest=Float(sleepBlend)
+        let bob = walk * (0.008 + 0.020 * (1-cos(2*p))*0.5) + (1 - walk) * 0.010 * sin(p * 0.5)
+        let sway = walk * 0.016 * sin(p)
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        let digging = Float(max(0,min(1,burrow)))
+        let calling = Float(max(0,min(1,honk)))
+        let tuck = Self.ease(digging)
+        // The actual skinned model sinks into its soft ground shadow.
+        // Vertical flattening and fade emulate ground clipping in a
+        // transparent SceneKit window, without revealing hidden geometry.
+        yawRoot.isHidden = digging >= 0.997
+        yawRoot.opacity = CGFloat(1 - Self.ease(max(0,(digging-0.50)/0.50)))
+        yawRoot.simdPosition = SIMD3(0,-0.18*tuck+Float(liftBlend)*0.23,0)
+        yawRoot.simdScale = SIMD3(1-0.055*tuck,max(0.025,1-0.94*tuck),1-0.045*tuck)
+        yawRoot.simdEulerAngles.y = Float(yaw)
+        shadowNode.opacity=CGFloat(1-0.85*tuck)*(1-liftBlend*0.28)
+        shadowNode.simdScale=SIMD3(repeating:Float(1+liftBlend*0.18))
+        shadowNode.simdPosition=SIMD3(0,-0.018-Float(liftBlend)*0.06,0)
+        if abs(shadowLift-liftBlend)>0.025 || digging>0.001 {
+            shadowLift=liftBlend
+            shadowLight?.shadowRadius=6.0+liftBlend*2.5
+            shadowLight?.shadowColor=NSColor.black.withAlphaComponent((0.095-liftBlend*0.025)*CGFloat(1-0.85*tuck))
+        }
+        bodyRig.simdPosition = SIMD3(0, bob*(1-tuck)-rest*0.31+rest*0.008*sin(p), sway*(1-tuck))
+        bodyRig.simdScale = SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
+        bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)
+        bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)
+        neckRig.simdEulerAngles.y=Float(neckTurn)*(1-rest) - rest*0.18
+        neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)
+        neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.36*tuck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
+        neckRig.simdScale = SIMD3(1,1+0.105*calling-0.16*tuck-rest*0.34,1)
+        headRig.simdPosition=SIMD3(0.30-rest*0.10,0.80-rest*0.09,rest*0.14)
+        headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)
+        headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04
+        headRig.simdEulerAngles.z = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4) + walk * 0.041 * sin(p + 0.9) + Float(carryBlend) * 0.035 - 0.08*tuck + 0.08*calling
+        // At rest the neck bends back and the head is independently turned
+        // towards the wing. Resolve the bill direction in body space rather
+        // than combining Euler rotations at the neck bend.
+        if rest > 0.001 {
+            let tucked=simd_quatf(angle:Float.pi-0.16,axis:SIMD3<Float>(0,1,0))
+                     * simd_quatf(angle:-0.26,axis:SIMD3<Float>(0,0,1))
+            let local=simd_inverse(neckRig.simdOrientation)*tucked
+            headRig.simdOrientation=simd_slerp(headRig.simdOrientation,local,rest)
+        }
+        for eye in eyes {
+            let first = eye.simdScale
+            eye.simdScale = SIMD3(first.x, 0.056 * Float(eyelid), first.z)
+        }
+        mandible.simdEulerAngles.z = -0.15 * Float(carryBlend) - 0.46 * calling
+        note.isHidden = carryBlend < 0.05
+        note.simdEulerAngles.z = -0.13 + walk * 0.05 * sin(p)
+        note.opacity = carryBlend
+
+        for (index, leg) in legs.enumerated() {
+            let qRaw = (p + Float(index) * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+            let q = (qRaw < 0 ? qRaw + 2 * .pi : qRaw) / (2 * .pi)
+            let stance: Float = 0.58
+            let halfStride: Float = strideHalf * walk
+            var swingX: Float = 0
+            var lift: Float = 0
+            var pitch: Float = 0
+            planted[index] = q < stance || walk < 0.12
+            if q < stance {
+                swingX = halfStride * (1 - 2 * q / stance)
+            } else {
+                let t = (q - stance) / (1 - stance)
+                swingX = halfStride * (-1 + 2 * Self.ease(t))
+                lift = 0.105 * walk * pow(sin(.pi * t),2)
+                pitch = 0.22 * walk * sin(2 * .pi * t)
+            }
+            let ankle = SIMD3<Float>(leg.hipX + swingX-rest*0.14 + Float(liftBlend)*0.10*sin(p+Float(index)*3.14), 0.043 + lift - Float(liftBlend)*0.035, leg.z)
+            let hip = bodyRig.simdConvertPosition(SIMD3<Float>(leg.hipX, 0.50, leg.z), to: yawRoot)
+            let knee = SIMD3<Float>((hip.x + ankle.x) * 0.5 - 0.065,
+                                    (hip.y + ankle.y) * 0.5 + 0.016,
+                                    (hip.z + ankle.z) * 0.5)
+            // Procedural IK solves joint targets, then applies them to the
+            // actual hierarchical hip/knee/ankle bones. Rigid leg meshes
+            // follow each bone; the body/neck/head remain skinned.
+            let d1=knee-hip,d2=ankle-knee
+            let l1=max(0.0001,simd_length(d1)),l2=max(0.0001,simd_length(d2))
+            let q1=simd_quatf(from:SIMD3<Float>(0,1,0),to:d1/l1)
+            let q2=simd_quatf(from:SIMD3<Float>(0,1,0),to:d2/l2)
+            leg.thigh.simdPosition=hip;leg.thigh.simdOrientation=q1
+            leg.thighMesh.simdPosition=SIMD3(0,l1/2,0);leg.thighMesh.simdScale=SIMD3(1,l1,1)
+            leg.shin.simdPosition=SIMD3(0,l1,0);leg.shin.simdOrientation=simd_inverse(q1)*q2
+            leg.shinMesh.simdPosition=SIMD3(0,l2/2,0);leg.shinMesh.simdScale=SIMD3(1,l2,1)
+            leg.foot.simdPosition=SIMD3(0,l2,0)
+            let footRotation=simd_quatf(angle:pitch+Float(liftBlend)*0.30*sin(p+Float(index)*2.5),axis:SIMD3<Float>(0,0,1))
+            leg.foot.simdOrientation=simd_inverse(q2)*footRotation
+        }
+        SCNTransaction.commit()
+        rendererView.needsDisplay = true
+    }
+
+    /// SCNView uses AppKit viewport coordinates on macOS (origin bottom
+    /// left). Convert through the child view to this wrapper's local
+    /// coordinate system. The anchor follows the actual articulated bill,
+    /// including turning, honking, and burrowing.
+    private func screenAnchor(_ node:SCNNode, _ local:SCNVector3) -> CGPoint {
+        // Analytic orthographic projection, no synchronous renderer call.
+        // SceneKit projection reads otherwise wait for the GPU's render lock.
+        let cameraPoint=node.simdConvertPosition(SIMD3<Float>(Float(local.x),Float(local.y),Float(local.z)),to:cameraNode)
+        let pointsPerUnit=bounds.height/(2*CGFloat(cameraNode.camera?.orthographicScale ?? 1.74))
+        return CGPoint(x:bounds.midX+CGFloat(cameraPoint.x)*pointsPerUnit,
+                       y:bounds.midY+CGFloat(cameraPoint.y)*pointsPerUnit)
+    }
+
+    func containsAnimal(_ point:CGPoint)->Bool {
+        guard bounds.contains(point),burrow<0.1 else{return false}
+        let local=rendererView.convert(point,from:self)
+        return rendererView.hitTest(local,options:[.searchMode:SCNHitTestSearchMode.closest.rawValue,.ignoreHiddenNodes:true]).contains { hit in
+            var node:SCNNode?=hit.node
+            while let n=node {if n===shadowNode{return false};if n===yawRoot{return true};node=n.parent}
+            return false
+        }
+    }
+    var headAnchor:CGPoint {screenAnchor(headRig,SCNVector3(0.03,0.20,0))}
+
+    var beakAnchor: CGPoint {
+        screenAnchor(headRig,SCNVector3(0.44,-0.169,0))
+    }
+
+    var footAnchors: [CGPoint] {
+        legs.map { screenAnchor($0.foot,SCNVector3(0.12,0,0)) }
+    }
+
+    // Toe direction in AppKit local screen coordinates, independent of travel.
+    // Backward walk deliberately leaves toes facing the bill.
+    var footHeadings: [CGFloat] {
+        legs.map {
+            let heel=screenAnchor($0.foot,SCNVector3(0,0,0))
+            let toe=screenAnchor($0.foot,SCNVector3(0.22,0,0))
+            return atan2(toe.y-heel.y,toe.x-heel.x)
+        }
+    }
+
+    var plantedFeet: [Bool] { planted }
+    var legHierarchyOK:Bool {legs.count==2 && legs.allSatisfy{$0.shin.parent===$0.thigh && $0.foot.parent===$0.shin}}
+    var shadowState:(CGFloat,Float,Float) {(shadowNode.opacity,shadowNode.simdScale.x,shadowNode.simdPosition.z - shadowNode.simdPosition.y)}
+
+    /// Offscreen scene-only snapshot. Does not take a screen capture or read
+    /// any desktop content, and therefore needs no permissions.
+    func previewImage(size: CGSize = CGSize(width: 720, height: 580)) -> NSImage? {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = world
+        renderer.pointOfView = cameraNode
+        return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+    }
+}

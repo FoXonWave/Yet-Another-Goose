@@ -1,0 +1,1463 @@
+import AppKit
+import AVFoundation
+import FoundationModels
+import CoreGraphics
+import Vision
+import Translation
+
+enum GooseFrequency:Int,CaseIterable {
+    case chaos,frequent,moderate,rare,quiet,calm
+    var range:ClosedRange<Double>{
+        switch self {case .chaos:return 10...30;case .frequent:return 30...90;case .moderate:return 45...240;case .rare:return 120...480;case .quiet:return 300...900;case .calm:return 600...1800}
+    }
+    var name:String {["Хаос","Часто","Умеренно","Редко","Тихо","Штиль"][rawValue]}
+    var label:String {name+" · "+String(Int(range.lowerBound))+"–"+String(Int(range.upperBound))+" сек."}
+    func next(after now:Double)->Double {now+Double.random(in:range)}
+}
+struct GooseQueuePreview:Identifiable,Equatable {
+    let id:UUID;let title:String;let detail:String;let isManual:Bool
+}
+struct GooseHistoryPreview:Identifiable,Equatable {
+    let id:UUID;let date:Date;let title:String
+    var context:String;var searchTerms:[String];var result:String
+}
+final class CarriedMemeWindow:NSWindow {
+    var beingCarried=false
+    override func constrainFrameRect(_ frameRect:NSRect,to screen:NSScreen?)->NSRect {
+        beingCarried ? frameRect:super.constrainFrameRect(frameRect,to:screen)
+    }
+}
+final class GoosePanel: NSPanel {
+    override var canBecomeKey: Bool {false}
+    override var canBecomeMain: Bool {false}
+    var mouseHandler:((NSEvent)->Bool)?
+    override func sendEvent(_ event:NSEvent) {
+        if mouseHandler?(event)==true{return}
+        super.sendEvent(event)
+    }
+}
+@MainActor final class GooseApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    let prefs=UserDefaults.standard
+    let observer=ScreenObserver()
+    let synth=AVSpeechSynthesizer()
+    var statusItem:NSStatusItem!
+    var panel:GoosePanel!, bubble:GoosePanel!, memePanel:GoosePanel!
+    let internetMemeView=InternetMemeView()
+    let memeProvider=MemeProvider()
+    var memeTask:Task<Void,Never>?
+    var journey:MemeJourney?
+    var memeUntil=0.0
+    var memeWindows:[NSWindow]=[]
+    var carriedWindow:NSWindow?
+    var gesture=GooseGesture()
+    var reactionUntil=0.0
+    var chaseMoving=false
+    var pullAnchor:CGPoint?
+    var pullBodyOrigin:CGPoint?
+    var captureReadyAt=0.0
+    var sleepUntil=0.0
+    var nextNap=Date().timeIntervalSinceReferenceDate+Double.random(in:180...360)
+    var lastHitPoint:CGPoint?
+    var lastHitTime=0.0
+    var nextTrackFade=0.0
+    var isNapping:Bool {sleepUntil>0}
+    var frameIntervals:[Double]=[]
+    var fpsProbe=false
+    var fleeUntil=0.0
+    var heartStart=0.0
+    var fxPanel:GoosePanel!
+    let fxView=GooseFXView()
+    var contextThinking=false
+    var actionQueue=GooseActionQueue()
+    var pendingActionsCount:Int {actionQueue.count}
+    var manualPrankExpires=0.0
+    var aiPreviouslyAvailable:Bool?
+    var nextLiftGlance=0.0
+    var liftedDirection:CGFloat?
+    var lastLiftMouse=CGPoint.zero
+    var lastLiftMotion=0.0
+    var actionBusy:Bool {
+        let now=Date().timeIntervalSinceReferenceDate
+        return interactionMenuVisible || GooseUpdater.shared.isPresentingAlert || chatInProgress || activeTask != nil || journey != nil || pull != nil || chaseAt != nil || manualPrank || dragOffset != nil || layerTransition != nil || isNapping || honkRemaining>0 || honkUntil>now
+    }
+    var internetMemes=true
+    var memeCategory="general computer use"
+    let hotkey=GooseHotkey()
+    var prankEnabled=false
+    var dragOffset:CGPoint?
+    var dragLast=CGPoint.zero
+    var followHome:CGPoint?
+    var returningHome=false
+    var honkRemaining=0
+    var nextPrank=Double.greatestFiniteMagnitude
+    var lastMouse=NSEvent.mouseLocation
+    var mouseIdleSince=Date().timeIntervalSinceReferenceDate
+    var chaseAt:Double?
+    var pull:PullPlan?
+    var lastWarp:CGPoint?
+    var manualPrank=false
+    var layerMode=2
+    var actualUnder=false
+    var layerTransition:BurrowTransition?
+    var dustPanel:GoosePanel!
+    let dustView=DustView()
+    var tracks:[MudTrack]=[]
+    var mudEnabled=true
+    var nextMud=Date().timeIntervalSinceReferenceDate+Double.random(in:10...30)
+    var muddySteps=0
+    var distanceSinceTrack:CGFloat=0
+    var trackFlip=false
+    var lastFootPlanted=[false,false]
+    var honkEnabled=true
+    var honkPlayer:AVAudioPlayer?
+    var honkStart=0.0
+    var honkUntil=0.0
+    var nextHonk=Date().timeIntervalSinceReferenceDate+Double.random(in:18...40)
+    var randomRemarksEnabled=true
+    var autoAdviceEnabled=true
+    var adviceFrequency:GooseFrequency = .quiet
+    var nextAdviceAt=0.0
+    var sarcasmLevel=3
+    var gooseRole=""
+    func setGooseRole(_ value:String){gooseRole=String(value.prefix(1500));prefs.set(gooseRole,forKey:"gooseRole")}
+    // 0 random, 1 context only, 2 both. Disabling observation always enforces random.
+    var jokeContentMode=2, memeContentMode=2, adviceContentMode=2
+    var chatInProgress=false
+    var historyPreview:[GooseHistoryPreview]=[]
+    var currentHistoryID:UUID?
+    var queuePreview:[GooseQueuePreview] {
+        actionQueue.entries.map{GooseQueuePreview(id:$0.id,title:$0.action.title,detail:$0.action.requiresObservation ? "По контексту":"Без анализа экрана",isManual:$0.manual)}
+    }
+    func recordAction(_ entry:GooseActionQueue.Entry) {
+        currentHistoryID=entry.id
+        historyPreview.insert(.init(id:entry.id,date:Date(),title:entry.action.title,context:"",searchTerms:[],result:"Выполняется"),at:0)
+        if historyPreview.count>100 {historyPreview.removeLast(historyPreview.count-100)}
+    }
+    func recordResult(_ result:String,context:String?=nil,terms:[String]?=nil) {
+        guard let id=currentHistoryID,let i=historyPreview.firstIndex(where:{$0.id==id}) else{return}
+        historyPreview[i].result=String(result.prefix(180))
+        if let context {historyPreview[i].context=String(context.prefix(120))}
+        if let terms {historyPreview[i].searchTerms=Array(terms.prefix(8))}
+    }
+    @objc func clearActionHistory(){historyPreview.removeAll();currentHistoryID=nil}
+    static func actionMode(_ saved:Int,observing:Bool)->Int {observing ? (saved==1 ? 1:2):0}
+    static func choosesContext(_ mode:Int,observing:Bool,roll:Double)->Bool {
+        let effective=actionMode(mode,observing:observing)
+        return effective==1 || (effective==2 && roll<0.72)
+    }
+    var autoMemesEnabled=true
+    var nextAutoMeme=0.0
+    var forceMudUntil=0.0
+    var lastRandomLine=""
+    let baseGooseSize=CGSize(width:194,height:156)
+    let windowPad:CGFloat=50
+    var petSize:CGSize {CGSize(width:baseGooseSize.width*sizeFactor,height:baseGooseSize.height*sizeFactor)}
+    let petCanvas=NSView()
+    var lastBubblePlacement=0.0
+    var autoUnder=false
+    var nextLayer=Date().timeIntervalSinceReferenceDate+20
+    var goose=Goose3DView(), speechView=SpeechBubbleView()
+    var animation:Timer?, checkTimer:Timer?
+    var activeTask:Task<Void,Never>?
+    var activeStarted=0.0
+    var observationScope=0 // 0: active window, 1: active display
+    var observing=false // Explicit consent each launch; never auto-start recording.
+    var generation=0
+    var hidden=false
+    var follow=false
+    var sound=false
+    var spicy=true
+    var textFrequency:GooseFrequency = .moderate
+    var memeFrequency:GooseFrequency = .moderate
+    var nextTextAt=0.0
+    var walkingSpeed:CGFloat=0
+    var sizeFactor:CGFloat=1
+    var position=CGPoint.zero, goal=CGPoint.zero
+    var lastTime=Date().timeIntervalSinceReferenceDate
+    var nextMove=Date().timeIntervalSinceReferenceDate
+    var nextBlink=Date().timeIntervalSinceReferenceDate+3
+    var blinkUntil=0.0
+    var bubbleUntil=0.0
+    var lastRemarkTime=0.0
+    var lastContextHash:Int?
+    var lastSource="Нет генерации"
+    var lastStatus="Наблюдение выключено"
+    var lastContext:ScreenContext? // never persisted, cleared on pause and each new observation
+    let demoContext=ScreenContext(app:"Browser",title:"Pizza delivery",text:"Pizza menu, delivery, cart")
+    func applicationDidFinishLaunching(_ n:Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        observationScope=prefs.integer(forKey:"observationScope")==1 ? 1:0
+        sound=prefs.bool(forKey:"voice"); spicy=prefs.object(forKey:"spicy") as? Bool ?? true
+        textFrequency=GooseFrequency(rawValue:prefs.object(forKey:"textFrequency") as? Int ?? 2) ?? .moderate
+        memeFrequency=GooseFrequency(rawValue:prefs.object(forKey:"memeFrequency") as? Int ?? 2) ?? .moderate
+        adviceFrequency=GooseFrequency(rawValue:prefs.object(forKey:"adviceFrequency") as? Int ?? 4) ?? .quiet
+        sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
+        gooseRole=String((prefs.string(forKey:"gooseRole") ?? "").prefix(1500))
+        jokeContentMode=prefs.integer(forKey:"jokeContentMode")==1 ? 1:2
+        memeContentMode=prefs.integer(forKey:"memeContentMode")==1 ? 1:2
+        adviceContentMode=prefs.integer(forKey:"adviceContentMode")==1 ? 1:2
+        autoAdviceEnabled=prefs.object(forKey:"autoAdviceEnabled") as? Bool ?? true
+        let s=prefs.double(forKey:"size");sizeFactor=s>0 ? CGFloat(s) : 1
+        follow=prefs.bool(forKey:"follow")
+        internetMemes=prefs.object(forKey:"internetMemes") as? Bool ?? true
+        if prefs.integer(forKey:"behaviorVersion")<3 {
+            layerMode=2
+            if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {
+                prefs.set(2,forKey:"layerMode");prefs.set(3,forKey:"behaviorVersion")
+            }
+        } else {layerMode=max(0,min(2,prefs.object(forKey:"layerMode") as? Int ?? 2))}
+        mudEnabled=prefs.object(forKey:"mudEnabled") as? Bool ?? true
+        honkEnabled=prefs.object(forKey:"honkEnabled") as? Bool ?? true
+        randomRemarksEnabled=prefs.object(forKey:"randomRemarksEnabled") as? Bool ?? true
+        autoMemesEnabled=prefs.object(forKey:"autoMemesEnabled") as? Bool ?? true
+        let scheduleStart=Date().timeIntervalSinceReferenceDate
+        nextAutoMeme=memeFrequency.next(after:scheduleStart)
+        nextTextAt=textFrequency.next(after:scheduleStart)
+        nextAdviceAt=adviceFrequency.next(after:scheduleStart)
+        _=hotkey.register()
+        prankEnabled=hotkey.registered && (prefs.object(forKey:"prankEnabled") as? Bool ?? true) && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")})
+        if prankEnabled {nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:45...100)}
+        setupMenu()
+        setupWindows()
+        if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {
+            GooseUpdater.shared.beforeAlert = { [weak self] in self?.closeInteractionMenu();self?.releaseCursor() }
+            GooseUpdater.shared.start()
+        }
+        aiPreviouslyAvailable=SystemLanguageModel.default.isAvailable
+        lastRemarkTime=Date().timeIntervalSinceReferenceDate
+        animation=Timer.scheduledTimer(withTimeInterval:1/60,repeats:true){[weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        checkTimer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in
+            MainActor.assumeIsolated { self?.check() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(screenSleep),name:NSWorkspace.screensDidSleepNotification,object:nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(screenSleep),name:NSWorkspace.sessionDidResignActiveNotification,object:nil)
+        if CommandLine.arguments.contains("--demo") { show(GooseBrain.fallback(demoContext,meme:true,spicy:true),duration:12) }
+        else if aiPreviouslyAvailable==false {
+            showLocal(GooseRemark(text:"Apple Intelligence недоступна. Пока я буду шутить локальными заготовками. Проверь настройки.",meme:false,source:"AI недоступна"),duration:12)
+        } else { show(GooseRemark(text:"Га! Я поселился здесь. Открой 🪿 в строке меню, чтобы включить наблюдение в настройках.",meme:false,source:"Наблюдение пока отключено"),duration:8) }
+    }
+    func makePanel(rect:CGRect)->GoosePanel {
+        let p=GoosePanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        p.isOpaque=false;p.backgroundColor = .clear;p.hasShadow=false
+        p.level = .floating
+        p.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
+        p.ignoresMouseEvents=true;p.hidesOnDeactivate=false;p.isReleasedWhenClosed=false
+        return p
+    }
+    func setupWindows() {
+        let frame=NSScreen.main?.visibleFrame ?? CGRect(x:0,y:0,width:1440,height:900)
+        position=P(frame.maxX-250,frame.minY+90);goal=position
+        let size=petSize
+        panel=makePanel(rect:CGRect(x:position.x-windowPad,y:position.y-windowPad,width:size.width+windowPad*2,height:size.height+windowPad*2))
+        petCanvas.frame=CGRect(origin:.zero,size:panel.frame.size);petCanvas.wantsLayer=true
+        petCanvas.layer?.backgroundColor=NSColor.clear.cgColor;petCanvas.layer?.isOpaque=false
+        goose.frame=CGRect(x:windowPad,y:windowPad,width:size.width,height:size.height)
+        petCanvas.addSubview(goose);panel.contentView=petCanvas;panel.orderFrontRegardless()
+        panel.mouseHandler={[weak self] event in self?.handleGooseDrag(event) ?? false}
+        bubble=makePanel(rect:CGRect(x:0,y:0,width:200,height:80));speechView.frame=CGRect(origin:.zero,size:bubble.frame.size);bubble.contentView=speechView
+        bubble.level = NSWindow.Level(rawValue:NSWindow.Level.floating.rawValue+1)
+        memePanel=makePanel(rect:CGRect(x:0,y:0,width:315,height:270))
+        memePanel.contentView=internetMemeView
+        memePanel.level = NSWindow.Level(rawValue:NSWindow.Level.floating.rawValue+1)
+        setupExtraEffects();setLayerNow(under:layerMode==1)
+        nextLayer=Date().timeIntervalSinceReferenceDate+Double.random(in:21...33)
+    }
+    func setupMenu() {
+        statusItem=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        statusItem.button?.title="🪿"
+        statusItem.button?.toolTip="Yet Another Goose"
+        let m=NSMenu();m.delegate=self;statusItem.menu=m;rebuildMenu(m)
+    }
+    func item(_ title:String,_ action:Selector?=nil,state:Bool?=nil,enabled:Bool=true,tag:Int=0)->NSMenuItem {
+        let i=NSMenuItem(title:title,action:action,keyEquivalent:"")
+        i.target=self;i.tag=tag;i.isEnabled=enabled
+        if let state { i.state=state ? .on : .off }
+        return i
+    }
+    func menuWillOpen(_ menu:NSMenu) {rebuildMenu(menu)}
+    func rebuildMenu(_ m:NSMenu) {
+        m.autoenablesItems=false;m.removeAllItems()
+        func add(_ title:String,_ action:Selector, _ icon:String, enabled:Bool=true) {
+            let i=item(title,action,enabled:enabled)
+            i.image=NSImage(systemSymbolName:icon,accessibilityDescription:nil)
+            m.addItem(i)
+        }
+        func section(_ title:String){m.addItem(.separator());m.addItem(item(title,enabled:false))}
+        add("Открыть настройки…",#selector(openSettings),"gearshape")
+        add("Поговорить с гусем…",#selector(openGooseChat),"bubble.left.and.bubble.right")
+        add("Проверить обновления",#selector(checkUpdatesNow),"arrow.triangle.2.circlepath")
+        section("Случайное · без анализа экрана")
+        add("Случайная шутка",#selector(demoNow),"bubble.left")
+        add("Случайная записка",#selector(enqueueNote),"note.text")
+        add("Случайный совет",#selector(enqueueRandomTip),"lightbulb")
+        add("Случайный мем",#selector(enqueueRandomMeme),"photo",enabled:internetMemes)
+        add("Случайный трендовый GIF",#selector(enqueueTrendingGIF),"sparkles.tv",enabled:internetMemes)
+        section("По контексту · "+(observationScope==0 ? "активное окно":"весь экран"))
+        add("Шутка по контексту",#selector(commentNow),"text.bubble",enabled:observing)
+        add("Мем по контексту",#selector(memeNow),"photo.on.rectangle",enabled:observing && internetMemes)
+        add("GIF по контексту",#selector(contextGIFNow),"play.rectangle",enabled:observing && internetMemes)
+        add("Совет по контексту",#selector(tipNow),"lightbulb",enabled:observing)
+        section("Гусь")
+        add("Га-га!",#selector(enqueueHonk),"speaker.wave.2")
+        add("Укради курсор",#selector(enqueueSteal),"cursorarrow.rays",enabled:prankEnabled)
+        if chaseAt != nil || pull != nil {add("Отпустить курсор",#selector(releaseCursor),"hand.raised")}
+        add(isNapping ? "Разбудить гуся" : "Пусть поспит",#selector(toggleNap),"moon.zzz")
+        add("Закрыть все принесённые окна",#selector(dismissMeme),"xmark.rectangle",enabled:!memeWindows.isEmpty || journey != nil)
+        add("Очередь и история (\(pendingActionsCount))",#selector(openQueue),"list.bullet")
+        m.addItem(.separator())
+        add(hidden ? "Показать гуся" : "Спрятать гуся",#selector(toggleHidden),hidden ? "eye":"eye.slash")
+        let exitItem=item("Выход",#selector(quit));exitItem.keyEquivalent="g";exitItem.keyEquivalentModifierMask=[.command];m.addItem(exitItem)
+    }
+    @objc func toggleObserve() {
+        if observing {pause(reason:"Наблюдение на паузе");return}
+        let alert=NSAlert()
+        alert.messageText=observationScope==0 ? "Разрешить гусю смотреть активное окно?" : "Разрешить гусю смотреть весь активный экран?"
+        alert.informativeText="Гусь делает отдельный снимок "+(observationScope==0 ? "только активного окна": "всего активного экрана, за исключением доступных для исключения приватных и системных окон")+" с указанной частотой, распознаёт текст на устройстве и передаёт обезличенный фрагмент локальной модели Apple Intelligence. Снимки и исходный текст не записываются на диск и не отправляются в сеть. Для медиа отправляются только общие заранее разрешённые слова поиска; история действий хранится в памяти до выхода. Обычные приложения и браузеры, включая страницы входа, доступны. Системные настройки, экран блокировки и системная авторизация исключаются; чувствительные поля, похожие на пароли и ключи, вырезаются перед обработкой, но фильтр не идеален. Можно остановить наблюдение из меню в любой момент."
+        alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
+        NSApp.activate(ignoringOtherApps:true)
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+        guard CGPreflightScreenCaptureAccess() else {
+            lastStatus="Нужно разрешение записи экрана"
+            show(GooseRemark(text:"Дай разрешение в Настройки → Конфиденциальность → Запись экрана. Потом перезапусти гуся.",meme:false,source:"Снимки не делаются"),duration:12)
+            return
+        }
+        NSApp.deactivate()
+        observing=true;generation+=1;statusItem.button?.title="🪿●";lastStatus="Наблюдение включено · локально";lastRemarkTime=Date().timeIntervalSinceReferenceDate
+        show(GooseRemark(text:observationScope==0 ? "Теперь я смотрю активное окно. Га!" : "Теперь я смотрю весь активный экран. Га!",meme:false,source:"Локальное наблюдение"),duration:6)
+    }
+    @objc func setObservationScope(_ sender:NSMenuItem){
+        let scope=sender.tag==1 ? 1:0
+        guard observationScope != scope else{return}
+        if scope==1 {
+            let alert=NSAlert();alert.messageText="Смотреть весь экран?"
+            alert.informativeText="Гусь будет анализировать все видимые приложения на текущем экране, а не только активное окно. Собственные и распознанные приватные/системные окна исключаются. Содержимое остаётся на Mac, OCR скрывает чувствительные строки, но автоматический фильтр не гарантирует полной приватности. Для конфиденциальной работы отключай наблюдение."
+            alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Оставить активное окно")
+            NSApp.activate(ignoringOtherApps:true)
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
+        }
+        generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
+        actionQueue.remove{ $0.action.requiresObservation }
+        lastContextHash=nil;lastContext=nil
+        observationScope=scope;prefs.set(scope,forKey:"observationScope")
+        lastStatus=observing ? (scope==0 ? "Активное окно · локально":"Весь экран · локально") : "Наблюдение выключено"
+    }
+    @objc func screenSleep() {prankEnabled=false;pause(reason:"Пауза: экран спит или сеанс неактивен");clearTracks();honkPlayer?.stop()}
+    func pause(reason:String) {
+        closeInteractionMenu();closeGooseChat();if activeTask != nil || journey != nil {recordResult("Приостановлено")}
+        actionQueue.clear();observing=false;generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
+        cancelDelivery();releaseCursor();endDrag();wakeNap();honkRemaining=0
+        lastContext=nil;lastContextHash=nil;lastStatus=reason
+        statusItem.button?.title="🪿";bubble.orderOut(nil);bubbleUntil=0;goose.carrying=false
+        if synth.isSpeaking {synth.stopSpeaking(at:.immediate)}
+    }
+    func enqueue(_ action:GooseAction,manual:Bool=true) {
+        actionQueue.push(action,manual:manual)
+    }
+    @objc func clearActionQueue(){actionQueue.clear()}
+    @objc func checkUpdatesNow(){GooseUpdater.shared.checkNow()}
+    @objc func enqueueRandomTip(){enqueue(.randomTip)}
+    @objc func toggleAutoAdvice(){autoAdviceEnabled.toggle();prefs.set(autoAdviceEnabled,forKey:"autoAdviceEnabled");nextAdviceAt=adviceFrequency.next(after:Date().timeIntervalSinceReferenceDate)}
+    @objc func setAdviceFrequency(_ sender:NSMenuItem){if let f=GooseFrequency(rawValue:sender.tag){adviceFrequency=f;prefs.set(f.rawValue,forKey:"adviceFrequency");nextAdviceAt=f.next(after:Date().timeIntervalSinceReferenceDate)}}
+    @objc func setSarcasmLevel(_ sender:NSMenuItem){sarcasmLevel=max(0,min(5,sender.tag));spicy=sarcasmLevel>=3;prefs.set(sarcasmLevel,forKey:"sarcasmLevel");prefs.set(spicy,forKey:"spicy")}
+    @objc func setJokeContentMode(_ sender:NSMenuItem){guard observing else{return};jokeContentMode=sender.tag==1 ? 1:2;prefs.set(jokeContentMode,forKey:"jokeContentMode");actionQueue.remove{!$0.manual && $0.action.family=="text"}}
+    @objc func setMemeContentMode(_ sender:NSMenuItem){guard observing else{return};memeContentMode=sender.tag==1 ? 1:2;prefs.set(memeContentMode,forKey:"memeContentMode");actionQueue.remove{!$0.manual && $0.action.family=="meme"}}
+    @objc func setAdviceContentMode(_ sender:NSMenuItem){guard observing else{return};adviceContentMode=sender.tag==1 ? 1:2;prefs.set(adviceContentMode,forKey:"adviceContentMode");actionQueue.remove{!$0.manual && $0.action.family=="advice"}}
+    @objc func commentNow(){enqueue(.comment)}
+    @objc func memeNow(){enqueue(.contextMeme)}
+    @objc func contextGIFNow(){enqueue(.contextGIF)}
+    @objc func tipNow(){enqueue(.tip)}
+    @objc func demoNow(){enqueue(.joke)}
+    @objc func demoMeme(){enqueue(.contextMeme)}
+    @objc func enqueueNote(){enqueue(.note)}
+    @objc func enqueueRandomMeme(){enqueue(.randomMeme)}
+    @objc func enqueueTrendingGIF(){enqueue(.trendingGIF)}
+    @objc func enqueueHonk(){enqueue(.honk)}
+    @objc func enqueueSteal(){enqueue(.steal)}
+
+    func dispatchNextAction(now:Double) {
+        guard !hidden,!actionBusy else{return}
+        while let e=actionQueue.pop() {
+            let a=e.action
+            if a.requiresObservation && !observing {continue}
+            if a.requiresInternet && !internetMemes {continue}
+            if !e.manual {
+                if a.family=="text" && !randomRemarksEnabled {continue}
+                if a.family=="advice" && !autoAdviceEnabled {continue}
+                if a.family=="meme" && !autoMemesEnabled {continue}
+                if a == .honk && !honkEnabled {continue}
+            }
+            recordAction(e)
+            switch a {
+            case .comment: requestRemark(forceMeme:false,manual:e.manual,repeatContext:true)
+            case .contextMeme: requestRemark(forceMeme:true,manual:e.manual,repeatContext:true)
+            case .contextGIF: requestRemark(forceMeme:true,manual:e.manual,repeatContext:true,preferGIF:true)
+            case .tip: requestRemark(forceMeme:false,manual:e.manual,tip:true,repeatContext:true)
+            case .randomTip: freeBanter(tip:true)
+            case .joke:
+                if e.manual && !SystemLanguageModel.default.isAvailable {
+                    recordResult("AI недоступна · локальная шутка")
+                    let r=randomRemark()
+                    showLocal(GooseRemark(text:"Apple Intelligence недоступна. "+r.text,meme:false,source:"AI недоступна"),duration:20)
+                }else{freeBanter()}
+            case .randomMeme: randomInternetMeme()
+            case .trendingGIF: randomGIF()
+            case .note: randomNote()
+            case .honk: triggerHonk(now:now,force:e.manual);recordResult("Га-га!")
+            case .steal:
+                guard prankEnabled,hotkey.registered else{recordResult("Захват выключен");continue}
+                // Let the mouse leave the menu or its current click. Queue
+                // stays blocked until the chase ends or the attempt expires.
+                manualPrank=true;manualPrankExpires=now+8
+                nextPrank=now+(e.manual ? 1.5:0)
+                applyLayer(forceFront:true)
+            case .nap:
+                recordResult("Отдых")
+                if actualUnder {applyLayer(forceFront:true);actionQueue.push(.nap,manual:e.manual)}
+                else {startNap(now:now)}
+            case .aiNotice:
+                recordResult("Apple Intelligence недоступна")
+                showLocal(GooseRemark(text:"Apple Intelligence недоступна. Использую локальные заготовки.",meme:false,source:"AI недоступна"),duration:12)
+            }
+            return
+        }
+    }
+    func freeBanter(tip:Bool=false) {
+        guard !hidden,!isNapping,journey==nil,activeTask==nil else{return}
+        lastRemarkTime=Date().timeIntervalSinceReferenceDate
+        guard SystemLanguageModel.default.isAvailable else {
+            let r=tip ? GooseRemark(text:"Совет гуся: сделай короткий перерыв, расправь крылья и вернись к одному конкретному делу.",meme:false,source:"Локальный совет") : randomRemark()
+            recordResult(r.source)
+            show(r);return
+        }
+        let nonce=generation
+        activeStarted=Date().timeIntervalSinceReferenceDate
+        let theme=["bread crumbs and mischief","being a self-important goose","absurd desktop chaos","a goose pretending to supervise work","unearned confidence","taking a ridiculous break"].randomElement()!
+        activeTask=Task{[weak self] in
+            guard let self else{return}
+            let fake=ScreenContext(app:"Desktop goose",title:tip ? "Free tip (no screen context)":"Free joke (no screen context)",text:(tip ? "Make a practical, helpful goose tip about healthy routines or focus.":"Make a mischievous random goose joke about "+theme)+". Nothing about the user's actual screen or activity is known.")
+            let r=await GooseBrain.generate(context:fake,forceMeme:false,spicy:self.spicy,russian:true,tip:tip,sarcasmLevel:self.sarcasmLevel+1,role:self.gooseRole)
+            guard self.generation==nonce,!Task.isCancelled else{return}
+            self.activeTask=nil
+            self.memeCategory="general computer use"
+            let fresh=tip || r.source.contains("Apple Intelligence") ? r:self.randomRemark()
+            self.recordResult(fresh.source)
+            self.show(GooseRemark(text:fresh.text,meme:false,source:fresh.source))
+        }
+    }
+    func demo(forceMeme:Bool){
+        guard activeTask == nil else{return}
+        let nonce=generation
+        activeStarted=Date().timeIntervalSinceReferenceDate
+        activeTask=Task { [weak self] in
+            guard let self else{return}
+            let r=await GooseBrain.generate(context:self.demoContext,forceMeme:forceMeme,spicy:self.spicy,russian:true)
+            guard self.generation==nonce,!Task.isCancelled else{return}
+            self.activeTask=nil;self.lastSource=r.source;self.show(r)
+        }
+    }
+    func check() {
+        let now=Date().timeIntervalSinceReferenceDate
+        if activeTask != nil && now-activeStarted>45 {
+            generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false
+            lastStatus="Обработка превысила 45 секунд";recordResult("Тайм-аут")
+            showLocal(GooseRemark(text:"Не успел додумать. Перехожу к следующему делу!",meme:false,source:"Локальный тайм-аут"),duration:8)
+        }
+        guard !hidden else{return}
+        if observing && !CGPreflightScreenCaptureAccess() {pause(reason:"Пауза: разрешение записи экрана отозвано");return}
+        let available=SystemLanguageModel.default.isAvailable
+        if aiPreviouslyAvailable != available {
+            aiPreviouslyAvailable=available
+            if !available {enqueue(.aiNotice,manual:false)}
+        }
+        if isNapping {return} // absolutely no spontaneous work while asleep
+        if manualPrank && now>=manualPrankExpires {releaseCursor()}
+        var due:[(Double,GooseAction)]=[]
+        if randomRemarksEnabled && now>=nextTextAt {
+            let context=Self.choosesContext(jokeContentMode,observing:observing,roll:Double.random(in:0..<1))
+            due.append((nextTextAt,context ? .comment:.joke));nextTextAt=textFrequency.next(after:now)
+        }
+        if autoMemesEnabled && internetMemes && now>=nextAutoMeme {
+            let context=Self.choosesContext(memeContentMode,observing:observing,roll:Double.random(in:0..<1))
+            let gif=Bool.random()
+            due.append((nextAutoMeme,context ? (gif ? .contextGIF:.contextMeme):(gif ? .trendingGIF:.randomMeme)));scheduleAutoMeme(now:now)
+        }
+        if autoAdviceEnabled && now>=nextAdviceAt {
+            let context=Self.choosesContext(adviceContentMode,observing:observing,roll:Double.random(in:0..<1))
+            due.append((nextAdviceAt,context ? .tip:.randomTip));nextAdviceAt=adviceFrequency.next(after:now)
+        }
+        if honkEnabled && now>=nextHonk {
+            due.append((nextHonk,.honk));nextHonk=now+Double.random(in:20...55)
+        }
+        if prankEnabled && !manualPrank && chaseAt==nil && pull==nil && now>=nextPrank {
+            due.append((nextPrank,.steal));nextPrank=now+Double.random(in:55...115)
+        }
+        if now>=nextNap && !follow {
+            due.append((nextNap,.nap));nextNap=now+Double.random(in:180...420)
+        }
+        for (_,a) in due.sorted(by:{$0.0<$1.0}) {enqueue(a,manual:false)}
+        dispatchNextAction(now:now)
+    }
+    func requestRemark(forceMeme:Bool,manual:Bool,tip:Bool=false,repeatContext:Bool=false,preferGIF:Bool=false) {
+        guard observing,activeTask==nil,!hidden,journey==nil,pull==nil,chaseAt==nil,dragOffset==nil else{return}
+        guard !isNapping else{return}
+        lastRemarkTime=Date().timeIntervalSinceReferenceDate
+        lastContext=nil
+        let nonce=generation
+        activeStarted=Date().timeIntervalSinceReferenceDate
+        if manual,NSWorkspace.shared.frontmostApplication?.processIdentifier==ProcessInfo.processInfo.processIdentifier {NSApp.deactivate()}
+        contextThinking=true
+        if actualUnder {applyLayer(forceFront:true)}
+        activeTask=Task{ [weak self] in
+            guard let self else{return}
+            if manual {try? await Task.sleep(for:.milliseconds(220))}
+            guard self.observing,self.generation==nonce,!Task.isCancelled else{return}
+            let (observed,window)=await self.observer.snapshot(fullDisplay:self.observationScope==1)
+
+            guard self.observing,self.generation==nonce,!Task.isCancelled else{return}
+            switch observed {
+            case .privateWindow:
+                self.lastStatus="Приватное окно · пропущено";self.lastContextHash=nil;self.recordResult("Приватное окно · пропущено")
+                if manual {self.show(GooseRemark(text:"Это системное окно. Гусь не подглядывает.",meme:false,source:"Приватность"),duration:5)}
+            case .unavailable(let reason):
+                self.lastStatus=reason;self.recordResult("Контекст недоступен")
+                if manual {self.show(GooseRemark(text:reason,meme:false,source:"Нет захвата экрана"),duration:5)}
+            case .context(let context):
+                self.lastStatus=self.observationScope==1 ? "Весь экран · локально" : "Активное окно · локально"
+                let hash=(context.app+"\n"+context.title+"\n"+context.text).hashValue
+                if manual || repeatContext || hash != self.lastContextHash {
+                    self.lastContextHash=hash
+                    let r=await GooseBrain.generate(context:context,forceMeme:forceMeme,spicy:self.spicy,russian:true,tip:tip,sarcasmLevel:self.sarcasmLevel+1,role:self.gooseRole)
+                    guard self.observing,self.generation==nonce,!Task.isCancelled else{return}
+                    if let window,await self.observer.isCurrent(window),self.observing,self.generation==nonce,!Task.isCancelled {
+                        self.lastSource=r.source
+                        self.memeCategory=r.category
+                        self.recordResult(r.source,context:r.contextSummary)
+                        let matched=GooseRemark(text:r.text,meme:forceMeme,source:r.source,contextSummary:r.contextSummary,searchTerms:r.searchTerms,category:r.category)
+                        if preferGIF {self.beginDelivery(matched,category:self.memeCategory,preferGIF:true)}
+                        else {self.show(matched)}
+                    } else {self.recordResult("Окно сменилось · результат пропущен")}
+                }
+            }
+            guard self.generation==nonce else{return}
+            self.activeTask=nil;self.contextThinking=false;self.nextLayer=Date().timeIntervalSinceReferenceDate+20
+
+        }
+    }
+    func show(_ r:GooseRemark,duration:Double=20) {
+        if hidden{return}
+        if r.meme {beginDelivery(r,category:r.category,withNote:!internetMemes);return}
+        // Most actual jokes arrive as persistent native notes. Status and
+        // permission messages remain immediate balloons.
+        let joke=r.source.contains("Apple Intelligence") || r.source=="Свободная реплика" || r.source=="Локальная шутка"
+        if joke && Double.random(in:0..<1)<0.80 && journey==nil {
+            beginDelivery(r,category:"general computer use",withNote:true);return
+        }
+        showLocal(r,duration:duration)
+    }
+    func showLocal(_ r:GooseRemark,duration:Double=20) {
+        if hidden{return}
+        // All speech, including offline fallback memes, is an unlabeled balloon.
+        speechView.text=r.text
+        let size=SpeechBubbleView.sizeFor(r.text)
+        bubble.setContentSize(size);speechView.frame=CGRect(origin:.zero,size:size)
+        bubbleUntil=Date().timeIntervalSinceReferenceDate+max(duration, min(38, 12+Double(r.text.count)*0.10))
+        goose.carrying=false;bubble.alphaValue=0
+        placeBubble()
+        if layerTransition==nil{bubble.orderFrontRegardless()}
+        NSAnimationContext.runAnimationGroup {ctx in ctx.duration=0.17;bubble.animator().alphaValue=1}
+        speak(r)
+    }
+    func speak(_ r:GooseRemark) {
+        if sound {
+            synth.stopSpeaking(at:.immediate)
+            let voice=AVSpeechUtterance(string:r.text)
+            let ru=r.text.unicodeScalars.contains{ $0.value >= 0x0400 && $0.value <= 0x04FF }
+            voice.voice=AVSpeechSynthesisVoice(language:ru ? "ru-RU" : "en-US")
+            voice.rate=0.49;voice.pitchMultiplier=1.15
+            synth.speak(voice)
+        }
+    }
+    func placeBubble() {
+        let now=Date().timeIntervalSinceReferenceDate
+        if now-lastBubblePlacement<0.032{return}
+        lastBubblePlacement=now
+        let frame=screenFor(position).visibleFrame
+        let local=goose.beakAnchor
+        let anchor=P(position.x+local.x,position.y+local.y+9*sizeFactor)
+        let w=bubble.frame.width,h=bubble.frame.height
+        var x=anchor.x-(goose.facing>0 ? 23 : w-23)
+        x=min(max(x,frame.minX+5),frame.maxX-w-5)
+        let below=anchor.y+h>frame.maxY-6
+        var y=below ? anchor.y-h : anchor.y
+        y=min(max(y,frame.minY+4),frame.maxY-h-4)
+        speechView.tailX=anchor.x-x
+        speechView.tailAtTop=below
+        speechView.needsDisplay=true
+        if hypot(bubble.frame.minX-x,bubble.frame.minY-y)>0.45 {bubble.setFrameOrigin(P(x,y))}
+    }
+    func screenFor(_ p:CGPoint)->NSScreen {
+        NSScreen.screens.first(where:{$0.frame.contains(p)}) ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+    func clampGoal(_ p:CGPoint,screen:NSScreen)->CGPoint {
+        let f=screen.visibleFrame
+        return P(min(max(p.x,f.minX+10),max(f.minX+10,f.maxX-petSize.width-10)),
+                 min(max(p.y,f.minY+7),max(f.minY+7,f.maxY-petSize.height-7)))
+    }
+    static func gaitDelta(distance:CGFloat,width:CGFloat)->CGFloat {
+        // About 10% faster than the old normal gait; a larger real stride
+        // replaces the short, overly-fast v0.6 stepping cycle.
+        max(0,distance) / max(12,width*0.18) * .pi
+    }
+    static func cadence(distance:CGFloat,width:CGFloat,dt:Double)->CGFloat {
+        guard dt>0,width>0,distance>0 else{return 0}
+        let normalized=distance/CGFloat(dt)*144/width
+        let rate:CGFloat
+        if normalized<=82 {rate=normalized*9.9/82}
+        else if normalized<=125 {rate=9.9+(normalized-82)*3.3/43}
+        else {rate=min(20,13.2+(normalized-125)*0.07)}
+        return rate*CGFloat(dt)
+    }
+    func advanceGait(distance:CGFloat,dt:Double=1/60,backward:Bool=false) {
+        let delta=Self.cadence(distance:distance,width:144*sizeFactor,dt:dt)
+        goose.updateStride(distance:distance,phaseDelta:delta)
+        goose.phase += delta*(backward ? -1:1)
+    }
+    func scheduleAutoMeme(now:Double) {nextAutoMeme=memeFrequency.next(after:now)}
+    @objc func toggleAutoMemes(){
+        autoMemesEnabled.toggle();prefs.set(autoMemesEnabled,forKey:"autoMemesEnabled");scheduleAutoMeme(now:Date().timeIntervalSinceReferenceDate)
+    }
+    @objc func randomNote(){
+        guard !hidden,!isNapping,journey==nil,activeTask==nil else{return}
+        beginDelivery(randomRemark(),category:"general computer use",withNote:true)
+    }
+    func tick() {
+        if hidden{return}
+        let now=Date().timeIntervalSinceReferenceDate,elapsed=now-lastTime,dt=min(0.045,max(0.001,elapsed));lastTime=now
+        if fpsProbe {frameIntervals.append(elapsed)}
+        if isNapping && now>=sleepUntil {wakeNap()}
+        let mouse=NSEvent.mouseLocation
+        let previous=position
+        if now>bubbleUntil,bubble.isVisible{bubble.orderOut(nil)}
+        updateHonk(now:now)
+        goose.thinking=contextThinking && journey==nil && pull==nil && chaseAt==nil && !actualUnder
+        goose.lookHeading=nil;goose.lookElevation=0
+        if isNapping {
+            goose.walking=false;goose.phase+=dt*1.7;goose.syncPose()
+            updateTracks(now:now,from:previous);updateFX(now:now);updateDragHit(mouse:mouse);return
+        }
+        if interactionMenuVisible {
+            goal=position;walkingSpeed=0;goose.walking=false;goose.syncPose()
+            updateFX(now:now);updateDragHit(mouse:mouse);return
+        }
+        reactToMouse(now:now,dt:dt,mouse:mouse)
+        defer { updateFX(now:now);updateDragHit(mouse:mouse) }
+        if let offset=dragOffset {
+            if NSEvent.pressedMouseButtons & 1 == 0 {endDrag()}
+            else {
+                let target=P(mouse.x-offset.x,mouse.y-offset.y)
+                let delta=P(target.x-position.x,target.y-position.y)
+                let moved=P(mouse.x-lastLiftMouse.x,mouse.y-lastLiftMouse.y)
+                if hypot(moved.x,moved.y)>1.8 {
+                    liftedDirection=atan2(moved.y,moved.x);lastLiftMotion=now;nextLiftGlance=now+0.8
+                } else if now>=nextLiftGlance {
+                    liftedDirection=(Bool.random() ? CGFloat.random(in:-CGFloat.pi...CGFloat.pi) : nil)
+                    nextLiftGlance=now+Double.random(in:0.9...2.8)
+                }
+                lastLiftMouse=mouse
+                goose.liftLookHeading=liftedDirection
+                goose.dragTilt=max(-0.3,min(0.3,delta.x/100))
+                position=P(position.x+delta.x*0.45,position.y+delta.y*0.45)
+                goal=position;goose.phase+=dt*12;goose.walking=false;goose.lifted=true
+                placeGoose();goose.syncPose()
+                if bubble.isVisible{placeBubble()}
+                return
+            }
+        }
+        if specialTick(now:now,dt:dt,mouse:mouse) {
+            placeGoose();goose.syncPose()
+            updateTracks(now:now,from:previous)
+            if bubble.isVisible{placeBubble()}
+            return
+        }
+        if !NSScreen.screens.contains(where:{$0.frame.contains(position)}){position=clampGoal(mouse,screen:screenFor(mouse))}
+        if goose.thinking && !returningHome {goal=position}
+        else if now<fleeUntil || returningHome { /* keep destination */ }
+        else if follow {
+            if followHome==nil {followHome=position}
+            goal=clampGoal(P(mouse.x-petSize.width*0.75,mouse.y-petSize.height*0.46),screen:screenFor(mouse))
+        } else if now>nextMove {
+            let f=screenFor(position).visibleFrame
+            let proposed=P(position.x+CGFloat.random(in:-310...310),position.y+CGFloat.random(in:-220...220))
+            goal=clampGoal(proposed,screen:screenFor(P(f.midX,f.midY)))
+            nextMove=now+Double.random(in:3...8)
+        }
+        let dx=goal.x-position.x,dy=goal.y-position.y,d=hypot(dx,dy)
+        let walking=d>3
+        if returningHome && !walking {returningHome=false;nextMove=now+3}
+        if walking {
+            // Some quick scampering bursts instead of a monotonous walk.
+            let desired:CGFloat=now<fleeUntil ? 220 : follow ? min(225,90+d*0.9) : (d>140 ? 132 : 86)
+            let targetSpeed=min(desired,max(14,d*5.5))
+            walkingSpeed+=(targetSpeed-walkingSpeed)*(1-exp(-CGFloat(dt)*9))
+            let step=min(d,walkingSpeed*dt)
+            position=P(position.x+dx/d*step,position.y+dy/d*step)
+            if abs(dx)>3{goose.facing=dx>0 ? 1 : -1}
+            goose.screenHeading=atan2(dy,dx)
+            advanceGait(distance:step,dt:dt)
+        } else {
+            walkingSpeed*=exp(-CGFloat(dt)*9)
+            goose.phase += dt*2
+            let head=goose.headAnchor
+            let mx=mouse.x-position.x-head.x,my=mouse.y-position.y-head.y
+            if hypot(mx,my)<390*sizeFactor {
+                goose.lookHeading=atan2(my,mx)
+                goose.lookElevation=max(-0.38,min(0.36,my/max(90*sizeFactor,hypot(mx,my))*0.40))
+            }
+        }
+        goose.walking=walking
+        if now>nextBlink{blinkUntil=now+0.13;nextBlink=now+Double.random(in:2...6)}
+        goose.blinking=now<blinkUntil
+        placeGoose();goose.syncPose()
+        updateTracks(now:now,from:previous)
+        if bubble.isVisible{placeBubble()}
+    }
+    func placeGoose(){
+        // Move only the layer inside a padded transparent window every frame.
+        // Reposition the expensive WindowServer surface only occasionally.
+        var offset=P(position.x-panel.frame.minX,position.y-panel.frame.minY)
+        if abs(offset.x-windowPad)>windowPad*0.72 || abs(offset.y-windowPad)>windowPad*0.72 {
+            panel.setFrameOrigin(P(position.x-windowPad,position.y-windowPad))
+            offset=P(position.x-panel.frame.minX,position.y-panel.frame.minY)
+        }
+        if hypot(goose.frame.minX-offset.x,goose.frame.minY-offset.y)>0.12 {
+            goose.setFrameOrigin(offset)
+        }
+    }
+    func startNap(now:Double){
+        guard !hidden,journey==nil,pull==nil,chaseAt==nil,activeTask==nil,dragOffset==nil,layerTransition==nil else{return}
+        sleepUntil=now+Double.random(in:30...300);goose.sleeping=true;goose.walking=false
+        goal=position;walkingSpeed=0;honkRemaining=0;honkUntil=0;goose.honk=0;honkPlayer?.stop()
+        bubble.orderOut(nil);bubbleUntil=0
+    }
+    func wakeNap(){
+        guard isNapping else{return}
+        let now=Date().timeIntervalSinceReferenceDate
+        sleepUntil=0;goose.sleeping=false;nextNap=now+Double.random(in:180...420)
+        nextHonk=now+20;nextMove=now+1;nextPrank=max(nextPrank,now+20)
+        nextTextAt=max(nextTextAt,now+4);nextAutoMeme=max(nextAutoMeme,now+6);nextAdviceAt=max(nextAdviceAt,now+8)
+    }
+    @objc func toggleNap(){
+        if isNapping {wakeNap()}
+        else {enqueue(.nap)}
+    }
+    @objc func toggleFollow(){wakeNap()
+        follow.toggle();prefs.set(follow,forKey:"follow")
+        if follow {followHome=position;returningHome=false}
+        else if let home=followHome {goal=clampGoal(home,screen:screenFor(home));returningHome=true;followHome=nil}
+    }
+    func updateDragHit(mouse:CGPoint) {
+        guard panel != nil else{return}
+        if fpsProbe {panel.ignoresMouseEvents=true;return}
+        if dragOffset != nil {panel.ignoresMouseEvents=false;return}
+        let now=Date().timeIntervalSinceReferenceDate
+        let local=P(mouse.x-position.x,mouse.y-position.y)
+        let eligible = !hidden && !actualUnder && layerTransition==nil && journey==nil && pull==nil && chaseAt==nil
+        guard eligible,goose.bounds.contains(local) else{
+            if !panel.ignoresMouseEvents {panel.ignoresMouseEvents=true};lastHitPoint=nil;return
+        }
+        if now-lastHitTime<0.06{return}
+        if let old=lastHitPoint,hypot(old.x-local.x,old.y-local.y)<1.5,now-lastHitTime<0.12{return}
+        lastHitPoint=local;lastHitTime=now
+        let ignores = !goose.containsAnimal(local)
+        if panel.ignoresMouseEvents != ignores {panel.ignoresMouseEvents=ignores}
+    }
+    func handleGooseDrag(_ event:NSEvent)->Bool {
+        switch event.type {
+        case .rightMouseDown:
+            let mouse=NSEvent.mouseLocation
+            guard goose.containsAnimal(P(mouse.x-position.x,mouse.y-position.y)) else{return false}
+            endDrag();releaseCursor();openInteractionMenu(at:mouse);return true
+        case .leftMouseDown:
+            if event.clickCount==2 && goose.containsAnimal(P(NSEvent.mouseLocation.x-position.x,NSEvent.mouseLocation.y-position.y)) {endDrag();releaseCursor();openGooseChat();return true}
+            return beginDrag(mouse:NSEvent.mouseLocation)
+        case .leftMouseDragged:return dragOffset != nil
+        case .leftMouseUp:
+            guard dragOffset != nil else{return false};endDrag();return true
+        default:return false
+        }
+    }
+    func beginDrag(mouse:CGPoint)->Bool {
+        guard !panel.ignoresMouseEvents,dragOffset==nil,journey==nil,pull==nil else{return false}
+        guard goose.containsAnimal(P(mouse.x-position.x,mouse.y-position.y)) else{return false}
+        wakeNap();releaseCursor();dragOffset=P(mouse.x-position.x,mouse.y-position.y);dragLast=mouse
+        lastLiftMouse=mouse;liftedDirection=nil;nextLiftGlance=Date().timeIntervalSinceReferenceDate+0.7
+        goose.lifted=true;goose.walking=false;goal=position;returningHome=false;return true
+    }
+    func endDrag(){
+        guard dragOffset != nil else{return}
+        dragOffset=nil;goose.lifted=false;goose.dragTilt=0;goose.liftLookHeading=nil
+        if panel != nil {position=clampGoal(position,screen:screenFor(position));goal=position}
+        nextMove=Date().timeIntervalSinceReferenceDate+2;nextLayer=Date().timeIntervalSinceReferenceDate+16
+    }
+    @objc func toggleSound(){sound.toggle();prefs.set(sound,forKey:"voice");if !sound{synth.stopSpeaking(at:.immediate)}}
+    @objc func toggleSpicy(){spicy.toggle();prefs.set(spicy,forKey:"spicy")}
+    @objc func setTextFrequency(_ s:NSMenuItem){if let f=GooseFrequency(rawValue:s.tag){textFrequency=f;prefs.set(f.rawValue,forKey:"textFrequency");nextTextAt=f.next(after:Date().timeIntervalSinceReferenceDate)}}
+    @objc func setMemeFrequency(_ s:NSMenuItem){if let f=GooseFrequency(rawValue:s.tag){memeFrequency=f;prefs.set(f.rawValue,forKey:"memeFrequency");scheduleAutoMeme(now:Date().timeIntervalSinceReferenceDate)}}
+    @objc func setSize(_ s:NSMenuItem){
+        cancelDelivery();releaseCursor()
+        sizeFactor=CGFloat(s.tag)/100;prefs.set(Double(sizeFactor),forKey:"size")
+        panel.setContentSize(NSSize(width:petSize.width+windowPad*2,height:petSize.height+windowPad*2))
+        goose.setFrameSize(petSize);goose.setFrameOrigin(P(windowPad,windowPad))
+        panel.setFrameOrigin(P(position.x-windowPad,position.y-windowPad))
+        position=clampGoal(position,screen:screenFor(position));goal=position;placeGoose()
+    }
+    @objc func toggleHidden(){
+        hidden.toggle()
+        if hidden {pause(reason:"Гусь спрятан · наблюдение выключено");clearTracks();fxPanel?.orderOut(nil);honkPlayer?.stop();panel.orderOut(nil)}
+        else {panel.orderFrontRegardless();lastTime=Date().timeIntervalSinceReferenceDate}
+    }
+    @objc func openScreenSettings(){
+        if let u=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"){ NSWorkspace.shared.open(u) }
+    }
+    @objc func privacy(){
+        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Контекст анализируется локально. Интернет используется для публичных шаблонов Imgflip, GIF GIPHY и проверки подписанных релизов GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История действий хранится только в памяти. Без API-ключей, сохранения снимков, аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
+        a.addButton(withTitle:"Понятно");NSApp.activate(ignoringOtherApps:true);a.runModal()
+    }
+    @objc func quit(){pause(reason:"Выход");NSApp.terminate(nil)}
+    func applicationWillTerminate(_ n:Notification){GooseUpdater.shared.stop();closeInteractionMenu();closeGooseChat();animation?.invalidate();checkTimer?.invalidate();activeTask?.cancel();memeTask?.cancel();hotkey.unregister();releaseCursor();clearTracks();honkPlayer?.stop();synth.stopSpeaking(at:.immediate)}
+}
+
+@main struct Entry {
+    @MainActor static func main() {
+        if GooseUpdater.handleRelaunchIfNeeded() {return}
+        let app=NSApplication.shared
+        if CommandLine.arguments.contains("--probe-cursor-api") {
+            app.setActivationPolicy(.prohibited)
+            // Same location only: tests Quartz availability without moving the user's cursor.
+            let success=CGEvent(source:nil).map{ CGWarpMouseCursorPosition($0.location) == .success } ?? false
+            try? ("CURSOR_API_"+(success ? "OK" : "UNAVAILABLE")).write(to:URL(fileURLWithPath:"/tmp/context-goose-cursor-api-result.txt"),atomically:true,encoding:.utf8)
+            return
+        }
+        if CommandLine.arguments.contains("--probe-3d") {
+            app.setActivationPolicy(.accessory)
+            let view=Goose3DView(frame:CGRect(x:0,y:0,width:500,height:400))
+            view.walking=true;view.phase=0.6;view.syncPose()
+            let result:String
+            if let image=view.previewImage(size:CGSize(width:500,height:400)),let tiff=image.tiffRepresentation,
+               let rep=NSBitmapImageRep(data:tiff),let png=rep.representation(using:.png,properties:[:]) {
+                try? png.write(to:URL(fileURLWithPath:"/tmp/context-goose-3d.png"))
+                result="3D_RENDER_OK: "+String(describing:image.size)
+            } else {result="3D_RENDER_ERROR"}
+            try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-3d-result.txt"),atomically:true,encoding:.utf8)
+            return
+        }
+        if CommandLine.arguments.contains("--probe-v10") {
+            let delegate=GooseApp();app.delegate=delegate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.6){
+                delegate.animation?.invalidate();delegate.checkTimer?.invalidate()
+                delegate.setLayerNow(under:false);delegate.layerTransition=nil
+                delegate.openGooseChat()
+                let chat=delegate.gooseChatIsVisible && delegate.chatInProgress && delegate.actionBusy
+                delegate.enqueue(.tip);delegate.enqueue(.contextGIF)
+                let queue=delegate.queuePreview.count==2 && delegate.queuePreview.first?.isManual==true
+                delegate.dispatchNextAction(now:Date().timeIntervalSinceReferenceDate)
+                let blocked=delegate.pendingActionsCount==2
+                delegate.closeGooseChat()
+                let closed = !delegate.gooseChatIsVisible && !delegate.chatInProgress
+                delegate.openInteractionMenu(at:delegate.position)
+                let radial=delegate.interactionMenuVisible && delegate.actionBusy && GooseInteractionController.fixtureChecks()
+                delegate.closeInteractionMenu()
+                let radialClosed = !delegate.interactionMenuVisible
+                delegate.clearActionQueue()
+                let entry=GooseActionQueue.Entry(action:.contextGIF,manual:true)
+                delegate.recordAction(entry);delegate.recordResult("Test",context:"Разработка ПО",terms:["coding","goose"])
+                let history=delegate.historyPreview.first?.searchTerms==["coding","goose"]
+                delegate.clearActionHistory()
+                let role=GooseChatModel.instructions(sarcasm:5,role:"PHP specialist").contains("PHP specialist")
+                let ok=chat && closed && queue && blocked && history && role && radial && radialClosed && GooseChatModel.fixtureChecks()
+                let result="V10_\(ok ? "OK":"FAIL"): chat=\(chat), closed=\(closed), queue=\(queue), blocked=\(blocked), history=\(history), role=\(role), radial=\(radial), radialClosed=\(radialClosed)"
+                try? result.write(to:URL(fileURLWithPath:"/tmp/goose-v10-native.txt"),atomically:true,encoding:.utf8)
+                app.terminate(nil)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-v09") {
+            let delegate=GooseApp();app.delegate=delegate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.6){
+                delegate.animation?.invalidate();delegate.checkTimer?.invalidate()
+                delegate.setLayerNow(under:false);delegate.layerTransition=nil
+                let g=delegate.goose
+                g.screenHeading=0;g.walking=false
+                for _ in 0..<100{g.syncPose()}
+                let originalYaw=g.currentYaw
+                g.lookHeading=1.14
+                for _ in 0..<35{g.syncPose()}
+                let wide=g.isTrackingHead
+                g.lookHeading = .pi
+                for _ in 0..<35{g.syncPose()}
+                let rear = !g.isTrackingHead
+                g.lookHeading=nil;g.lifted=true;g.liftLookHeading=0
+                for _ in 0..<40{g.syncPose()}
+                let left=g.beakAnchor
+                g.liftLookHeading = -1.4
+                for _ in 0..<40{g.syncPose()}
+                let right=g.beakAnchor
+                let glances=hypot(right.x-left.x,right.y-left.y)>2 && abs(originalYaw-g.currentYaw)<0.002
+                g.lifted=false
+                delegate.startNap(now:Date().timeIntervalSinceReferenceDate)
+                let napTime=delegate.sleepUntil-Date().timeIntervalSinceReferenceDate
+                delegate.enqueue(.randomMeme,manual:false);delegate.enqueue(.note)
+                delegate.dispatchNextAction(now:Date().timeIntervalSinceReferenceDate)
+                let silent=delegate.isNapping && delegate.journey==nil && delegate.pendingActionsCount==2
+                delegate.wakeNap();delegate.dispatchNextAction(now:Date().timeIntervalSinceReferenceDate)
+                let priority=delegate.journey?.note==true && delegate.pendingActionsCount==1 && delegate.actionQueue.entries.first?.action == .randomMeme
+                delegate.cancelDelivery();delegate.layerTransition=nil
+                delegate.activeTask=Task{try? await Task.sleep(for:.milliseconds(900))}
+                delegate.enqueue(.honk)
+                let before=delegate.pendingActionsCount
+                delegate.dispatchNextAction(now:Date().timeIntervalSinceReferenceDate)
+                let busy=delegate.pendingActionsCount==before && delegate.honkRemaining==0
+                delegate.activeTask?.cancel();delegate.activeTask=nil;delegate.clearActionQueue()
+                let m=NSMenu();delegate.rebuildMenu(m)
+                let menu=m.items.map{$0.title}
+                let properMenu=menu.contains("Открыть настройки…") && menu.contains("Случайная шутка") && menu.contains("Шутка по контексту") && !menu.contains(where:{$0.contains("100–800") || $0.contains("Частота")})
+                let pass=wide && rear && glances && silent && priority && busy && properMenu && napTime>=29.9 && napTime<=300
+                let result="V09_\(pass ? "OK":"FAIL"): neck=\(wide), rear=\(rear), lifted gaze=\(glances), silent nap=\(silent), manual priority=\(priority), busy queue=\(busy), menu=\(properMenu), nap=\(napTime)"
+                try? result.write(to:URL(fileURLWithPath:"/tmp/goose-v09-native.txt"),atomically:true,encoding:.utf8)
+                app.terminate(nil)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-v08") {
+            let delegate=GooseApp();app.delegate=delegate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5){
+                let g=delegate.goose
+                delegate.animation?.invalidate();delegate.checkTimer?.invalidate()
+                g.screenHeading=0;g.walking=false
+                for _ in 0..<100 {g.syncPose()}
+                let initial=g.currentYaw
+                g.lookHeading = .pi
+                for _ in 0..<25{g.syncPose()}
+                let rear = !g.isTrackingHead && abs(initial-g.currentYaw)<0.002
+                g.lookHeading=0
+                for _ in 0..<25{g.syncPose()}
+                let near=g.isTrackingHead
+                g.lookHeading=nil;g.lifted=true
+                for _ in 0..<55{g.syncPose()}
+                let lift=abs(initial-g.currentYaw)<0.002
+                @MainActor func snap(_ name:String)->Bool {
+                    guard let i=g.previewImage(size:CGSize(width:500,height:400)),let d=i.tiffRepresentation,
+                          let r=NSBitmapImageRep(data:d),let png=r.representation(using:.png,properties:[:]) else{return false}
+                    try? png.write(to:URL(fileURLWithPath:"/tmp/context-goose-v08-"+name+".png"))
+                    return true
+                }
+                let raised=snap("lift")
+                g.lifted=false
+                delegate.layerMode=0;delegate.actualUnder=false;delegate.layerTransition=nil;delegate.goose.burrow=0
+                delegate.nextLayer=Double.greatestFiniteMagnitude;delegate.nextMove=Double.greatestFiniteMagnitude
+                delegate.nextHonk=Double.greatestFiniteMagnitude;delegate.nextPrank=Double.greatestFiniteMagnitude
+                delegate.nextNap=Double.greatestFiniteMagnitude;delegate.startNap(now:Date().timeIntervalSinceReferenceDate)
+                let duration=delegate.sleepUntil-Date().timeIntervalSinceReferenceDate
+                for _ in 0..<90{g.syncPose()}
+                let nap=g.sleepAmount>0.98 && duration>=29.9 && duration<=300 && snap("sleep")
+                delegate.wakeNap()
+                for _ in 0..<90{g.syncPose()}
+                g.screenHeading=CGFloat.pi*0.75
+                for _ in 0..<100{g.syncPose()}
+                let other=snap("turn")
+                delegate.bubble.orderOut(nil);delegate.bubbleUntil=0
+                delegate.fpsProbe=true;delegate.nextHonk=Double.greatestFiniteMagnitude
+                delegate.nextPrank=Double.greatestFiniteMagnitude;delegate.nextNap=Double.greatestFiniteMagnitude
+                delegate.follow=false;delegate.nextMove=Double.greatestFiniteMagnitude;delegate.returningHome=false
+                delegate.goal=delegate.clampGoal(P(delegate.position.x-650,delegate.position.y+110),screen:delegate.screenFor(delegate.position))
+                delegate.lastTime=Date().timeIntervalSinceReferenceDate
+                delegate.animation=Timer.scheduledTimer(withTimeInterval:1/60,repeats:true){_ in MainActor.assumeIsolated{delegate.tick()}}
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.6){
+                    delegate.frameIntervals=[];g.startFrameMeter()
+                    DispatchQueue.main.asyncAfter(deadline:.now()+5){
+                        let intervals=delegate.frameIntervals.sorted(),times=g.stopFrameMeter()
+                        let renderFPS=times.count>1 ? Double(times.count-1)/(times.last!-times.first!):0
+                        let simulationFPS=Double(intervals.count)/max(0.001,intervals.reduce(0,+))
+                        let p95=intervals.isEmpty ? 0:intervals[min(intervals.count-1,Int(Double(intervals.count)*0.95))]*1000
+                        let ok=near && rear && lift && raised && nap && other && renderFPS>25 && simulationFPS>40
+                        let result=String(format:"V08_%@: rear=%@ gaze=%@ head-only=%@ sleep=%@ duration=%.1fs; rendered %.1f FPS, simulation %.1f Hz, p95 %.2f ms, frames=%d",ok ? "OK":"FAIL",String(rear),String(near),String(lift),String(nap),duration,renderFPS,simulationFPS,p95,times.count)
+                        try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v08-result.txt"),atomically:true,encoding:.utf8)
+                        app.terminate(nil)
+                    }
+                }
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-v07") {
+            let delegate=GooseApp();app.delegate=delegate
+            var nativeID:ObjectIdentifier?,seenNative=false,bones=false,liftShadow=false,rendered=false,ocr=false,ocrDone=false
+            let start=Date().timeIntervalSinceReferenceDate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5){
+                let g=delegate.goose
+                bones=g.legHierarchyOK
+                let before=g.shadowState
+                g.lifted=true
+                for _ in 0..<60{g.phase+=0.02;g.syncPose()}
+                let after=g.shadowState
+                liftShadow=after.0<before.0 && after.1>before.1 && after.2>before.2
+                if let img=g.previewImage(size:CGSize(width:500,height:400)),let tiff=img.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff),let data=rep.representation(using:.png,properties:[:]){
+                    try? data.write(to:URL(fileURLWithPath:"/tmp/context-goose-v07-lift.png"));rendered=true
+                }
+                g.lifted=false
+                let picture=NSImage(size:CGSize(width:900,height:600),flipped:false){r in
+                    NSColor.white.setFill();NSBezierPath(rect:r).fill()
+                    let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.boldSystemFont(ofSize:38),.foregroundColor:NSColor.black]
+                    ("PERIPHERAL HEADER" as NSString).draw(at:P(40,530),withAttributes:attrs)
+                    ("CENTER PIZZA MENU" as NSString).draw(at:P(240,285),withAttributes:attrs)
+                    return true
+                }
+                if let cg=picture.cgImage(forProposedRect:nil,context:nil,hints:nil) {
+                    Task{ @MainActor in
+                        let text=await Task.detached(priority:.utility){ScreenObserver.analyzeImage(cg).lowercased()}.value
+                        ocr=text.contains("center pizza menu") && text.contains("peripheral header") && (text.range(of:"center")?.lowerBound ?? text.endIndex)<(text.range(of:"peripheral")?.lowerBound ?? text.startIndex)
+                        ocrDone=true
+                    }
+                }else{ocrDone=true}
+                delegate.randomNote()
+            }
+            Timer.scheduledTimer(withTimeInterval:0.10,repeats:true){timer in Task{@MainActor in
+                if delegate.journey?.phase == .returning,let w=delegate.carriedWindow {
+                    nativeID=ObjectIdentifier(w)
+                    seenNative=w.styleMask.contains([.titled,.closable,.resizable]) && w.standardWindowButton(.closeButton) != nil
+                }
+                if (ocrDone && seenNative && delegate.journey==nil) || Date().timeIntervalSinceReferenceDate-start>35 {
+                    let same=delegate.memeWindows.last.map{ObjectIdentifier($0)==nativeID && !$0.ignoresMouseEvents && $0.level == .normal} ?? false
+                    let ok=bones && liftShadow && rendered && ocr && seenNative && same
+                    let result="V07_"+(ok ? "OK":"FAIL")+": leg rig="+String(bones)+", lifted shadow="+String(liftShadow)+", render="+String(rendered)+", center OCR="+String(ocr)+", native during carry="+String(seenNative)+", same window dropped="+String(same)
+                    try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v07-result.txt"),atomically:true,encoding:.utf8)
+                    timer.invalidate();app.terminate(nil)
+                }
+            }}
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-top50") {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                let provider=MemeProvider()
+                do {
+                    let asset=try await provider.fetchTrending()
+                    let result="TOP100_\(provider.trendingCount==100 && asset.isAnimated ? "OK":"PARTIAL"): ranked=\(provider.trendingCount), GIF=\(asset.isAnimated), "+asset.name
+                    try? result.write(to:URL(fileURLWithPath:"/tmp/goose-v09-top50.txt"),atomically:true,encoding:.utf8)
+                }catch{
+                    try? ("TOP100_FAIL ranked=\(provider.trendingCount)").write(to:URL(fileURLWithPath:"/tmp/goose-v09-top50.txt"),atomically:true,encoding:.utf8)
+                }
+                exit(0)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-context-gif") {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                var result=""
+                do {
+                    let a=try await MemeProvider().fetchTrending(category:"food ordering")
+                    result="CONTEXT_GIF_"+(a.isAnimated ? "OK":"FAIL")+": "+a.name
+                }catch{result="CONTEXT_GIF_UNAVAILABLE: "+String(describing:error)}
+                try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v07-context-gif.txt"),atomically:true,encoding:.utf8)
+                exit(0)
+            };app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-v06") {
+            let delegate=GooseApp();app.delegate=delegate
+            var phases=Set<String>();var mudOK=false;var parodyOK=false
+            var noteOK=false;var autoStarted=false
+            let start=Date().timeIntervalSinceReferenceDate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5){
+                delegate.setLayerNow(under:false);delegate.layerTransition=nil;delegate.goose.burrow=0
+                let now=Date().timeIntervalSinceReferenceDate
+                delegate.forceMudUntil=now+5;delegate.mudEnabled=true;delegate.muddySteps=0;delegate.nextMud=now+500
+                delegate.goose.walking=true
+                let old=delegate.position
+                for i in 1...12 {
+                    let prev=delegate.position;delegate.position=P(old.x-CGFloat(i)*10,old.y)
+                    delegate.advanceGait(distance:10);delegate.goose.syncPose()
+                    delegate.updateTracks(now:now+Double(i)*0.04,from:prev)
+                }
+                mudOK=delegate.tracks.count>=8 && delegate.tracks.first!.born<delegate.tracks.last!.born
+                delegate.position=old;delegate.goal=old;delegate.goose.walking=false;delegate.forceMudUntil=0
+                let img=NSImage(size:CGSize(width:240,height:160),flipped:false){r in NSColor.systemGreen.setFill();NSBezierPath(rect:r).fill();return true}
+                let asset=MemeAsset(image:img,name:"Drake Hotline Bling",sourceURL:URL(string:"https://i.imgflip.com/30b1gx.jpg")!)
+                parodyOK=delegate.gooseParody(for:asset)?.components(separatedBy:"\n").count==2
+                delegate.randomNote()
+            }
+            Timer.scheduledTimer(withTimeInterval:0.12,repeats:true){timer in Task{@MainActor in
+                if let phase=delegate.journey?.phase{phases.insert(String(describing:phase))}
+                if !noteOK,delegate.journey==nil,let v=delegate.memeWindows.last?.contentView as? InternetMemeView,v.textOnly {
+                    noteOK=delegate.memeWindows.last?.isVisible==true && phases.count==3
+                    delegate.autoMemesEnabled=true;delegate.internetMemes=true;delegate.nextAutoMeme=0;delegate.layerTransition=nil;delegate.check()
+                    autoStarted=delegate.journey != nil && delegate.nextAutoMeme>Date().timeIntervalSinceReferenceDate
+                    delegate.cancelDelivery()
+                }
+                if (noteOK && autoStarted) || Date().timeIntervalSinceReferenceDate-start>22 {
+                    let ok=mudOK && parodyOK && noteOK && autoStarted
+                    let result="V06_"+(ok ? "OK":"FAIL")+": forced trail="+String(mudOK)+", parody="+String(parodyOK)+", text note="+String(noteOK)+", automatic meme="+String(autoStarted)+", stages="+phases.sorted().joined(separator:",")
+                    try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v06-result.txt"),atomically:true,encoding:.utf8)
+                    timer.invalidate();app.terminate(nil)
+                }
+            }}
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-gif") {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                var result=""
+                do {
+                    let a=try await MemeProvider().fetchTrending()
+                    let v=InternetMemeView(frame:CGRect(x:0,y:0,width:315,height:300));v.asset=a;v.caption="Трендовый GIF";v.layout()
+                    let ok=a.isAnimated && a.sourceName=="GIPHY" && v.subviews.contains(where:{($0 as? NSImageView)?.animates==true})
+                    result="GIF_"+(ok ? "OK":"FAIL")+": "+a.name+" | "+String(a.animatedData?.count ?? 0)+" bytes; animated view="+String(ok)
+                }catch {result="GIF_UNAVAILABLE: "+String(describing:error)}
+                try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v05-gif.txt"),atomically:true,encoding:.utf8)
+                exit(0)
+            };app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-permissions") {
+            let result="Screen capture permission: "+String(CGPreflightScreenCaptureAccess())
+            try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v05-permission.txt"),atomically:true,encoding:.utf8)
+            return
+        }
+        if CommandLine.arguments.contains("--probe-v05") {
+            let delegate=GooseApp();app.delegate=delegate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.7){
+                delegate.setLayerNow(under:false)
+                delegate.layerTransition=nil;delegate.goose.burrow=0;delegate.goose.syncPose()
+                var hits:[CGPoint]=[]
+                for x in stride(from:8.0,to:delegate.goose.bounds.width,by:8) {
+                    for y in stride(from:8.0,to:delegate.goose.bounds.height,by:8) {
+                        let pt=P(x,y);if delegate.goose.containsAnimal(pt){hits.append(pt)}
+                    }
+                }
+                let outside = !delegate.goose.containsAnimal(P(-1,-1)) && !delegate.goose.containsAnimal(P(1,1))
+                let testPoint=hits.first.map{P(delegate.position.x+$0.x,delegate.position.y+$0.y)}
+                if let testPoint{delegate.updateDragHit(mouse:testPoint)}
+                let started=testPoint.map{delegate.beginDrag(mouse:$0)} ?? false
+                let held=delegate.dragOffset != nil && delegate.goose.lifted
+                delegate.endDrag()
+                let released=delegate.dragOffset==nil && !delegate.goose.lifted
+                let now=Date().timeIntervalSinceReferenceDate
+                delegate.triggerHonk(now:now,force:true)
+                let first=delegate.honkUntil-now>=0.84 && delegate.honkRemaining>=1
+                let next=delegate.honkUntil+0.16
+                delegate.updateHonk(now:next)
+                let second=delegate.honkStart==next && delegate.honkUntil>next
+                let ok=hits.count>5 && outside && started && held && released && first && second
+                let result="V05_"+(ok ? "OK":"FAIL")+": hit pixels="+String(hits.count)+", outside="+String(outside)+", drag="+String(started && held && released)+", honk series="+String(first && second)
+                try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v05-result.txt"),atomically:true,encoding:.utf8)
+                app.terminate(nil)
+            };app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-v04") {
+            // Use synthetic images and motion only. No actual cursor warp,
+            // user window capture, network calls, or screen recording.
+            let delegate=GooseApp();app.delegate=delegate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.4){
+                let image=NSImage(size:CGSize(width:260,height:160),flipped:false){r in
+                    NSColor.systemGreen.setFill();NSBezierPath(rect:r).fill();return true
+                }
+                let asset=MemeAsset(image:image,name:"Synthetic test",sourceURL:URL(string:"https://i.imgflip.com/30b1gx.jpg")!)
+                let r=GooseRemark(text:"Проверка нативного окна",meme:true,source:"test")
+                let rect=CGRect(x:180,y:150,width:315,height:240)
+                for _ in 0..<16{delegate.presentNativeMeme(asset,r,frame:rect,show:false)}
+                let oldest=delegate.memeWindows.first
+                delegate.presentNativeMeme(asset,r,frame:rect,show:false)
+                let cap=delegate.memeWindows.count==16 && !delegate.memeWindows.contains(where:{$0===oldest})
+                let w=delegate.memeWindows.last!
+                let chrome=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].allSatisfy{w.standardWindowButton($0) != nil}
+                let native=w.styleMask.contains(.resizable) && !w.ignoresMouseEvents && w.level == .normal
+                w.setContentSize(CGSize(width:420,height:330))
+                let resized=w.contentView?.bounds.width==420
+                w.close()
+                let removed=delegate.memeWindows.count==15
+                delegate.dismissMeme()
+                let cleared=delegate.memeWindows.isEmpty
+                let sm=delegate.goose
+                sm.screenHeading=0;sm.walking=false;sm.lookHeading=nil
+                for _ in 0..<60{sm.syncPose()}
+                let anchor=sm.beakAnchor
+                sm.lookHeading=1.25
+                for _ in 0..<30{sm.syncPose()}
+                let look=hypot(sm.beakAnchor.x-anchor.x,sm.beakAnchor.y-anchor.y)>1
+                sm.thinking=true
+                delegate.contextThinking=true;delegate.goose.honk=0.9
+                delegate.heartStart=Date().timeIntervalSinceReferenceDate-0.4
+                delegate.updateFX(now:Date().timeIntervalSinceReferenceDate)
+                let effects=delegate.fxPanel.isVisible && delegate.fxPanel.ignoresMouseEvents
+                let ok=cap && chrome && native && resized && removed && cleared && look && effects
+                let result="V04_"+(ok ? "OK":"FAIL")+": cap="+String(cap)+", chrome="+String(chrome)+", native="+String(native)+", resized="+String(resized)+", removed="+String(removed)+", cleared="+String(cleared)+", look="+String(look)+", effects="+String(effects)
+                try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-v04-result.txt"),atomically:true,encoding:.utf8)
+                app.terminate(nil)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-antics") {
+            let delegate=GooseApp();app.delegate=delegate
+            var seenDown=false,seenUnder=false,seenUp=false,seenHonk=false,seenTracks=false
+            var nextStage=0
+            let start=Date().timeIntervalSinceReferenceDate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.35){
+                delegate.layerMode=1;delegate.applyLayer()
+            }
+            Timer.scheduledTimer(withTimeInterval:0.05,repeats:true){timer in
+                Task{@MainActor in
+                    let elapsed=Date().timeIntervalSinceReferenceDate-start
+                    if delegate.goose.burrow>0.3 {seenDown=true}
+                    if delegate.actualUnder {seenUnder=true}
+                    if seenUnder,delegate.layerTransition==nil,nextStage==0 {
+                        nextStage=1;delegate.layerMode=0;delegate.applyLayer()
+                    }
+                    if nextStage==1,!delegate.actualUnder,delegate.layerTransition==nil {
+                        seenUp=true;nextStage=2;delegate.triggerHonk(now:Date().timeIntervalSinceReferenceDate,force:true)
+                        delegate.nextMud=0;delegate.muddySteps=5
+                        let frame=delegate.screenFor(delegate.position).visibleFrame
+                        let next=delegate.position.x>frame.midX ? delegate.position.x-180 : delegate.position.x+180
+                        delegate.goal=delegate.clampGoal(P(next,delegate.position.y+35),screen:delegate.screenFor(delegate.position))
+                        delegate.nextMove=Date().timeIntervalSinceReferenceDate+10
+                    }
+                    if delegate.goose.honk>0.1{seenHonk=true}
+                    if !delegate.tracks.isEmpty{seenTracks=true}
+                    if (seenDown && seenUnder && seenUp && seenHonk && seenTracks) || elapsed>7 {
+                        let urls=["honk","quack"].compactMap{Bundle.main.url(forResource:$0,withExtension:"wav")}
+                        let soundOK=urls.count==2 && urls.allSatisfy{((try? AVAudioPlayer(contentsOf:$0))?.duration ?? 0)>0.2}
+                        let ok=seenDown && seenUnder && seenUp && seenHonk && seenTracks && soundOK
+                        let result="ANTICS_"+(ok ? "OK" : "FAIL")+": burrow="+String(seenDown)+", under="+String(seenUnder)+", emerged="+String(seenUp)+", honk="+String(seenHonk)+", tracks="+String(seenTracks)+", wav="+String(soundOK)
+                        try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-antics-result.txt"),atomically:true,encoding:.utf8)
+                        timer.invalidate();app.terminate(nil)
+                    }
+                }
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-delivery") {
+            let delegate=GooseApp();app.delegate=delegate
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.7){
+                delegate.internetMemes=true;delegate.randomInternetMeme()
+            }
+            var stageSet=Set<String>()
+            let start=Date().timeIntervalSinceReferenceDate
+            Timer.scheduledTimer(withTimeInterval:0.15,repeats:true){timer in
+                Task{@MainActor in
+                    if let phase=delegate.journey?.phase {stageSet.insert(String(describing:phase))}
+                    let done=delegate.journey==nil && delegate.memeWindows.last?.isVisible==true
+                    if done || Date().timeIntervalSinceReferenceDate-start>25 {
+                        let ok=done && stageSet.contains("outbound") && stageSet.contains("waiting") && stageSet.contains("returning")
+                        let result="DELIVERY_"+(ok ? "OK" : "FAIL")+": stages "+stageSet.sorted().joined(separator:",")+", image card visible="+String(delegate.memeWindows.last?.isVisible==true)
+                        try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-delivery-result.txt"),atomically:true,encoding:.utf8)
+                        timer.invalidate();app.terminate(nil)
+                    }
+                }
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-meme") {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                var result=""
+                do {
+                    let a=try await MemeProvider().fetch(category:"food ordering")
+                    result="MEME_OK: "+a.name+" | "+a.sourceURL.absoluteString+" | "+String(describing:a.image.size)
+                    let view=InternetMemeView(frame:CGRect(x:0,y:0,width:315,height:300))
+                    view.asset=a;view.caption="Гусь нашёл мем в интернете.";view.aiSource="Демо"
+                    view.frame.size=view.preferredSize()
+                    if let r=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                        view.cacheDisplay(in:view.bounds,to:r)
+                        try? r.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:"/tmp/context-goose-internet-meme.png"))
+                    }
+                } catch {result="MEME_ERROR: "+String(describing:error)}
+                try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-meme-result.txt"),atomically:true,encoding:.utf8)
+                exit(0)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-model") {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                var result="\(GooseBrain.availabilityText()); Russian=\(GooseBrain.supportsRussian())"
+                do {
+                    let s=LanguageModelSession(model:SystemLanguageModel.default,instructions:"You are a friendly goose. Reply in English with one short joke.")
+                    let r=try await s.respond(to:"A person looks at a pizza menu. Say a playful one-sentence joke.",options:GenerationOptions(temperature:0.7,maximumResponseTokens:100))
+                    result+="\nMODEL_OK: "+r.content
+                    try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-app-model-result.txt"),atomically:true,encoding:.utf8)
+                    let tr=await LanguageAvailability().status(from:Locale.Language(identifier:"en"),to:Locale.Language(identifier:"ru"))
+                    result+="\nTranslation EN-RU: "+String(describing:tr)
+                    try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-app-model-result.txt"),atomically:true,encoding:.utf8)
+                    let remark=await GooseBrain.generate(context:ScreenContext(app:"Browser",title:"Пицца и доставка",text:"Пицца, корзина, доставка еды"),forceMeme:true,spicy:true,russian:true)
+                    result+="\nAPP_GENERATION: "+remark.source+" | "+remark.text
+                    try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-app-model-result.txt"),atomically:true,encoding:.utf8)
+                    if let image=NSImage(contentsOfFile:"/tmp/context-goose-meme.png"),
+                        let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil) {
+                        let request=VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages=["ru-RU","en-US"]
+                        do {
+                            try VNImageRequestHandler(cgImage:cg).perform([request])
+                            let recognized=(request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:" ").lowercased()
+                            result+="\nOCR_SYNTHETIC: "+(recognized.contains("пицц") || recognized.contains("заказыва") ? "PASS" : "NO MATCH")
+                        } catch {result+="\nOCR_SYNTHETIC: ERROR"}
+                    }
+                } catch { result+="\nMODEL_ERROR: "+String(reflecting:error) }
+                try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-app-model-result.txt"),atomically:true,encoding:.utf8)
+                exit(0)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--smoke-ui") {
+            let delegate=GooseApp()
+            app.delegate=delegate
+            // Launch the real menu/overlay entry point; no screen observation.
+            DispatchQueue.main.asyncAfter(deadline:.now()+2) {
+                let visible=delegate.panel?.isVisible==true
+                let saved=delegate.layerMode
+                delegate.layerMode=1;delegate.setLayerNow(under:true)
+                let under=delegate.panel.level.rawValue < NSWindow.Level.normal.rawValue
+                delegate.layerMode=0;delegate.setLayerNow(under:false)
+                let over=delegate.panel.level.rawValue > NSWindow.Level.normal.rawValue
+                delegate.layerMode=saved;delegate.setLayerNow(under:saved==1)
+                let ok=visible && delegate.panel?.ignoresMouseEvents==true && delegate.statusItem?.button != nil && !delegate.observing && delegate.hotkey.registered && under && over
+                let result=ok ? "UI_OK: overlay visible, click-through, menu available, observation paused, global Cmd+G registered, layer above/below verified" : "UI_FAIL"
+                try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-ui-result.txt"),atomically:true,encoding:.utf8)
+                app.terminate(nil)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--self-test") {
+            // No real screen content, permission request, or overlay. Synthetic test only.
+            var checks=0
+            func ensure(_ v:Bool,_ s:String){checks+=1;if !v{fputs("FAIL: \(s)\n",stderr);exit(1)}}
+            ensure(!GooseBrain.shouldSkip(bundle:"com.apple.mail",title:"Inbox"),"ordinary app allowed")
+            ensure(!GooseBrain.shouldSkip(bundle:"browser",title:"Sign in"),"sign-in title allowed")
+            ensure(!GooseBrain.shouldSkip(bundle:"browser",title:"Site",text:"Password:"),"do not skip browser")
+            ensure(!GooseBrain.shouldSkip(bundle:"browser",title:"Pizza menu"),"normal window")
+            ensure(!GooseBrain.sanitize("example@example.com").contains("@"),"email redaction")
+            ensure(GooseBrain.normalize("MEME|A funny goose",forceMeme:false,source:"test")?.meme==true,"meme parsing")
+            ensure(GooseBrain.normalize("SAY|A funny goose",forceMeme:false,source:"test")?.meme==false,"say parsing")
+            ensure(GooseBrain.normalize("",forceMeme:false,source:"test")==nil,"empty generation")
+            ensure(GooseBrain.fallback(ScreenContext(app:"browser",title:"Pizza",text:"delivery"),meme:true,spicy:true).meme,"fallback")
+            ensure(GooseBrain.sanitize(String(repeating:"a",count:2000),max:100).count<=100,"context bound")
+            ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Заказать пиццу",text:"доставка"))=="food ordering","Russian category")
+            ensure(GooseBrain.containsCyrillic("привет") && !GooseBrain.containsCyrillic("hello"),"locale detection")
+            ensure(MemeProvider.safeImageURL("https://i.imgflip.com/30b1gx.jpg") != nil,"validated CDN")
+            ensure(MemeProvider.safeImageURL("https://example.com/30b1gx.jpg")==nil,"foreign host rejected")
+            ensure(MemeProvider.safeImageURL("https://i.imgflip.com/file.jpg?secret=1")==nil,"query rejected")
+            let j=MemeJourney.make(screen:CGRect(x:0,y:0,width:1200,height:900),position:P(90,150),goose:CGSize(width:180,height:145),remark:GooseRemark(text:"demo",meme:true,source:"test"),now:0)
+            ensure(j.side == -1 && j.exit.x < -180,"goose exits past edge")
+            let dest=j.destination(goose:CGSize(width:180,height:145),card:CGSize(width:315,height:280))
+            ensure(j.cardOrigin(position:dest,goose:CGSize(width:180,height:145),card:CGSize(width:315,height:280)).x>=0,"card visible on return")
+            let pull=PullPlan.create(at:P(200,400),in:CGRect(x:0,y:0,width:1000,height:800),time:10)
+            ensure(pull.point(at:10)==pull.origin && pull.point(at:16)==pull.end,"bounded pull interpolation")
+            ensure(hypot(pull.end.x-pull.origin.x,pull.end.y-pull.origin.y)<=800.01 && pull.duration>=1 && pull.duration<=5,"bounded distance and duration")
+            ensure(GooseApp.quartzTarget(currentApp:P(100,100),currentQuartz:P(100,700),target:P(110,130))==P(110,670),"quartz coordinates")
+            let b=BurrowTransition(under:true,start:10)
+            ensure(b.depth(10)==0 && b.depth(10.44)>0.99 && b.depth(11)==0,"burrow curve")
+            ensure(SpeechBubbleView.sizeFor("Hello").width>=112,"speech bubble sizing")
+            ensure(SpeechBubbleView.sizeFor(String(repeating:"word ",count:40)).width<=254,"speech bubble width")
+            ensure(j.route.count>=2 && j.route.last==j.exit,"scamper waypoints")
+            ensure(pull.point(at:10+pull.duration+0.01)==pull.end,"pull reaches full destination")
+            ensure(GooseGesture.reaction(roll:0.1,prank:true) == .grab,"teasing grab")
+            ensure(GooseGesture.reaction(roll:0.1,prank:false) != .grab,"grab opt in")
+            ensure(GooseGesture.reaction(roll:0.45,prank:true) == .flee,"teasing flee")
+            ensure(GooseGesture.reaction(roll:0.95,prank:true) == .hearts,"teasing hearts")
+            var gesture=GooseGesture()
+            _=gesture.sample(now:0,mouse:P(0,0),near:true)
+            var triggered=false
+            for i in 1...12 {if gesture.sample(now:Double(i)/60,mouse:P(CGFloat(i%2)*35,0),near:true){triggered=true}}
+            ensure(triggered,"quick nearby movement")
+            ensure(!gesture.sample(now:6,mouse:P(900,0),near:false),"no distant trigger")
+            let windows:[[String:Any]]=[
+                [kCGWindowOwnerPID as String:2,kCGWindowLayer as String:0,kCGWindowNumber as String:4],
+                [kCGWindowOwnerPID as String:1,kCGWindowLayer as String:5,kCGWindowNumber as String:5],
+                [kCGWindowOwnerPID as String:1,kCGWindowLayer as String:0,kCGWindowNumber as String:7],
+                [kCGWindowOwnerPID as String:1,kCGWindowLayer as String:0,kCGWindowNumber as String:8]]
+            ensure(ScreenObserver.frontNormalWindow(pid:1,windows:windows)?.id==7,"active window exact ID and front-to-back")
+            ensure(ScreenObserver.frontNormalWindow(pid:3,windows:windows)==nil,"no fallback to unrelated window")
+            let small:[String:Any]=[kCGWindowOwnerPID as String:1,kCGWindowLayer as String:0,kCGWindowNumber as String:3,kCGWindowBounds as String:["Width":1,"Height":1]]
+            ensure(ScreenObserver.frontNormalWindow(pid:1,windows:[small]+windows)?.id==7,"Chrome helper window ignored")
+            ensure(!GooseBrain.shouldSkip(bundle:"com.google.Chrome",title:"Pizza menu",text:"Sign in"),"normal Chrome navigation allowed")
+            ensure(!GooseBrain.shouldSkip(bundle:"com.google.Chrome",title:"Sign in"),"Chrome login title allowed")
+            ensure(GooseBrain.shouldSkip(bundle:"com.apple.systempreferences",title:"Settings"),"system settings excluded")
+            ensure(GooseBrain.shouldSkip(bundle:"com.google.Chrome",title:"Settings - Google Chrome"),"browser settings excluded")
+            ensure(!GooseBrain.sanitize("Password:\nsecret123\nPizza menu").contains("secret123"),"credential field redacted")
+            ensure((9.5...10.5).contains(GooseApp.gaitDelta(distance:82,width:144)),"restored natural cadence plus 10 percent")
+            ensure(GooseApp.gaitDelta(distance:0,width:144)==0,"no sliding gait when stationary")
+            ensure(MemeProvider.safeGIFURL("https://media2.giphy.com/media/ABC123/200.gif") != nil,"GIPHY public media URL")
+            ensure(MemeProvider.safeGIFURL("https://evil.giphy.com/media/ABC123/200.gif")==nil,"reject non-media host")
+            ensure(MemeProvider.safeGIFURL("https://media2.giphy.com/media/ABC123/200.gif?x=1")==nil,"reject query")
+            let html=#"<img class="giphy-gif-img " src="https://media2.giphy.com/media/ABC123/200.gif" alt="Happy dog GIF"/>"#
+            ensure(MemeProvider.publicTrendingGIFs(html).count==1,"public GIF markup parser")
+            ensure(MemeProvider.publicTrendingGIFs(html.replacingOccurrences(of:"Happy dog",with:"Nude")).isEmpty,"skip inappropriate metadata")
+            for _ in 0..<20 {let plan=PullPlan.create(at:P(200,400),in:CGRect(x:0,y:0,width:1000,height:800),time:10);ensure((1...5).contains(plan.duration),"pull duration range")}
+            ensure(GooseFrequency.chaos.range==10...30 && GooseFrequency.calm.range==600...1800,"frequency endpoints")
+            ensure(GooseFrequency.frequent.range==30...90 && GooseFrequency.moderate.range==45...240 && GooseFrequency.rare.range==120...480 && GooseFrequency.quiet.range==300...900,"frequency ranges")
+            ensure(GooseApp.cadence(distance:420,width:144,dt:1.0/60)<=0.334,"no animation alias at fast speed")
+            ensure(MemeProvider.gifFeed(category:"food ordering").path=="/explore/food","fixed contextual GIF route")
+            ensure(MemeProvider.gifFeed(category:"secret personal context").path=="/trending-gifs","unrecognized context not sent")
+            let plans=(0..<30).map{_ in PullPlan.create(at:P(500,400),in:CGRect(x:0,y:0,width:1800,height:1000),time:10)}
+            ensure(plans.allSatisfy{p in let distance=hypot(p.end.x-p.origin.x,p.end.y-p.origin.y);return distance>=99.99 && distance<=800.01 && abs(p.duration-max(1,min(5,Double(distance/160))))<0.001},"distance-based bounded pull")
+            ensure(Goose3DView.canTrack(relative:2.45,wasTracking:true) && !Goose3DView.canTrack(relative:2.45,wasTracking:false),"gaze hysteresis")
+            ensure(!Goose3DView.canTrack(relative:.pi,wasTracking:true),"rear gaze stops")
+            ensure(GooseGesture.reaction(roll:0.30,prank:true) != .grab,"nearby grab reduced")
+            var q=GooseActionQueue()
+            q.push(.comment,manual:false);q.push(.randomMeme,manual:false);q.push(.joke,manual:false)
+            ensure(q.count==2,"coalesce timed text")
+            q.push(.note,manual:true);q.push(.trendingGIF,manual:true)
+            ensure(q.pop()?.action == .note && q.pop()?.action == .trendingGIF,"manual FIFO precedes timed")
+            ensure(q.pop()?.action == .comment && q.pop()?.action == .randomMeme && q.isEmpty,"timed FIFO preserved")
+            ensure(Goose3DView.canTrack(relative:1.70,wasTracking:false),"extended neck gaze arc")
+            let rows=(0..<120).map{["https://giphy.com/gifs/goose-ABC"+String($0),"Goose"]}
+            ensure(PublicTrendingPage.ranked(rows).count==100,"first 100 unique public ranking")
+            ensure(PublicTrendingPage.ranked(rows).first?.0.absoluteString.hasSuffix("ABC0/200.gif")==true,"rank order preserved")
+            ensure(PublicTrendingPage.id(link:"https://evil.example/gifs/ABC12")==nil,"reject foreign ranking URL")
+            ensure(ScreenObserver.WindowIdentity(pid:5,id:7).displayID==nil,"default window scope")
+            ensure(ScreenObserver.WindowIdentity(pid:5,id:7,displayID:9).displayID==9,"explicit display identity")
+            ensure(!GooseApp.choosesContext(1,observing:false,roll:0) && GooseApp.choosesContext(1,observing:true,roll:1),"context-only gated")
+            ensure(GooseApp.choosesContext(2,observing:true,roll:0.2) && !GooseApp.choosesContext(2,observing:true,roll:0.9),"mixed scheduling")
+            q.push(.tip,manual:false);q.push(.comment,manual:false);q.push(.randomTip,manual:false)
+            ensure(q.count==2,"independent advice queue")
+            print("PASS \(checks)/\(checks); \(GooseBrain.availabilityText())")
+            return
+        }
+        if CommandLine.arguments.contains("--probe-caption") {
+            app.setActivationPolicy(.prohibited)
+            let canvas=NSImage(size:NSSize(width:680,height:360),flipped:false){rect in
+                NSColor(calibratedRed:0.65,green:0.80,blue:0.85,alpha:1).setFill();rect.fill();return true
+            }
+            let view=InternetMemeView(frame:CGRect(x:0,y:0,width:690,height:410))
+            view.asset=MemeAsset(image:canvas,name:"Synthetic",sourceURL:URL(string:"https://i.imgflip.com/test.jpg")!)
+            view.parody=true;view.caption="ПЯТЬ МИНУТ БЕЗ ХАОСА\nНЕ СЕГОДНЯ"
+            if let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds){
+                view.cacheDisplay(in:view.bounds,to:rep)
+                try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:"/tmp/goose-v10-caption.png"))
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--render-preview") {
+            app.setActivationPolicy(.prohibited)
+            let view=GooseView(frame:CGRect(x:0,y:0,width:540,height:435));view.walking=true;view.phase=0.4
+            let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
+            view.cacheDisplay(in:view.bounds,to:rep)
+            let dest=URL(fileURLWithPath:"/tmp/context-goose-preview.png")
+            try! rep.representation(using:.png,properties:[:])!.write(to:dest)
+            let note=RemarkView(frame:CGRect(x:0,y:0,width:304,height:178))
+            note.remark=GooseRemark(text:"Ты заказываешь пиццу? Одобряю стратегию округления.",meme:true,source:"Демо · без доступа к экрану")
+            let r=note.bitmapImageRepForCachingDisplay(in:note.bounds)!
+            note.cacheDisplay(in:note.bounds,to:r)
+            try! r.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"/tmp/context-goose-meme.png"))
+            let sample="Я не мешаю. Просто распределяю хаос."
+            let speech=SpeechBubbleView(frame:CGRect(origin:.zero,size:SpeechBubbleView.sizeFor(sample)));speech.text=sample;speech.tailX=23
+            if let bitmap=speech.bitmapImageRepForCachingDisplay(in:speech.bounds) {
+                speech.cacheDisplay(in:speech.bounds,to:bitmap)
+                try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:"/tmp/context-goose-speech.png"))
+            }
+            print("preview rendered")
+            return
+        }
+        let delegate=GooseApp()
+        app.delegate=delegate
+        app.run()
+    }
+}

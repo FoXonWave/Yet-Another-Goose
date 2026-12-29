@@ -1,0 +1,342 @@
+import AppKit
+import AVFoundation
+import CoreGraphics
+
+/// Rounded text balloon; its tail points to the projected 3D beak.
+@MainActor final class SpeechBubbleView:NSView {
+    var text=""
+    var tailX:CGFloat=23
+    var tailAtTop=false
+    override var isFlipped:Bool {true}
+    override var isOpaque:Bool {false}
+    static let padding:CGFloat=14
+    static let tail:CGFloat=22
+    static func sizeFor(_ s:String)->CGSize {
+        let font=NSFont.systemFont(ofSize:13,weight:.medium)
+        let attr:[NSAttributedString.Key:Any]=[.font:font]
+        let intrinsic=(s as NSString).size(withAttributes:attr).width
+        let w=min(254,max(112,intrinsic+42))
+        let p=NSMutableParagraphStyle();p.lineSpacing=2
+        let h=(s as NSString).boundingRect(with:NSSize(width:w-42,height:200),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:font,.paragraphStyle:p]).height
+        return CGSize(width:w,height:min(175,max(58,ceil(h)+31+tail)))
+    }
+    override func draw(_ dirtyRect:CGRect) {
+        let w=bounds.width,h=bounds.height,tail=Self.tail
+        let body=CGRect(x:4,y:tailAtTop ? tail : 4,width:w-8,height:h-tail-7)
+        let fill=rgb(0xffffff,0.99)
+        let tx=min(max(14,tailX),w-14)
+        // Smooth speech balloon with exactly two separated thought dots.
+        let p=NSBezierPath(roundedRect:body,xRadius:17,yRadius:17)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow=NSShadow();shadow.shadowColor=rgb(0x111827,0.19);shadow.shadowBlurRadius=5;shadow.shadowOffset=CGSize(width:0,height:-2);shadow.set()
+        fill.setFill();p.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let edge=tailAtTop ? body.minY:body.maxY
+        let dir:CGFloat=tailAtTop ? -1:1
+        NSGraphicsContext.saveGraphicsState()
+        let dotShadow=NSShadow();dotShadow.shadowColor=rgb(0x111827,0.24);dotShadow.shadowBlurRadius=3;dotShadow.shadowOffset=CGSize(width:0,height:-1);dotShadow.set()
+        ellipse(CGRect(x:tx-4,y:edge+dir*7-4,width:8,height:8),fill)
+        ellipse(CGRect(x:tx-2.5+2,y:edge+dir*17-2.5,width:5,height:5),fill)
+        NSGraphicsContext.restoreGraphicsState()
+        let para=NSMutableParagraphStyle();para.alignment = .center;para.lineSpacing=2;para.lineBreakMode = .byWordWrapping
+        let a:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13,weight:.medium),.foregroundColor:rgb(0x252a31),.paragraphStyle:para]
+        (text as NSString).draw(with:body.insetBy(dx:16,dy:10),options:[.usesLineFragmentOrigin,.usesFontLeading,.truncatesLastVisibleLine],attributes:a)
+    }
+}
+struct BurrowTransition {
+    let under:Bool
+    let start:Double
+    let duration:Double=0.88
+    func progress(_ now:Double)->Double {max(0,min(1,(now-start)/duration))}
+    func depth(_ now:Double)->CGFloat {
+        let p=progress(now)
+        let t=p<0.5 ? p*2 : (1-p)*2
+        return CGFloat(t*t*(3-2*t))
+    }
+}
+
+final class FootprintView:NSView {
+    let angle:CGFloat
+    let mirrored:Bool
+    init(frame:CGRect,angle:CGFloat,mirrored:Bool){self.angle=angle;self.mirrored=mirrored;super.init(frame:frame)}
+    required init?(coder:NSCoder){fatalError("init(coder:)")}
+    override var isOpaque:Bool{false}
+    override var isFlipped:Bool{true}
+    override func draw(_ dirtyRect:CGRect) {
+        NSGraphicsContext.saveGraphicsState()
+        let t=NSAffineTransform();t.translateX(by:bounds.midX,yBy:bounds.midY);t.rotate(byRadians:angle);t.scale(by:bounds.width/23)
+        if mirrored{t.scaleX(by:-1,yBy:1)}
+        t.concat()
+        // Wet muddy webbed-foot stamp, no outline, lightly irregular edges.
+        let c=rgb(0x806044,0.55)
+        let p=NSBezierPath();p.move(to:P(-2,7));p.curve(to:P(-6,-1),controlPoint1:P(-5,6),controlPoint2:P(-5,2))
+        p.line(to:P(-10,-7));p.curve(to:P(-4,-8),controlPoint1:P(-9,-9),controlPoint2:P(-5,-10))
+        p.line(to:P(-1,-4));p.line(to:P(0,-10));p.curve(to:P(4,-8),controlPoint1:P(2,-12),controlPoint2:P(4,-10))
+        p.line(to:P(4,-4));p.line(to:P(9,-8));p.curve(to:P(10,-3),controlPoint1:P(12,-8),controlPoint2:P(12,-5))
+        p.line(to:P(5,2));p.curve(to:P(-2,7),controlPoint1:P(3,6),controlPoint2:P(1,8));p.close()
+        c.setFill();p.fill()
+        ellipse(CGRect(x:-2,y:9,width:2,height:2),rgb(0x806044,0.32))
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+struct MudTrack {let panel:GoosePanel;let born:Double;let lifespan:Double}
+
+final class DustView:NSView {
+    var progress:CGFloat=0
+    var emerging=false
+    override var isFlipped:Bool{true}
+    override var isOpaque:Bool{false}
+    override func draw(_ rect:CGRect){
+        let t=progress
+        let alpha=max(0,sin(t * .pi))
+        for i in 0..<9 {
+            let angle=CGFloat(i)*(.pi/4)+0.13
+            let r=CGFloat(5+i%3*4)+t*26
+            let x=bounds.midX+cos(angle)*r, y=bounds.midY+sin(angle)*r*0.5
+            let s=CGFloat(3+i%4*2)*(1-0.5*t)
+            ellipse(CGRect(x:x-s/2,y:y-s/2,width:s,height:s),rgb(0x9a7854,alpha*0.52))
+        }
+    }
+}
+
+@MainActor extension GooseApp {
+    func setupExtraEffects() {
+        dustPanel=makePanel(rect:CGRect(x:0,y:0,width:90,height:60))
+        dustView.frame=CGRect(origin:.zero,size:dustPanel.frame.size)
+        dustPanel.contentView=dustView
+        dustPanel.level=panel.level
+        fxPanel=makePanel(rect:CGRect(x:0,y:0,width:220,height:180))
+        fxView.frame=CGRect(origin:.zero,size:fxPanel.frame.size);fxPanel.contentView=fxView
+    }
+    func clearTracks() {
+        tracks.forEach{$0.panel.orderOut(nil)}
+        tracks.removeAll()
+        dustPanel?.orderOut(nil)
+        muddySteps=0;distanceSinceTrack=0;lastFootPlanted=[false,false]
+    }
+    func updateTracks(now:Double,from previous:CGPoint) {
+        if now>=nextTrackFade {nextTrackFade=now+0.075; tracks.removeAll { t in
+            let age=now-t.born
+            if age>=t.lifespan {t.panel.orderOut(nil);return true}
+            let alpha=CGFloat(min(1,max(0,(t.lifespan-age)/7)))
+            if abs(t.panel.alphaValue-alpha)>0.015{t.panel.alphaValue=alpha}
+            return false
+        }
+        }
+        let planted=goose.plantedFeet
+        let touchdown=planted.indices.first{ i in planted[i] && (i>=lastFootPlanted.count || !lastFootPlanted[i]) }
+        lastFootPlanted=planted
+        guard dragOffset==nil,mudEnabled,goose.walking,goose.burrow<0.1,layerTransition==nil else{return}
+        let dx=position.x-previous.x,dy=position.y-previous.y,d=hypot(dx,dy)
+        guard d>0.1,d<100 else{return}
+        let forced=now<=forceMudUntil
+        distanceSinceTrack+=d
+        if distanceSinceTrack<max(5,(144*sizeFactor)*(forced ? 0.048:0.075)){return}
+        // Stamp when a real 3D foot touches the ground. Fallback distance ensures sparse trails.
+        if touchdown==nil && distanceSinceTrack<max(10,(144*sizeFactor)*(forced ? 0.085:0.15)){return}
+        distanceSinceTrack=0
+        if !forced && muddySteps==0 {
+            if now<nextMud{return}
+            muddySteps=Int.random(in:7...14);nextMud=now+Double.random(in:48...100)
+        }
+        if !forced {muddySteps-=1};trackFlip.toggle()
+        let scale=sizeFactor
+        let anchors=goose.footAnchors
+        let index=touchdown ?? (trackFlip ? 0:1)
+        let headings=goose.footHeadings
+        let angle=index<headings.count ? headings[index] : atan2(dy,dx)+(pull != nil ? .pi : 0)
+        let foot=index<anchors.count ? anchors[index] : P(petSize.width*0.46,petSize.height*0.1)
+        let footX=position.x+foot.x
+        let footY=position.y+foot.y
+        let sz=max(7,11.5*scale)
+        let p=makePanel(rect:CGRect(x:footX-sz/2,y:footY-sz/2,width:sz,height:sz))
+        p.level=NSWindow.Level(rawValue:panel.level.rawValue-1)
+        p.contentView=FootprintView(frame:CGRect(x:0,y:0,width:sz,height:sz),angle:-angle+CGFloat.pi/2,mirrored:index==1)
+        p.orderFrontRegardless()
+        // Identical lifetime per stamp ensures the oldest always dissolves first.
+        tracks.append(MudTrack(panel:p,born:now,lifespan:19))
+        if tracks.count>64 {tracks.removeFirst().panel.orderOut(nil)}
+    }
+    @objc func toggleMud(){mudEnabled.toggle();prefs.set(mudEnabled,forKey:"mudEnabled");if !mudEnabled{clearTracks()}}
+    @objc func toggleHonk(){honkEnabled.toggle();prefs.set(honkEnabled,forKey:"honkEnabled");if !honkEnabled{honkPlayer?.stop();honkUntil=0;honkRemaining=0;goose.honk=0}}
+    @objc func honkNow(){enqueue(.honk)}
+    func triggerHonk(now:Double,force:Bool=false) {
+        guard !hidden,!isNapping,goose.burrow<0.2,journey==nil || force else{return}
+        guard honkEnabled || force else{return}
+        honkRemaining=force ? Int.random(in:2...4) : Int.random(in:1...3)
+        nextHonk=now+Double.random(in:35...85)
+        playHonk(now:now)
+    }
+    func playHonk(now:Double) {
+        honkRemaining=max(0,honkRemaining-1)
+        honkStart=now;honkUntil=now+0.85
+        let testing=CommandLine.arguments.contains(where:{$0.hasPrefix("--probe-") || $0=="--smoke-ui"})
+        if honkEnabled && !testing {
+            let name=Bool.random() ? "honk" : "quack"
+            if let url=Bundle.main.url(forResource:name,withExtension:"wav"),let player=try? AVAudioPlayer(contentsOf:url){
+                honkPlayer=player;player.volume=0.26;player.rate=0.78;player.enableRate=true;player.prepareToPlay();player.play()
+                honkUntil=now+max(0.85,player.duration/0.78+0.17)
+            }
+        }
+    }
+    func updateHonk(now:Double) {
+        if isNapping {goose.honk=0;return}
+        if now<honkUntil {
+            let progress=max(0,min(1,(now-honkStart)/max(0.1,honkUntil-honkStart)))
+            goose.honk=CGFloat(sin(progress * .pi)*0.85+0.15)
+        } else {
+            goose.honk=0
+            if honkRemaining>0 && now<honkUntil+0.15 {return}
+            if honkRemaining>0 && now>=honkUntil+0.15 {playHonk(now:now);return}
+            // Automatic honks are dispatched by the shared action queue.
+        }
+    }
+    func randomRemark()->GooseRemark {
+        let levels:[[String]]=[
+            ["Га! Хороший день для маленького перерыва и большой порции крошек.","Я рядом. Если понадобится помощь, у меня есть две лапы и много энтузиазма.","Мир стал немного уютнее: здесь есть гусь.","Гусиный комплимент: сегодня ты молодец."],
+            ["Я бы принёс чай, но с лапами это рискованная операция.","Ты занят, а я заведую моральной поддержкой. Га!","Надеюсь, твой день такой же мягкий, как моё пузо.","Если нужна компания, я назначаю себя твоим гусём."],
+            ["Я не мешаю. Я просто распределяю хаос по рабочему столу.","У меня сегодня план: один процент пользы, девяносто девять процентов гуся.","Я бы помог, но у меня лапки. Зато очень важные лапки.","Встал на клавиатуру. Кажется, теперь я senior-разработчик."],
+            ["Твой курсор слишком свободолюбив. Я исправлюсь. Ой, то есть исправлю его.","Считай, что это незапрошенный аудит. Замечание одно: мало хлеба.","Гуси не опаздывают. Это расписание приходит слишком рано.","Я на страже продуктивности. Своей, конечно."],
+            ["В моём резюме написано: специалист по осложнениям. Твои — мой карьерный рост.","Ты думал, это твой компьютер? Какая очаровательная теория.","Мой план безупречен. Просто не всем дано понимать гусей.","Я бы объяснил, но крылья заняты аплодисментами самому себе."],
+            ["Я не вызвал хаос. Я оптимизировал твою скучную реальность.","С разрешениями всё отлично. Разрешение гуся на твою продуктивность пока ожидается.","Я мог бы стать менеджером. Но зачем понижать себя в должности?","Гениальность не требует рук. Остальным остаётся клавиатура."]
+        ]
+        let level=max(0,min(5,sarcasmLevel))
+        let typo=["asdas sorry nasnd hard to type withh feet","ghhhhhh... sorry. Beak slipped.","пппривеет... лапы не попадают по кнопкам."]
+        let lines=levels[level]+(Double.random(in:0..<1)<0.12 ? typo:[])
+        let line=lines.filter{$0 != lastRandomLine}.randomElement() ?? lines[0]
+        lastRandomLine=line
+        return GooseRemark(text:line,meme:false,source:"Свободная реплика")
+    }
+    @objc func toggleRandomRemarks(){randomRemarksEnabled.toggle();prefs.set(randomRemarksEnabled,forKey:"randomRemarksEnabled")}
+}
+
+/// Short rolling motion-energy detector. Mere proximity or a single warp
+/// never counts as teasing. No global event monitor or key logging.
+struct GooseGesture {
+    enum Reaction { case grab, flee, hearts }
+    private var previous:CGPoint?
+    private var lastTime=0.0
+    private var samples:[(time:Double,distance:CGFloat)]=[]
+    private var lastTrigger = -100.0
+    mutating func sample(now:Double,mouse:CGPoint,near:Bool)->Bool {
+        defer {previous=mouse;lastTime=now}
+        guard near,let previous,now-lastTime<0.15 else{samples=[];return false}
+        let distance=hypot(mouse.x-previous.x,mouse.y-previous.y)
+        if distance<95 {samples.append((now,distance))}
+        else {samples=[];return false}
+        samples.removeAll{now-$0.time>0.35}
+        guard now-lastTrigger>3.5,samples.count>=4,
+              samples.reduce(0,{$0+$1.distance})>=100 else{return false}
+        lastTrigger=now;samples=[];return true
+    }
+    static func reaction(roll:Double,prank:Bool)->Reaction {
+        if prank {return roll<0.27 ? .grab : roll<0.58 ? .flee : .hearts}
+        return roll<0.55 ? .flee : .hearts
+    }
+}
+
+final class GooseFXView:NSView {
+    var head=CGPoint.zero,bill=CGPoint.zero
+    var honk:CGFloat=0,heart:CGFloat=0,thinking=false,sleeping=false
+    var time:CGFloat=0
+    override var isOpaque:Bool{false}
+    override func draw(_ dirtyRect:CGRect) {
+        if honk>0 {
+            // Three short white rays in the direction of the real bill.
+            let angle=atan2(bill.y-head.y,bill.x-head.x)
+            for i in -1...1 {
+                let a=angle+CGFloat(i)*0.43
+                let offset=6+honk*15
+                let start=P(bill.x+cos(a)*offset,bill.y+sin(a)*offset)
+                let end=P(start.x+cos(a)*(10+CGFloat(1-abs(i))*5),start.y+sin(a)*(10+CGFloat(1-abs(i))*5))
+                let ray=NSBezierPath();ray.move(to:start);ray.line(to:end);ray.lineCapStyle = .round
+                // A very faint shadow makes the white strokes visible on white windows.
+                NSGraphicsContext.saveGraphicsState()
+                let shadow=NSShadow();shadow.shadowColor=NSColor.black.withAlphaComponent(0.30);shadow.shadowBlurRadius=2;shadow.set()
+                NSColor.white.withAlphaComponent(min(1,honk*1.9)).setStroke();ray.lineWidth=2.6;ray.stroke()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+        if heart>0 && heart<1 {
+            for i in 0..<4 {
+                let t=max(0,min(1,(heart-Double(i)*0.085)/0.75))
+                if t<=0 || t>=1 {continue}
+                let x=head.x+CGFloat(i-1)*14+sin(t*5+CGFloat(i))*5
+                let y=head.y+10+t*45
+                let size:CGFloat=12+CGFloat(i%2)*4
+                NSGraphicsContext.saveGraphicsState()
+                let transform=NSAffineTransform();transform.translateX(by:x,yBy:y);transform.scale(by:size/20);transform.concat()
+                let p=NSBezierPath();p.move(to:P(0,-7));p.curve(to:P(-10,3),controlPoint1:P(-5,-3),controlPoint2:P(-10,-1))
+                p.curve(to:P(0,6),controlPoint1:P(-10,11),controlPoint2:P(-3,12))
+                p.curve(to:P(10,3),controlPoint1:P(3,12),controlPoint2:P(10,11))
+                p.curve(to:P(0,-7),controlPoint1:P(10,-1),controlPoint2:P(5,-3));p.close()
+                rgb(i%2==0 ? 0xf05b7a:0xff9fb0, min(1,t*8)*(1-t)).setFill();p.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+        if sleeping {
+            for i in 0..<3 {
+                let t=(time*0.48+CGFloat(i)/3).truncatingRemainder(dividingBy:1)
+                let alpha=min(1,t*5)*(1-t)
+                let pos=P(head.x+12+t*22,head.y+9+t*49)
+                let label=i==0 ? "Z":"z"
+                (label as NSString).draw(at:pos,withAttributes:[.font:NSFont.systemFont(ofSize:11+t*10,weight:.bold),.foregroundColor:rgb(0x799bd7,alpha)])
+            }
+        }
+        if thinking {
+            // Elliptical orbit of stars, paired with head wobble in the 3D rig.
+            for i in 0..<3 {
+                let a=time*3+CGFloat(i)*2*CGFloat.pi/3
+                let x=head.x+cos(a)*23,y=head.y+17+sin(a)*8
+                let r:CGFloat=3.0+(sin(a)+1)*1.1
+                let star=NSBezierPath()
+                for j in 0..<8 {
+                    let a2=CGFloat(j)*CGFloat.pi/4
+                    let rad=j%2==0 ? r:r*0.32
+                    let point=P(x+cos(a2)*rad,y+sin(a2)*rad)
+                    if j==0{star.move(to:point)}else{star.line(to:point)}
+                }
+                star.close();rgb(0xffd16a,0.68+0.25*sin(a)).setFill();star.fill()
+            }
+        }
+    }
+}
+
+@MainActor extension GooseApp {
+    func reactToMouse(now:Double,dt:Double,mouse:CGPoint) {
+        let center=P(position.x+petSize.width/2,position.y+petSize.height/2)
+        let near=hypot(mouse.x-center.x,mouse.y-center.y)<125*sizeFactor
+        let allowed = !interactionMenuVisible && !GooseUpdater.shared.isPresentingAlert && !chatInProgress && !isNapping && activeTask==nil && actionQueue.isEmpty && !manualPrank && honkRemaining==0 && now>=honkUntil && dragOffset==nil && journey==nil && layerTransition==nil && chaseAt==nil && pull==nil && !contextThinking && !actualUnder && NSEvent.pressedMouseButtons==0
+        let triggered=gesture.sample(now:now,mouse:mouse,near:near && allowed)
+        guard triggered,allowed,now>reactionUntil else{return}
+        reactionUntil=now+5
+        switch GooseGesture.reaction(roll:Double.random(in:0..<1),prank:prankEnabled && hotkey.registered && now>=nextPrank) {
+        case .grab:
+            chaseMoving=true;chaseAt=now;manualPrank=false;applyLayer(forceFront:true)
+        case .flee:
+            let dx=center.x-mouse.x,dy=center.y-mouse.y,len=max(8,hypot(dx,dy))
+            let frame=screenFor(center)
+            goal=clampGoal(P(position.x+dx/len*220,position.y+dy/len*170+CGFloat.random(in:-35...35)),screen:frame)
+            fleeUntil=now+1.3;nextMove=fleeUntil+1.8
+        case .hearts:
+            heartStart=now;goal=position;nextMove=now+2
+        }
+    }
+    func updateFX(now:Double) {
+        guard let fxPanel else{return}
+        let hearts=(now-heartStart)/1.45
+        let think=goose.thinking
+        let sleep=isNapping
+        guard !hidden,!actualUnder,goose.burrow<0.2,(goose.honk>0 || (hearts>0 && hearts<1) || think || sleep) else{fxPanel.orderOut(nil);return}
+        // Anchor the effect panel to the head, not the entire desktop.
+        let head=goose.headAnchor,bill=goose.beakAnchor
+        let origin=P(position.x+head.x-110,position.y+head.y-60)
+        if hypot(fxPanel.frame.minX-origin.x,fxPanel.frame.minY-origin.y)>0.45{fxPanel.setFrameOrigin(origin)}
+        let level=NSWindow.Level(rawValue:panel.level.rawValue+2);if fxPanel.level != level{fxPanel.level=level}
+        fxView.head=P(110,60);fxView.bill=P(110+bill.x-head.x,60+bill.y-head.y)
+        fxView.honk=goose.honk;fxView.heart=CGFloat(max(0,min(1,hearts)));fxView.thinking=think;fxView.sleeping=sleep
+        fxView.time=CGFloat(now.truncatingRemainder(dividingBy:1000))
+        fxView.needsDisplay=true
+        if !fxPanel.isVisible{fxPanel.orderFrontRegardless()}
+    }
+}
