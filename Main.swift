@@ -373,7 +373,7 @@ final class GoosePanel: NSPanel {
             return
         }
         NSApp.deactivate()
-        observing=true;generation+=1;statusItem.button?.title="🪿●";lastStatus="Наблюдение включено · локально";lastRemarkTime=Date().timeIntervalSinceReferenceDate
+        observing=true;observer.startTracking();generation+=1;statusItem.button?.title="🪿●";lastStatus="Наблюдение включено · локально";lastRemarkTime=Date().timeIntervalSinceReferenceDate
         show(GooseRemark(text:observationScope==0 ? "Теперь я смотрю активное окно. Га!" : "Теперь я смотрю весь активный экран. Га!",meme:false,source:"Локальное наблюдение"),duration:6)
     }
     @objc func setObservationScope(_ sender:NSMenuItem){
@@ -395,7 +395,7 @@ final class GoosePanel: NSPanel {
     @objc func screenSleep() {prankEnabled=false;pause(reason:"Пауза: экран спит или сеанс неактивен");clearTracks();honkPlayer?.stop()}
     func pause(reason:String) {
         closeInteractionMenu();closeGooseChat();if activeTask != nil || journey != nil {recordResult("Приостановлено")}
-        actionQueue.clear();observing=false;generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
+        actionQueue.clear();observing=false;observer.stopTracking();generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
         cancelDelivery();releaseCursor();endDrag();wakeNap();honkRemaining=0
         lastContext=nil;lastContextHash=nil;lastStatus=reason
         statusItem.button?.title="🪿";bubble.orderOut(nil);bubbleUntil=0;goose.carrying=false
@@ -543,6 +543,7 @@ final class GoosePanel: NSPanel {
         }
         guard !hidden else{return}
         if observing && !CGPreflightScreenCaptureAccess() {pause(reason:"Пауза: разрешение записи экрана отозвано");return}
+        if observing {observer.refreshForegroundIdentity()}
         let available=SystemLanguageModel.default.isAvailable
         if aiPreviouslyAvailable != available {
             aiPreviouslyAvailable=available
@@ -586,7 +587,7 @@ final class GoosePanel: NSPanel {
         lastContext=nil
         let nonce=generation
         activeStarted=Date().timeIntervalSinceReferenceDate
-        if manual,NSWorkspace.shared.frontmostApplication?.processIdentifier==ProcessInfo.processInfo.processIdentifier {NSApp.deactivate()}
+        observer.refreshForegroundIdentity()
         contextThinking=true;thinkingStage="Считываю окно"
         if actualUnder {applyLayer(forceFront:true)}
         activeTask=Task{ [weak self] in
@@ -1534,6 +1535,7 @@ final class GoosePanel: NSPanel {
                 [kCGWindowOwnerPID as String:1,kCGWindowLayer as String:5,kCGWindowNumber as String:5],
                 [kCGWindowOwnerPID as String:1,kCGWindowLayer as String:0,kCGWindowNumber as String:7],
                 [kCGWindowOwnerPID as String:1,kCGWindowLayer as String:0,kCGWindowNumber as String:8]]
+            ensure(ScreenObserver.FocusMemory.fixtureChecks(),"own focus preserves exact external identity; exclusions invalidate")
             ensure(ScreenObserver.frontNormalWindow(pid:1,windows:windows)?.id==7,"active window exact ID and front-to-back")
             ensure(ScreenObserver.frontNormalWindow(pid:3,windows:windows)==nil,"no fallback to unrelated window")
             let small:[String:Any]=[kCGWindowOwnerPID as String:1,kCGWindowLayer as String:0,kCGWindowNumber as String:3,kCGWindowBounds as String:["Width":1,"Height":1]]

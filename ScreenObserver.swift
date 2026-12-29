@@ -9,16 +9,102 @@ enum Observation {
     case unavailable(String)
 }
 @MainActor
-final class ScreenObserver {
+final class ScreenObserver: NSObject {
     // WindowServer lists visible windows front-to-back. Never substitute
     // a different window from the same application if the active one is unsuitable.
     struct WindowIdentity: Equatable {
         let pid: pid_t
         let id: CGWindowID
         let displayID:CGDirectDisplayID?
-        init(pid:pid_t,id:CGWindowID,displayID:CGDirectDisplayID?=nil){
-            self.pid=pid;self.id=id;self.displayID=displayID
+        let focusEpoch:UInt64?
+        let title:String?
+        init(pid:pid_t,id:CGWindowID,displayID:CGDirectDisplayID?=nil,focusEpoch:UInt64?=nil,title:String?=nil){
+            self.pid=pid;self.id=id;self.displayID=displayID;self.focusEpoch=focusEpoch;self.title=title
         }
+    }
+    /// Ephemeral focus metadata, never screenshots, OCR or context strings.
+    /// Own UI does not replace external focus; an excluded or ambiguous
+    /// external app *does* replace it, so we cannot skip back past privacy.
+    struct FocusMemory {
+        struct External:Equatable {
+            let pid:pid_t
+            let windowID:CGWindowID?
+            let excluded:Bool
+        }
+        private(set) var external:External?
+        private(set) var epoch:UInt64=0
+        mutating func observe(pid:pid_t,windowID:CGWindowID?,excluded:Bool,ownPID:pid_t) {
+            guard pid != ownPID else{return}
+            let value=External(pid:pid,windowID:excluded ? nil : windowID,excluded:excluded)
+            if value != external {epoch &+= 1;external=value}
+        }
+        mutating func clear(){external=nil;epoch &+= 1}
+        func target(frontPID:pid_t,ownPID:pid_t)->External? {
+            guard let external else{return nil}
+            if frontPID==ownPID {
+                // Never guess a background window when the last active app
+                // had no exact visible normal window.
+                return external.excluded || external.windowID != nil ? external:nil
+            }
+            return external.pid==frontPID ? external:nil
+        }
+        static func fixtureChecks()->Bool {
+            var f=Self()
+            let own:pid_t=99
+            f.observe(pid:12,windowID:23,excluded:false,ownPID:own)
+            let epoch=f.epoch
+            f.observe(pid:own,windowID:66,excluded:false,ownPID:own)
+            guard f.target(frontPID:own,ownPID:own)?.windowID==23,f.epoch==epoch else{return false}
+            f.observe(pid:14,windowID:25,excluded:true,ownPID:own)
+            guard f.target(frontPID:own,ownPID:own)?.excluded==true,
+                  f.target(frontPID:own,ownPID:own)?.windowID==nil,f.epoch != epoch else{return false}
+            f.observe(pid:15,windowID:nil,excluded:false,ownPID:own)
+            guard f.target(frontPID:own,ownPID:own)==nil else{return false}
+            f.observe(pid:12,windowID:24,excluded:false,ownPID:own)
+            guard f.target(frontPID:own,ownPID:own)?.windowID==24,
+                  f.target(frontPID:14,ownPID:own)==nil else{return false}
+            f.clear()
+            return f.target(frontPID:own,ownPID:own)==nil
+        }
+    }
+    private var focus=FocusMemory()
+    private var trackingFocus=false
+    private var ownPID:pid_t {ProcessInfo.processInfo.processIdentifier}
+    func startTracking(){
+        guard !trackingFocus else{return}
+        focus.clear();trackingFocus=true
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(workspaceActivated(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
+        refreshForegroundIdentity()
+    }
+    func stopTracking(){
+        NSWorkspace.shared.notificationCenter.removeObserver(self,name:NSWorkspace.didActivateApplicationNotification,object:nil)
+        trackingFocus=false;focus.clear()
+    }
+    @objc private func workspaceActivated(_ note:Notification){
+        guard trackingFocus,let app=note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else{return}
+        let pid=app.processIdentifier
+        guard pid != ownPID else{return}
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier==pid {
+            refreshForegroundIdentity()
+        }else{
+            // We saw a real intervening activation, but cannot establish its
+            // exact active window after it lost focus. Fail closed.
+            focus.observe(pid:pid,windowID:nil,excluded:GooseBrain.shouldSkip(bundle:app.bundleIdentifier ?? "",title:app.localizedName ?? ""),ownPID:ownPID)
+        }
+    }
+    private static func visibleWindows()->[[String:Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+    }
+    func refreshForegroundIdentity(){
+        guard trackingFocus,CGPreflightScreenCaptureAccess(),let active=NSWorkspace.shared.frontmostApplication else{return}
+        let pid=active.processIdentifier
+        guard pid != ownPID else{return}
+        let windows=Self.visibleWindows()
+        let exact=Self.frontNormalWindow(pid:pid,windows:windows)
+        let title=windows.first(where:{($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value==exact?.id && ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value==pid})?[kCGWindowName as String] as? String ?? ""
+        let bundle=active.bundleIdentifier ?? ""
+        let excluded=GooseBrain.shouldSkip(bundle:bundle,title:active.localizedName ?? "") || GooseBrain.shouldSkip(bundle:bundle,title:title)
+        focus.observe(pid:pid,windowID:exact?.id,excluded:excluded,ownPID:ownPID)
     }
     static func frontNormalWindow(pid:pid_t,windows:[[String:Any]])->WindowIdentity? {
         orderedWindowIDs(pid:pid,windows:windows).first.map{WindowIdentity(pid:pid,id:$0)}
@@ -37,21 +123,40 @@ final class ScreenObserver {
     }
     private func currentSelection(_ content:SCShareableContent, pid:pid_t)->SCWindow? {
         let usable=content.windows.filter{$0.owningApplication?.processID==pid && $0.windowLayer==0 && $0.isOnScreen && $0.frame.width>=180 && $0.frame.height>=120}
-        let info=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
-        for id in Self.orderedWindowIDs(pid:pid,windows:info) {if let w=usable.first(where:{$0.windowID==id}){return w}}
-        // Some browser/Spaces combinations are missing from the WindowServer list.
-        // When exactly one real window is available, it is unambiguous.
+        if let id=Self.frontNormalWindow(pid:pid,windows:Self.visibleWindows())?.id {
+            // Do not skip the front window in favor of another, even from
+            // the same app, if the front window is unavailable to capture.
+            return usable.first(where:{$0.windowID==id})
+        }
         return usable.count==1 ? usable[0]:nil
     }
+    private func resolvedFocus()->(FocusMemory.External,Bool)? {
+        guard trackingFocus,CGPreflightScreenCaptureAccess(),let front=NSWorkspace.shared.frontmostApplication else{return nil}
+        refreshForegroundIdentity()
+        guard let target=focus.target(frontPID:front.processIdentifier,ownPID:ownPID) else{return nil}
+        return (target,front.processIdentifier==ownPID)
+    }
     func isCurrent(_ expected:WindowIdentity) async -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier==expected.pid,
-              CGPreflightScreenCaptureAccess() else{return false}
+        guard let (target,ownFront)=resolvedFocus(),!target.excluded,target.pid==expected.pid,
+              (!ownFront || expected.id != 0 && target.windowID==expected.id),
+              expected.focusEpoch==nil || expected.focusEpoch==focus.epoch,
+              let app=NSRunningApplication(processIdentifier:expected.pid),!app.isTerminated,!app.isHidden,
+              !GooseBrain.shouldSkip(bundle:app.bundleIdentifier ?? "",title:app.localizedName ?? "") else{return false}
         guard let content=try? await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true) else{return false}
+        guard let (after,ownAfter)=resolvedFocus(),!after.excluded,after.pid==expected.pid,
+              (!ownAfter || expected.id != 0 && after.windowID==expected.id),
+              expected.focusEpoch==nil || expected.focusEpoch==focus.epoch,!app.isTerminated,!app.isHidden else{return false}
         if let displayID=expected.displayID {
             guard content.displays.contains(where:{$0.displayID==displayID}) else{return false}
-            if expected.id==0 {return NSWorkspace.shared.frontmostApplication?.processIdentifier==expected.pid}
+            if expected.id==0 {return !ownAfter && after.windowID==nil && currentSelection(content,pid:expected.pid)==nil}
         }
-        return currentSelection(content,pid:expected.pid)?.windowID==expected.id && NSWorkspace.shared.frontmostApplication?.processIdentifier==expected.pid
+        guard let window=currentSelection(content,pid:expected.pid),window.windowID==expected.id,
+              !GooseBrain.shouldSkip(bundle:app.bundleIdentifier ?? "",title:window.title ?? ""),
+              expected.title==nil || (window.title ?? "") == expected.title else{return false}
+        // For inactive focus the exact WindowServer ID must remain live, not
+        // just a singleton returned by ScreenCaptureKit from another Space.
+        if ownAfter {return Self.frontNormalWindow(pid:expected.pid,windows:Self.visibleWindows())?.id==expected.id}
+        return true
     }
     struct OCRLine:Sendable {
         let text:String
@@ -131,13 +236,23 @@ final class ScreenObserver {
     nonisolated static func analyzeImage(_ image:CGImage)->String {analyzeRelevantImage(image).combined}
     func snapshot(fullDisplay:Bool=false) async -> (Observation,WindowIdentity?) {
         guard CGPreflightScreenCaptureAccess() else{return (.unavailable("Нет разрешения записи экрана. Проверь настройки macOS и перезапусти гуся."),nil)}
-        guard let active=NSWorkspace.shared.frontmostApplication,active.processIdentifier != ProcessInfo.processInfo.processIdentifier else{return (.unavailable("Выбери обычное окно (например Chrome), затем вызови гуся из строки меню."),nil)}
+        guard let (target,ownFront)=resolvedFocus() else{return (.unavailable("Выбери обычное видимое окно, затем вызови гуся."),nil)}
+        guard !target.excluded else{return (.privateWindow,nil)}
+        guard let active=NSRunningApplication(processIdentifier:target.pid),!active.isTerminated,!active.isHidden else{return (.unavailable("Предыдущее окно больше не открыто."),nil)}
+        let capturedEpoch=focus.epoch
         let bundle=active.bundleIdentifier ?? "",app=active.localizedName ?? "Application"
         if GooseBrain.shouldSkip(bundle:bundle,title:app){return (.privateWindow,nil)}
         do {
             let shareable=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier==active.processIdentifier else{return (.unavailable("Активное приложение сменилось."),nil)}
-            let window=currentSelection(shareable,pid:active.processIdentifier)
+            guard let (after,ownAfter)=resolvedFocus(),after.pid==target.pid,!after.excluded,focus.epoch==capturedEpoch,!active.isHidden,!active.isTerminated else{return (.unavailable("Активное приложение сменилось."),nil)}
+            let window=currentSelection(shareable,pid:target.pid)
+            if let exact=target.windowID,window?.windowID != exact {
+                return (.unavailable("Точное активное окно больше не доступно."),nil)
+            }
+            if ownFront || ownAfter {
+                guard let window,window.windowID==target.windowID,window.windowID==after.windowID,
+                      Self.frontNormalWindow(pid:target.pid,windows:Self.visibleWindows())?.id==window.windowID else{return (.unavailable("Предыдущее активное окно больше не видно или изменилось."),nil)}
+            }
             let title=window?.title ?? ""
             guard !GooseBrain.shouldSkip(bundle:bundle,title:title) else{return (.privateWindow,nil)}
             let expected:WindowIdentity
@@ -155,21 +270,24 @@ final class ScreenObserver {
                     return r.isNull ? 0:r.width*r.height
                 }
                 guard let display=shareable.displays.max(by:{overlap($0)<overlap($1)}) else{return (.unavailable("Не найден активный экран."),nil)}
-                expected=WindowIdentity(pid:active.processIdentifier,id:window?.windowID ?? 0,displayID:display.displayID)
+                expected=WindowIdentity(pid:active.processIdentifier,id:window?.windowID ?? 0,displayID:display.displayID,focusEpoch:capturedEpoch,title:title)
                 // Exclude the goose's own UI and visible system/private
                 // windows before pixels are captured. Redaction runs again
                 // after OCR; not a guarantee for arbitrary private content.
-                let excluded=shareable.windows.filter{w in
-                    let app=w.owningApplication
-                    return app?.processID==ProcessInfo.processInfo.processIdentifier ||
-                        GooseBrain.shouldSkip(bundle:app?.bundleIdentifier ?? "",title:w.title ?? "")
+                // A positive window list also keeps newly opened goose
+                // windows out if one appears after the filter is created.
+                let included=shareable.windows.filter{w in
+                    guard let owner=w.owningApplication,owner.processID != ownPID,w.isOnScreen else{return false}
+                    return !GooseBrain.shouldSkip(bundle:owner.bundleIdentifier,title:owner.applicationName) &&
+                           !GooseBrain.shouldSkip(bundle:owner.bundleIdentifier,title:w.title ?? "")
                 }
-                filter=SCContentFilter(display:display,excludingWindows:excluded)
+                guard !included.isEmpty else{return (.unavailable("Нет доступных окон на экране."),nil)}
+                filter=SCContentFilter(display:display,including:included)
                 let scale=min(1.7,2200/max(display.frame.width,display.frame.height))
                 config.width=max(2,Int(display.frame.width*scale));config.height=max(2,Int(display.frame.height*scale))
             }else{
                 guard let window else{return (.unavailable("Не удалось определить видимое основное окно приложения."),nil)}
-                expected=WindowIdentity(pid:active.processIdentifier,id:window.windowID)
+                expected=WindowIdentity(pid:active.processIdentifier,id:window.windowID,focusEpoch:capturedEpoch,title:title)
                 filter=SCContentFilter(desktopIndependentWindow:window)
                 let scale=min(1.8,1680/max(window.frame.width,window.frame.height))
                 config.width=max(2,Int(window.frame.width*scale));config.height=max(2,Int(window.frame.height*scale))
