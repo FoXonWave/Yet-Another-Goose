@@ -75,6 +75,10 @@ import Combine
 
     var aiAvailable: Bool { intelligence == "Apple Intelligence: доступна" }
 
+    var observationStatus: GooseObservationStatus {
+        GooseObservationStatus(allowed: screenPermission, enabled: observing)
+    }
+
     var chosenAIAvailable: Bool {
         switch aiMode {
         case 1: return cloudAIAvailable
@@ -179,13 +183,13 @@ import Combine
 }
 
 private enum GooseSettingsTab: String, CaseIterable, Identifiable {
-    case behaviour, fun, sounds, intelligence, activity, conversations
+    case behaviour, sounds, fun, intelligence, activity, conversations
     var id: Self { self }
     var title: String {
         switch self {
         case .behaviour: return "Поведение"
         case .fun: return "Шутки и мемы"
-        case .sounds: return "Характер и звуки"
+        case .sounds: return "Характер"
         case .intelligence: return "Интеллект"
         case .activity: return "Очередь и история"
         case .conversations: return "Беседы"
@@ -194,8 +198,8 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .behaviour: return "pawprint.fill"
-        case .fun: return "face.smiling.inverse"
-        case .sounds: return "waveform"
+        case .fun: return "quote.bubble.fill"
+        case .sounds: return "face.smiling.inverse"
         case .intelligence: return "sparkles"
         case .activity: return "list.bullet.clipboard"
         case .conversations: return "bubble.left.and.bubble.right.fill"
@@ -203,9 +207,9 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
-        case .behaviour: return "Где гуляет твой пернатый сосед и сколько места занимает."
+        case .behaviour: return "Где гуляет гусь, как звучит и какие следы оставляет."
         case .fun: return "Выбери, сколько приятного хаоса впускать в свой день."
-        case .sounds: return "Гусиный голос, характер и маленькие следы."
+        case .sounds: return "Активность, внимательность и чувство юмора твоего гуся."
         case .intelligence: return "Локальный интеллект, роль гуся и область наблюдения."
         case .activity: return "Что запланировал гусь и чем он уже успел заняться."
         case .conversations: return "Твои переписки с гусём, сохранённые на этом Mac."
@@ -225,6 +229,39 @@ private enum GoosePalette {
     static let pale = Color(red: 0.937, green: 0.95, blue: 0.906)
     static let orange = Color(red: 0.69, green: 0.37, blue: 0.14)
     static let orangeWash = Color(red: 0.987, green: 0.925, blue: 0.827)
+}
+
+/// Screen permission and the current observation switch are distinct.
+private enum GooseObservationStatus: Equatable {
+    case noPermission, ready, active
+
+    init(allowed: Bool, enabled: Bool) {
+        self = !allowed ? .noPermission : (enabled ? .active : .ready)
+    }
+
+    var color: Color {
+        switch self {
+        case .noPermission: return Color(red: 0.79, green: 0.22, blue: 0.22)
+        case .ready: return Color(red: 0.85, green: 0.60, blue: 0.13)
+        case .active: return Color(red: 0.28, green: 0.68, blue: 0.33)
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .noPermission: return "Нет разрешения"
+        case .ready: return "Наблюдение выключено"
+        case .active: return "Наблюдение включено"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .noPermission: return "Запись экрана не разрешена в macOS."
+        case .ready: return "Разрешение записи экрана выдано, но гусь не наблюдает."
+        case .active: return "Разрешение записи экрана выдано, гусь наблюдает."
+        }
+    }
 }
 
 private struct GooseSettingRow<Control: View>: View {
@@ -412,17 +449,17 @@ private struct GooseLevelSlider: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 9) {
             VStack(alignment: .center, spacing: 5) {
                 ZStack {
-                    Circle().fill(GoosePalette.lightSage).frame(width: 76, height: 76)
+                    Circle().fill(GoosePalette.lightSage).frame(width: 66, height: 66)
                     Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
-                        .frame(width: 68, height: 68)
+                        .frame(width: 58, height: 58)
                     if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
                        let image = NSImage(contentsOf: path) {
-                        Image(nsImage: image).resizable().scaledToFit().frame(width: 72, height: 72)
+                        Image(nsImage: image).resizable().scaledToFit().frame(width: 62, height: 62)
                     } else {
-                        Text("🪿").font(.system(size: 50))
+                        Text("🪿").font(.system(size: 44))
                     }
                 }
                 .accessibilityHidden(true)
@@ -445,6 +482,13 @@ private struct GooseLevelSlider: View {
                             Text(item == .activity ? "Очередь и лог" : item.title).font(.system(size: 12, weight: tab == item ? .semibold : .medium))
                                 .lineLimit(1)
                             Spacer(minLength: 0)
+                            if item == .intelligence {
+                                Circle().fill(model.state.observationStatus.color)
+                                    .frame(width: 9, height: 9)
+                                    .overlay(Circle().strokeBorder(tab == item ? Color.white : Color.white.opacity(0.8), lineWidth: 1))
+                                    .help(model.state.observationStatus.detail)
+                                    .accessibilityLabel(model.state.observationStatus.label)
+                            }
                         }
                         .foregroundStyle(tab == item ? Color.white : GoosePalette.ink)
                         .padding(.horizontal, 11).padding(.vertical, 9)
@@ -470,18 +514,23 @@ private struct GooseLevelSlider: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white.opacity(0.44), in: RoundedRectangle(cornerRadius: 12))
-            Button {
-                model.perform { $0.checkUpdatesNow() }
-            } label: {
-                Label("Проверить обновления", systemImage: "arrow.clockwise.circle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(GoosePalette.sage)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 5) {
+                Button {
+                    model.perform { $0.checkUpdatesNow() }
+                } label: {
+                    Label("Проверить обновления", systemImage: "arrow.clockwise.circle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(GoosePalette.sage)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Text("Crafted by FoXonWave")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(GoosePalette.muted)
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14).padding(.top, 35).padding(.bottom, 15)
+        .padding(.horizontal, 14).padding(.top, 29).padding(.bottom, 11)
         .frame(width: 203)
         .background(GoosePalette.sidebar)
     }
@@ -586,6 +635,19 @@ private struct GooseLevelSlider: View {
                 GooseSeparator()
                 toggle("Проказничать с мышью", model.state.canGrab ? "Иногда хватает курсор и немного его тащит." : "Недоступно: не удалось зарегистрировать ⌘G.", model.toggle(\.grabs) { $0.togglePrank() })
                     .disabled(!model.state.canGrab && !model.state.grabs)
+            }
+            GooseSettingsCard("ЗВУКИ И ГОЛОС", icon: "speaker.wave.2.fill") {
+                toggle("Гусиные звуки", "Издавать короткие «га-га!» во время прогулок.", model.toggle(\.honk) { $0.toggleHonk() })
+                GooseSeparator()
+                toggle("Голосовые реплики", "Озвучивать шутки системным голосом macOS.", model.toggle(\.voice) { $0.toggleSound() })
+            }
+            GooseSettingsCard("МАЛЕНЬКИЕ МЕЛОЧИ", icon: "pawprint.fill") {
+                toggle("Грязные следы", "Время от времени оставлять отпечатки лапок.", model.toggle(\.mud) { $0.toggleMud() })
+                GooseSeparator()
+                GooseSettingRow("Отдых", "Гусь время от времени спит и просыпается самостоятельно.") {
+                    Image(systemName: "moon.stars.fill").font(.system(size: 20))
+                        .foregroundStyle(GoosePalette.sage)
+                }
             }
         }
     }
@@ -749,19 +811,7 @@ private struct GooseLevelSlider: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2).padding(.bottom, 6)
             }
-            GooseSettingsCard("ГОЛОС", icon: "speaker.wave.2.fill") {
-                toggle("Гусиные звуки", "Издавать короткие «га-га!» во время прогулок.", model.toggle(\.honk) { $0.toggleHonk() })
-                GooseSeparator()
-                toggle("Голосовые реплики", "Озвучивать шутки системным голосом macOS.", model.toggle(\.voice) { $0.toggleSound() })
-            }
-            GooseSettingsCard("МАЛЕНЬКИЕ МЕЛОЧИ", icon: "pawprint.fill") {
-                toggle("Грязные следы", "Время от времени оставлять отпечатки лапок.", model.toggle(\.mud) { $0.toggleMud() })
-                GooseSeparator()
-                GooseSettingRow("Отдых", "Гусь время от времени спит и просыпается самостоятельно.") {
-                    Image(systemName: "moon.stars.fill").font(.system(size: 20))
-                        .foregroundStyle(GoosePalette.sage)
-                }
-            }
+
         }
     }
 
@@ -770,6 +820,25 @@ private struct GooseLevelSlider: View {
             aiModeCard
             roleCard
             GooseSettingsCard("ОБЛАСТЬ НАБЛЮДЕНИЯ", icon: "lock.shield.fill") {
+                HStack(alignment: .top, spacing: 9) {
+                    Circle().fill(model.state.observationStatus.color)
+                        .frame(width: 9, height: 9)
+                        .padding(.top, 3)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(model.state.observationStatus.label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoosePalette.ink)
+                        Text(model.state.observationStatus.detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(GoosePalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(9)
+                .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .padding(.top, 5).padding(.bottom, 3)
                 Text("Что видит гусь").font(.system(size: 14, weight: .semibold)).padding(.top, 8)
                 GooseChoice(options: [.init(0, "Активное окно", icon: "macwindow"), .init(1, "Весь экран", icon: "display")], selection: model.pick(\.scope) { $0.setObservationScope($1) })
                     .padding(.top, 8)
@@ -781,10 +850,10 @@ private struct GooseLevelSlider: View {
                 GooseSeparator()
                 GooseSettingRow("Запись экрана", model.state.screenPermission ? "Разрешение macOS выдано." : "Необходим доступ в системных настройках.") {
                     HStack(spacing: 7) {
-                        Circle().fill(model.state.screenPermission ? GoosePalette.sage : GoosePalette.orange).frame(width: 7, height: 7)
+                        Circle().fill(model.state.screenPermission ? GoosePalette.sage : GooseObservationStatus.noPermission.color).frame(width: 7, height: 7)
                         Text(model.state.screenPermission ? "Разрешено" : "Нет доступа").font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(model.state.screenPermission ? GoosePalette.sage : GoosePalette.orange)
+                    .foregroundStyle(model.state.screenPermission ? GoosePalette.sage : GooseObservationStatus.noPermission.color)
                 }
                 Button {
                     model.perform { $0.openScreenSettings() }
@@ -908,7 +977,7 @@ private struct GooseLevelSlider: View {
             Text("Кто я?")
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                 .padding(.top, 4)
-            Text("Опиши профессию, интересы или задачу. Гусь учтёт это в диалоге, запросах, шутках и советах.")
+            Text("Опиши, кто такой гусь: его роль, способности и то, как он помогает. Это повлияет на диалоги, шутки и советы.")
                 .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 5).padding(.bottom, 10)
@@ -919,7 +988,7 @@ private struct GooseLevelSlider: View {
                     .scrollContentBackground(.hidden)
                     .padding(7)
                     .frame(height: 92)
-                    .accessibilityLabel("Кто я? Роль и пожелания пользователя")
+                    .accessibilityLabel("Кто я? Роль и способности гуся")
                 if model.roleDraft.isEmpty {
                     Text("Я специалист по хаосу, я помогу с... ")
                         .font(.system(size: 13))
