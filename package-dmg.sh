@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$PWD"
 APP="${1:-$ROOT/dist/Yet Another Goose.app}"
-OUT="${2:-$ROOT/dist/Yet-Another-Goose-v0.18.0-macOS-arm64.dmg}"
+OUT="${2:-$ROOT/dist/Yet-Another-Goose-v0.19.0-macOS-arm64.dmg}"
 VOLUME="Yet Another Goose"
 [[ -d "$APP/Contents/MacOS" ]] || { echo "Missing app bundle: $APP" >&2; exit 1; }
 APP="$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"
