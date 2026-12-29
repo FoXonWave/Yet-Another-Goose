@@ -557,9 +557,15 @@ private struct GooseLevelSlider: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Text("Crafted by FoXonWave")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(GoosePalette.muted)
+                HStack(spacing: 3) {
+                    Text("Crafted by")
+                        .foregroundStyle(GoosePalette.muted)
+                    Link("FoXonWave", destination: URL(string: "https://foxonwave.dev")!)
+                        .foregroundStyle(GoosePalette.sage)
+                        .help("Открыть foxonwave.dev")
+                        .accessibilityLabel("FoXonWave — открыть сайт автора")
+                }
+                .font(.system(size: 10, weight: .medium))
             }
         }
         .padding(.horizontal, 14).padding(.top, 24).padding(.bottom, 9)
