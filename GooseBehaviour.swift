@@ -30,6 +30,7 @@ extension GooseApp {
         guard let transition=layerTransition else{return false}
         let p=transition.progress(now)
         goose.burrow=transition.depth(now)
+        goose.burrowPhase=CGFloat(p)
         goose.walking=false
         goose.phase += 0.05
         if p>=0.5, actualUnder != transition.under {setLayerNow(under:transition.under)}
@@ -37,6 +38,7 @@ extension GooseApp {
         dustView.emerging=p>=0.5;dustView.needsDisplay=true
         if p>=1 {
             goose.burrow=0
+            goose.burrowPhase=0
             layerTransition=nil;dustPanel?.orderOut(nil)
             nextLayer=now+(actualUnder ? Double.random(in:7...11) : Double.random(in:21...33))
             nextMove=now+0.2

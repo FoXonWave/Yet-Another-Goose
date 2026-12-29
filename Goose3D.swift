@@ -48,6 +48,71 @@ struct GooseChatDance {
     }
 }
 
+/// Five rare idle routines sampled on a bounded timeline. Every motion is
+/// zero at its endpoints (spin completes a full turn) so regular locomotion
+/// can take over without resetting the skeleton.
+struct GooseIdleMotion {
+    var turn:Float=0
+    var height:Float=0
+    var bodyHeight:Float=0
+    var roll:Float=0
+    var lean:Float=0
+    var neck:Float=0
+    var neckReach:Float=0
+    var nod:Float=0
+    var headYaw:Float=0
+    var leftLift:Float=0
+    var rightLift:Float=0
+    var leftKick:Float=0
+    var rightKick:Float=0
+    static let zero=Self()
+    static func sample(routine:Int,progress:CGFloat)->Self {
+        let t=Float(max(0,min(1,progress)))
+        let envelope=pow(sin(Float.pi*t),2)
+        let step=sin(t*Float.pi*8)
+        let ramp=t*t*(3-2*t)
+        switch routine {
+        case 0: // breakdance: crouch, windmill kicks and one full low spin
+            return Self(turn:2*Float.pi*ramp,bodyHeight:-0.30*envelope,
+                        roll:0.42*envelope*sin(t*Float.pi*2),
+                        lean:-0.18*envelope,neck:0.56*envelope,
+                        neckReach:-0.14*envelope,nod:-0.23*envelope,
+                        leftLift:0.16*envelope*max(0,step),rightLift:0.16*envelope*max(0,-step),
+                        leftKick:0.31*envelope*sin(t*Float.pi*6),rightKick:-0.31*envelope*sin(t*Float.pi*6))
+        case 1: // stretch tall, shake neck side to side, loosen up
+            return Self(bodyHeight:0.045*envelope,roll:0.06*envelope*step,
+                        neck:-0.09*envelope,neckReach:0.13*envelope,
+                        nod:0.06*envelope*step,headYaw:0.44*envelope*sin(t*Float.pi*12))
+        case 2: // tiny waltz with alternating toe taps and head flourishes
+            return Self(turn:0.32*envelope*sin(t*Float.pi*4),bodyHeight:0.035*envelope*abs(step),
+                        roll:0.12*envelope*step,neck:0.075*envelope*step,
+                        nod:0.11*envelope*sin(t*Float.pi*4),
+                        leftLift:0.13*envelope*max(0,step),rightLift:0.13*envelope*max(0,-step),
+                        leftKick:0.12*envelope*max(0,step),rightKick:0.12*envelope*max(0,-step))
+        case 3: // three two-foot hops, knees bend before each takeoff
+            let jump=pow(max(0,sin(t*Float.pi*6)),2)*envelope
+            return Self(height:0.24*jump,bodyHeight:-0.10*envelope*pow(max(0,-sin(t*Float.pi*6)),2),
+                        lean:0.09*envelope*step,neck:-0.07*envelope*step,nod:0.16*envelope*step,
+                        leftLift:0.035*jump,rightLift:0.035*jump)
+        case 4: // bend toward each shoulder to preen, then stand upright
+            return Self(bodyHeight:-0.065*envelope,roll:0.06*envelope*step,
+                        neck:0.65*envelope,neckReach:-0.13*envelope,nod:-0.30*envelope,
+                        headYaw:1.20*envelope*sin(t*Float.pi*2))
+        default:return .zero
+        }
+    }
+    static func fixtureChecks()->Bool {
+        let profiles=(0..<5).map{kind in (0...100).map{sample(routine:kind,progress:CGFloat($0)/100)}}
+        return profiles.allSatisfy{frames in
+            guard let first=frames.first,let last=frames.last else{return false}
+            return abs(first.height)+abs(first.roll)+abs(first.neck)+abs(last.height)+abs(last.roll)+abs(last.neck)<0.0001 &&
+                frames.allSatisfy{$0.height.isFinite && $0.height>=0 && $0.height<=0.25 && abs($0.roll)<=0.45 && abs($0.bodyHeight)<=0.31}
+        } && profiles[0].last!.turn>6.28 && profiles[1].contains{$0.neckReach>0.1} &&
+            profiles[2].contains{$0.leftLift>0.08} && profiles[2].contains{$0.rightLift>0.08} &&
+            profiles[3].contains{$0.height>0.13} && profiles[4].contains{$0.neck>0.5}
+    }
+}
+
 /// Original native 3D goose. The scene is deliberately small: a hand-shaped
 /// silhouette, a soft shadow, and independently articulated legs and neck.
 /// No image textures, third-party models, or desktop access are needed.
@@ -60,6 +125,18 @@ final class Goose3DView: NSView {
     var carrying = false
     /// 0: standing on the surface; 1: fully tucked below the ground.
     var burrow: CGFloat = 0
+    /// Full dive/emergence transition timeline, 0...1.
+    var burrowPhase: CGFloat = 0
+    var idleRoutine:Int?
+    var idleRoutineProgress:CGFloat=0
+    private var idleYawOffset:CGFloat=0
+    private var plumageMaterial:SCNMaterial?
+    static let plumageColors:[UInt32] = [0xffffff,0x969ba2,0xe2be83,0x936849,0x35363b,0x829cb7]
+    func setPlumage(index:Int) {
+        let i=max(0,min(Self.plumageColors.count-1,index))
+        plumageMaterial?.diffuse.contents=Self.color(Self.plumageColors[i])
+        rendererView.needsDisplay=true
+    }
     /// Open bill and stretch the neck, driven by the caller in 0...1.
     var honk: CGFloat = 0
     /// Optional movement heading in AppKit screen coordinates (atan2(dy, dx)).
@@ -376,7 +453,8 @@ final class Goose3DView: NSView {
         // The panel itself remains transparent; only the bird and its soft
         // contact shadow are drawn.
         world.background.contents = NSColor.clear
-        let ivory = Self.material("Soft matte white", 0xffffff)
+        let ivory = Self.material("Soft matte plumage", Self.plumageColors[0])
+        plumageMaterial=ivory
         let beakOrange = Self.material("Bright orange", 0xff8b20)
         let feetOrange = Self.material("Webbed feet", 0xff8b20)
         let lowerOrange = Self.material("Bill underside", 0xf17d12)
@@ -616,7 +694,7 @@ final class Goose3DView: NSView {
         let difference = atan2(sin(target-yaw),cos(target-yaw))
         if !lifted && !sleeping {yaw += difference * 0.078}
         var wanted:CGFloat=0
-        if let lookHeading,!walking,!carrying,!lifted,!sleeping,burrow<0.1 {
+        if let lookHeading,!walking,!carrying,!lifted,!sleeping,burrow<0.1,idleRoutine==nil {
             let angle=atan2(sin(lookHeading)/0.575,cos(lookHeading))
             let relative=atan2(sin(angle-yaw),cos(angle-yaw))
             trackingHead=Self.canTrack(relative:relative,wasTracking:trackingHead)
@@ -655,6 +733,12 @@ final class Goose3DView: NSView {
         let dance=chatSafe ? Float(danceBlend) : 0
         let talk=chatSafe ? Float(talkBlend) : 0
         let motion=(dance>0.001 || talk>0.001) ? GooseChatDance.sample(phase:p):GooseChatDance.zero
+        let idleSafe=chatSafe && chatPose == .none && !thinking && honk<0.05
+        let routine=idleSafe ? idleRoutine.map {GooseIdleMotion.sample(routine:$0,progress:idleRoutineProgress)} ?? .zero : .zero
+        // When a routine is interrupted, ease the spin back by the shortest
+        // angular distance, rather than unwinding a whole turn in a flash.
+        if idleSafe && idleRoutine != nil {idleYawOffset=CGFloat(routine.turn)}
+        else {idleYawOffset=atan2(sin(idleYawOffset),cos(idleYawOffset))*0.82}
         let walk = Float(gait)
         let rest=Float(sleepBlend)
         let bob = walk * (0.008 + 0.020 * (1-cos(2*p))*0.5) + (1 - walk) * 0.010 * sin(p * 0.5)
@@ -664,14 +748,22 @@ final class Goose3DView: NSView {
         let digging = Float(max(0,min(1,burrow)))
         let calling = Float(max(0,min(1,honk)))
         let tuck = Self.ease(digging)
-        // The actual skinned model sinks into its soft ground shadow.
-        // Vertical flattening and fade emulate ground clipping in a
-        // transparent SceneKit window, without revealing hidden geometry.
-        yawRoot.isHidden = digging >= 0.997
-        yawRoot.opacity = CGFloat(1 - Self.ease(max(0,(digging-0.50)/0.50)))
-        yawRoot.simdPosition = SIMD3(0,-0.18*tuck+Float(liftBlend)*0.23,0)
-        yawRoot.simdScale = SIMD3(1-0.055*tuck,max(0.025,1-0.94*tuck),1-0.045*tuck)
-        yawRoot.simdEulerAngles.y = Float(yaw)
+        // Digging is articulated: bill pecks and alternating feet push dirt,
+        // then the normal-sized body sinks beneath the ground plane. On the
+        // way back it leads with the head and pulls its feet out of the dirt.
+        let burrowTime=Float(max(0,min(1,burrowPhase)))
+        let diggingActive=digging>0.001 || burrowTime>0.001
+        let localDig=burrowTime<=0.5 ? burrowTime*2:(burrowTime-0.5)*2
+        let digEnvelope:Float=diggingActive ? pow(sin(Float.pi*localDig),2):0
+        let scratch=digEnvelope*sin(localDig*Float.pi*8)
+        let peck=digEnvelope*pow(max(0,sin(localDig*Float.pi*6)),2)
+        let emerge=burrowTime>0.5 ? digEnvelope:0
+        let dive=burrowTime<=0.5 ? digEnvelope:0
+        yawRoot.isHidden=digging>=0.997
+        yawRoot.opacity=CGFloat(1-Self.ease(max(0,(digging-0.62)/0.38)))
+        yawRoot.simdPosition=SIMD3(0,-1.28*tuck+Float(liftBlend)*0.23+routine.height,0)
+        yawRoot.simdScale=SIMD3(repeating:1)
+        yawRoot.simdEulerAngles.y=Float(yaw+idleYawOffset)
         shadowNode.opacity=CGFloat(1-0.85*tuck)*(1-liftBlend*0.28)
         shadowNode.simdScale=SIMD3(repeating:Float(1+liftBlend*0.18))
         shadowNode.simdPosition=SIMD3(0,-0.018-Float(liftBlend)*0.06,0)
@@ -680,25 +772,25 @@ final class Goose3DView: NSView {
             shadowLight?.shadowRadius=6.0+liftBlend*2.5
             shadowLight?.shadowColor=NSColor.black.withAlphaComponent((0.095-liftBlend*0.025)*CGFloat(1-0.85*tuck))
         }
-        let bodyHeight:Float = bob*(1-tuck)-rest*0.31+rest*0.008*sin(p)
+        let bodyHeight:Float = bob*(1-tuck)-rest*0.31+rest*0.008*sin(p)+routine.bodyHeight-0.16*dive-0.08*tuck
         let dancingHeight:Float = dance*0.027*motion.bob
         let bodySway:Float = sway*(1-tuck)+dance*0.035*motion.sway
         bodyRig.simdPosition = SIMD3(0, bodyHeight+dancingHeight, bodySway)
         bodyRig.simdScale = SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
-        bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)+talk*0.018*motion.nod
-        bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)+dance*0.065*motion.sway
+        bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)+talk*0.018*motion.nod+routine.lean-0.19*dive+0.08*emerge
+        bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)+dance*0.065*motion.sway+routine.roll+0.045*scratch
         bodyRig.simdEulerAngles.y = dance*0.075*motion.sway
         neckRig.simdEulerAngles.y=Float(neckTurn)*(1-rest) - rest*0.18
         neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)-dance*0.045*motion.sway
-        neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.36*tuck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
-        neckRig.simdScale = SIMD3(1,1+0.105*calling-0.16*tuck-rest*0.34,1)
+        neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.12*tuck - 0.47*dive - 0.24*peck + 0.18*emerge + routine.neck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
+        neckRig.simdScale = SIMD3(1,1+0.105*calling-0.10*tuck-rest*0.34+routine.neckReach,1)
         headRig.simdPosition=SIMD3(0.30-rest*0.10,0.80-rest*0.09,rest*0.14)
-        headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)
+        headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)+routine.headYaw
         headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04-dance*0.060*motion.sway
         let idlePitch:Float = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4)
         let actionPitch:Float = walk * 0.041 * sin(p + 0.9) + Float(carryBlend) * 0.035 - 0.08*tuck + 0.08*calling
         let chatPitch:Float = (dance*0.052+talk*0.085)*motion.nod
-        headRig.simdEulerAngles.z = idlePitch+actionPitch+chatPitch
+        headRig.simdEulerAngles.z = idlePitch+actionPitch+chatPitch+routine.nod-0.24*peck+0.10*emerge
         // At rest the neck bends back and the head is independently turned
         // towards the wing. Resolve the bill direction in body space rather
         // than combining Euler rotations at the neck bend.
@@ -740,6 +832,13 @@ final class Goose3DView: NSView {
             swingX+=tap*0.075
             pitch-=tap*0.16
             if tap>0.18 {planted[index]=false}
+            let idleLift=index==0 ? routine.leftLift:routine.rightLift
+            let idleKick=index==0 ? routine.leftKick:routine.rightKick
+            let digFoot=max(0,index==0 ? scratch:-scratch)
+            lift+=idleLift+0.13*digFoot+0.11*tuck
+            swingX+=idleKick-0.14*digFoot-0.07*tuck
+            pitch-=0.42*digFoot
+            if idleLift>0.01 || diggingActive || routine.height>0.01 {planted[index]=false}
             let ankle = SIMD3<Float>(leg.hipX + swingX-rest*0.14 + Float(liftBlend)*0.10*sin(p+Float(index)*3.14), 0.043 + lift - Float(liftBlend)*0.035, leg.z)
             let hip = bodyRig.simdConvertPosition(SIMD3<Float>(leg.hipX, 0.50, leg.z), to: yawRoot)
             let knee = SIMD3<Float>((hip.x + ankle.x) * 0.5 - 0.065,

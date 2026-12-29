@@ -88,7 +88,7 @@ final class GoosePanel: NSPanel {
     }
 }
 @MainActor final class GooseApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
-    let prefs=UserDefaults.standard
+    let prefs=CommandLine.arguments.contains("--probe-v19-settings") ? UserDefaults(suiteName:"dev.foxonwave.goose.v19-fixture")! : UserDefaults.standard
     let observer=ScreenObserver()
     let synth=AVSpeechSynthesizer()
     var statusItem:NSStatusItem!
@@ -163,6 +163,16 @@ final class GoosePanel: NSPanel {
     var lastFootPlanted=[false,false]
     var honkEnabled=true
     var soundVolume=1.0
+    var honkVolume=1.0
+    var speechVolume=1.0
+    var gooseColorIndex=0
+    var settingsTheme=0
+    var nextIdleRoutine=Double.greatestFiniteMagnitude
+    var idleRoutineStart:Double=0
+    var idleRoutineDuration:Double=4
+    var activeIdleRoutine:Int?
+    var lastIdleRoutine:Int?
+    var lastSettingsTip:Int?
     var honkBaseVolume:Float=0.26
     var honkPlayer:AVAudioPlayer?
     var honkStart=0.0
@@ -180,7 +190,12 @@ final class GoosePanel: NSPanel {
     var nextGIFAt=0.0
     // 0 balanced, 1 jokes, 2 still memes, 3 GIF, 4 advice. Character
     // priority is independent of each saved manual frequency.
-    var contentPriority=0
+    var contentPriority=0 // legacy preference migrated to four independent values
+    var contentPriorities=[2,2,2,2]
+    static func independentPriorityFrequency(base:GooseFrequency,manual:GooseFrequency,mode:Int,priority:Int)->GooseFrequency {
+        guard mode==0 else{return manual}
+        return GooseFrequency(rawValue:max(0,min(5,base.rawValue+2-max(0,min(4,priority))))) ?? base
+    }
     static func prioritizedFrequency(base:GooseFrequency,manual:GooseFrequency,mode:Int,priority:Int,family:Int)->GooseFrequency {
         guard mode==0 else{return manual}
         guard (1...4).contains(priority) else{return base}
@@ -190,7 +205,7 @@ final class GoosePanel: NSPanel {
         return GooseFrequency(rawValue:adjusted) ?? base
     }
     func effectiveFrequency(_ manual:GooseFrequency,family:Int)->GooseFrequency {
-        Self.prioritizedFrequency(base:temperament.frequency,manual:manual,mode:frequencyMode,priority:contentPriority,family:family)
+        Self.independentPriorityFrequency(base:temperament.frequency,manual:manual,mode:frequencyMode,priority:contentPriorities.indices.contains(family-1) ? contentPriorities[family-1]:2)
     }
     var effectiveTextFrequency:GooseFrequency {effectiveFrequency(textFrequency,family:1)}
     var effectiveMemeFrequency:GooseFrequency {effectiveFrequency(memeFrequency,family:2)}
@@ -291,6 +306,10 @@ final class GoosePanel: NSPanel {
         frequencyMode=prefs.object(forKey:"frequencyMode") as? Int ?? (prefs.object(forKey:"textFrequency") != nil || prefs.object(forKey:"memeFrequency") != nil || prefs.object(forKey:"adviceFrequency") != nil ? 1:0)
         frequencyMode=frequencyMode==1 ? 1:0
         contentPriority=max(0,min(4,prefs.integer(forKey:"contentPriority")))
+        if let saved=prefs.array(forKey:"contentPriorities") as? [Int],saved.count==4 {contentPriorities=saved.map{max(0,min(4,$0))}}
+        else if (1...4).contains(contentPriority){contentPriorities[contentPriority-1]=3}
+        gooseColorIndex=max(0,min(5,prefs.integer(forKey:"gooseColorIndex")))
+        settingsTheme=max(0,min(2,prefs.integer(forKey:"settingsTheme")))
         sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
         GooseAIBackend.migratePreferences(prefs)
         gooseRole=String((prefs.string(forKey:"gooseRole") ?? "").prefix(1500))
@@ -311,6 +330,8 @@ final class GoosePanel: NSPanel {
         mudEnabled=prefs.object(forKey:"mudEnabled") as? Bool ?? true
         honkEnabled=prefs.object(forKey:"honkEnabled") as? Bool ?? true
         soundVolume=Self.clampSoundVolume(prefs.object(forKey:"soundVolume") as? Double ?? 1.0)
+        honkVolume=Self.clampSoundVolume(prefs.object(forKey:"honkVolume") as? Double ?? 1.0)
+        speechVolume=Self.clampSoundVolume(prefs.object(forKey:"speechVolume") as? Double ?? 1.0)
         randomRemarksEnabled=prefs.object(forKey:"randomRemarksEnabled") as? Bool ?? true
         autoMemesEnabled=prefs.object(forKey:"autoMemesEnabled") as? Bool ?? true
         autoGIFEnabled=prefs.object(forKey:"autoGIFEnabled") as? Bool ?? autoMemesEnabled
@@ -319,11 +340,13 @@ final class GoosePanel: NSPanel {
         nextNap=scheduleStart+Double.random(in:temperament.sleepInterval)
         nextMove=scheduleStart+Double.random(in:temperament.movementInterval)
         nextMud=scheduleStart+Double.random(in:mudInterval)
+        nextIdleRoutine=scheduleStart+Double.random(in:120...300)
         _=hotkey.register()
         prankEnabled=hotkey.registered && (prefs.object(forKey:"prankEnabled") as? Bool ?? true) && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")})
         if prankEnabled {nextPrank=scheduleStart+Double.random(in:temperament.prankInterval)}
         setupMenu()
         setupWindows()
+        goose.setPlumage(index:gooseColorIndex)
         contextSelectionWatch=GooseContextProviderStore.shared.$selectedID.dropFirst().removeDuplicates().sink { [weak self] _ in
             self?.cancelContextProviderAction()
         }
@@ -346,8 +369,8 @@ final class GoosePanel: NSPanel {
         if restoreObservationPermission(){return}
         if CommandLine.arguments.contains("--demo") { show(GooseBrain.fallback(demoContext,meme:true,spicy:true),duration:12) }
         else if aiPreviouslyAvailable==false {
-            showLocal(GooseRemark(text:"Apple Intelligence недоступна. Пока я буду шутить локальными заготовками. Проверь настройки.",meme:false,source:"AI недоступна"),duration:12)
-        } else { show(GooseRemark(text:"Га! Я поселился здесь. Открой 🪿 в строке меню, чтобы включить наблюдение в настройках.",meme:false,source:"Наблюдение пока отключено"),duration:8) }
+            showLocal(GooseRemark(text:"Га! Я тут теперь живу. Правая кнопка мыши на гусе подозрительно полезна… Apple Intelligence пока недоступна.",meme:false,source:"AI недоступна"),duration:12)
+        } else { show(GooseRemark(text:"Га! Я тут теперь живу. Говорят, правая кнопка мыши на гусе творит чудеса... но я ничего не обещаю.",meme:false,source:"Приветствие"),duration:8) }
     }
     func makePanel(rect:CGRect)->GoosePanel {
         let p=GoosePanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -540,6 +563,7 @@ final class GoosePanel: NSPanel {
         if synth.isSpeaking {synth.stopSpeaking(at:.immediate)}
     }
     func enqueue(_ action:GooseAction,manual:Bool=true) {
+        if manual {cancelIdleRoutine()}
         actionQueue.push(action,manual:manual)
     }
     func cancelContextProviderAction(){
@@ -580,6 +604,18 @@ final class GoosePanel: NSPanel {
         contentPriority=value;prefs.set(value,forKey:"contentPriority")
         if frequencyMode==0 {resetContentTimers(now:Date().timeIntervalSinceReferenceDate);resetAutoContentQueue()}
     }
+    func setContentPriority(family:Int,value:Int){
+        guard (1...4).contains(family) else{return}
+        let value=max(0,min(4,value))
+        guard contentPriorities[family-1] != value else{return}
+        contentPriorities[family-1]=value;prefs.set(contentPriorities,forKey:"contentPriorities")
+        if frequencyMode==0 {resetContentTimers(now:Date().timeIntervalSinceReferenceDate);resetAutoContentQueue()}
+    }
+    func setGooseColor(_ index:Int){
+        gooseColorIndex=max(0,min(5,index));prefs.set(gooseColorIndex,forKey:"gooseColorIndex")
+        goose.setPlumage(index:gooseColorIndex)
+    }
+    func setSettingsTheme(_ theme:Int){settingsTheme=max(0,min(2,theme));prefs.set(settingsTheme,forKey:"settingsTheme")}
     @objc func setFrequencyMode(_ sender:NSMenuItem){
         frequencyMode=sender.tag==1 ? 1:0;prefs.set(frequencyMode,forKey:"frequencyMode")
         let now=Date().timeIntervalSinceReferenceDate
@@ -653,6 +689,20 @@ final class GoosePanel: NSPanel {
     func freeBanter(tip:Bool=false) {
         guard !hidden,!isNapping,journey==nil,activeTask==nil else{return}
         lastRemarkTime=Date().timeIntervalSinceReferenceDate
+        if tip && Double.random(in:0..<1)<0.21 {
+            let tips=[
+                "Гусиный совет: щёлкни по мне правой кнопкой мыши. Там спрятан целый арсенал проделок.",
+                "Маловато кувырков? Загляни в «Характер» и добавь активности. Только потом не жалуйся!",
+                "Мои мемы слишком частые? В «Шутки и мемы» можно отдельно настроить каждый вид.",
+                "Хочешь нового гуся без нового гуся? В «Внешность» выбери мне другой цвет.",
+                "Тс-с! В «Звуки» можно отдельно приглушить мой клюв и голос.",
+                "Двойное нажатие на меня — начало разговора. Только не проси писать код лапами."
+            ]
+            let index=Array(tips.indices).filter{$0 != lastSettingsTip}.randomElement() ?? 0
+            lastSettingsTip=index
+            let r=GooseRemark(text:tips[index],meme:false,source:"Совет по настройкам")
+            recordResult(r.source);show(r);return
+        }
         guard SystemLanguageModel.default.isAvailable else {
             let r=tip ? GooseRemark(text:"Совет гуся: сделай короткий перерыв, расправь крылья и вернись к одному конкретному делу.",meme:false,source:"Локальный совет") : randomRemark()
             recordResult(r.source)
@@ -822,12 +872,12 @@ final class GoosePanel: NSPanel {
         speak(r)
     }
     func speak(_ r:GooseRemark) {
-        if sound && soundVolume>0 {
+        if sound && soundVolume*speechVolume>0 {
             synth.stopSpeaking(at:.immediate)
             let voice=AVSpeechUtterance(string:r.text)
             let ru=r.text.unicodeScalars.contains{ $0.value >= 0x0400 && $0.value <= 0x04FF }
             voice.voice=AVSpeechSynthesisVoice(language:ru ? "ru-RU" : "en-US")
-            voice.rate=0.49;voice.pitchMultiplier=1.15;voice.volume=Float(soundVolume)
+            voice.rate=0.49;voice.pitchMultiplier=1.15;voice.volume=Float(soundVolume*speechVolume)
             synth.speak(voice)
         }
     }
@@ -902,16 +952,17 @@ final class GoosePanel: NSPanel {
         goose.thinking=(contextThinking || dialogPose == .generating) && !isNapping && dragOffset==nil && journey==nil && pull==nil && chaseAt==nil && !actualUnder
         goose.lookHeading=nil;goose.lookElevation=0
         if isNapping {
-            goose.walking=false;goose.phase+=dt*1.7;goose.syncPose()
+            cancelIdleRoutine();goose.walking=false;goose.phase+=dt*1.7;goose.syncPose()
             updateTracks(now:now,from:previous);updateFX(now:now);updateDragHit(mouse:mouse);return
         }
         if interactionMenuVisible {
-            goal=position;walkingSpeed=0;goose.walking=false;goose.syncPose()
+            cancelIdleRoutine();goal=position;walkingSpeed=0;goose.walking=false;goose.syncPose()
             updateFX(now:now);updateDragHit(mouse:mouse);return
         }
         reactToMouse(now:now,dt:dt,mouse:mouse)
         defer { updateFX(now:now);updateDragHit(mouse:mouse) }
         if let offset=dragOffset {
+            cancelIdleRoutine()
             if NSEvent.pressedMouseButtons & 1 == 0 {endDrag()}
             else {
                 let target=P(mouse.x-offset.x,mouse.y-offset.y)
@@ -934,7 +985,7 @@ final class GoosePanel: NSPanel {
             }
         }
         if chatInProgress && layerTransition==nil {
-            goal=position;walkingSpeed=0;goose.walking=false
+            cancelIdleRoutine();goal=position;walkingSpeed=0;goose.walking=false
             goose.phase+=dt*2.6
             if now>nextBlink{blinkUntil=now+0.13;nextBlink=now+Double.random(in:2...6)}
             goose.blinking=now<blinkUntil
@@ -943,6 +994,7 @@ final class GoosePanel: NSPanel {
             updateTracks(now:now,from:previous);return
         }
         if specialTick(now:now,dt:dt,mouse:mouse) {
+            cancelIdleRoutine()
             placeGoose();goose.syncPose()
             updateTracks(now:now,from:previous)
             if bubble.isVisible{placeBubble()}
@@ -962,6 +1014,7 @@ final class GoosePanel: NSPanel {
         }
         let dx=goal.x-position.x,dy=goal.y-position.y,d=hypot(dx,dy)
         let walking=d>3
+        tickIdleRoutine(now:now,walking:walking)
         if returningHome && !walking {returningHome=false;nextMove=now+3}
         else if !walking && goose.walking && !follow {nextMove=max(nextMove,now+Double.random(in:temperament.movementInterval))}
         if walking {
@@ -990,6 +1043,24 @@ final class GoosePanel: NSPanel {
         placeGoose();goose.syncPose()
         updateTracks(now:now,from:previous)
         if bubble.isVisible{placeBubble()}
+    }
+    func cancelIdleRoutine(){
+        if activeIdleRoutine != nil {activeIdleRoutine=nil;goose.idleRoutine=nil;goose.idleRoutineProgress=0}
+    }
+    func tickIdleRoutine(now:Double,walking:Bool){
+        guard !walking,!actionBusy,!follow,!returningHome,!actualUnder,!goose.thinking,!bubble.isVisible,actionQueue.count==0 else{cancelIdleRoutine();return}
+        if let routine=activeIdleRoutine {
+            let p=max(0,min(1,(now-idleRoutineStart)/idleRoutineDuration))
+            if p>=1 {cancelIdleRoutine();nextIdleRoutine=now+Double.random(in:140...340)}
+            else {goose.idleRoutine=routine;goose.idleRoutineProgress=CGFloat(p)}
+            return
+        }
+        guard now>=nextIdleRoutine else{return}
+        let selected:Int = (0...4).filter{$0 != (lastIdleRoutine ?? -1)}.randomElement() ?? 0
+        idleRoutineStart=now;idleRoutineDuration=[4.5,3.4,4.2,3.3,3.8][selected]
+        activeIdleRoutine=selected;lastIdleRoutine=selected
+        nextMove=max(nextMove,now+idleRoutineDuration+1.5);nextIdleRoutine=now+idleRoutineDuration+Double.random(in:140...340)
+        goose.idleRoutine=selected;goose.idleRoutineProgress=0
     }
     func placeGoose(){
         // Move only the layer inside a padded transparent window every frame.
@@ -1072,8 +1143,13 @@ final class GoosePanel: NSPanel {
     static func clampSoundVolume(_ value:Double)->Double { value.isFinite ? max(0,min(1,value)):1 }
     func setSoundVolume(_ value:Double){
         soundVolume=Self.clampSoundVolume(value);prefs.set(soundVolume,forKey:"soundVolume")
-        honkPlayer?.volume=honkBaseVolume*Float(soundVolume)
-        if soundVolume==0 && synth.isSpeaking {synth.stopSpeaking(at:.immediate)}
+        refreshAudioVolumes()
+    }
+    func setHonkVolume(_ value:Double){honkVolume=Self.clampSoundVolume(value);prefs.set(honkVolume,forKey:"honkVolume");refreshAudioVolumes()}
+    func setSpeechVolume(_ value:Double){speechVolume=Self.clampSoundVolume(value);prefs.set(speechVolume,forKey:"speechVolume");refreshAudioVolumes()}
+    func refreshAudioVolumes(){
+        honkPlayer?.volume=honkBaseVolume*Float(soundVolume*honkVolume)
+        if soundVolume*speechVolume==0 && synth.isSpeaking {synth.stopSpeaking(at:.immediate)}
     }
     @objc func toggleSound(){sound.toggle();prefs.set(sound,forKey:"voice");if !sound{synth.stopSpeaking(at:.immediate)}}
     @objc func toggleSpicy(){spicy.toggle();prefs.set(spicy,forKey:"spicy")}
@@ -1142,6 +1218,25 @@ final class GoosePanel: NSPanel {
                 app.terminate(nil)
             }
             app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-v19-settings") {
+            app.setActivationPolicy(.prohibited)
+            let fixture=GooseApp()
+            fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.v19-fixture")
+            fixture.setSoundVolume(0.75);fixture.setHonkVolume(0.4);fixture.setSpeechVolume(0.25)
+            fixture.setGooseColor(4);fixture.setSettingsTheme(2)
+            fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
+            let saved=fixture.prefs
+            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==4 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let visuals=GooseSettingsFixture.render(app:fixture)
+            let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
+                guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
+                return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1
+            }
+            let result="V19_\(controls && visuals && sounds ? "OK":"FAIL"): settings=\(controls), themes=\(visuals), fourSounds=\(sounds)"
+            try? result.write(to:URL(fileURLWithPath:"/tmp/goose-v19-settings-fixture.txt"),atomically:true,encoding:.utf8)
+            fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.v19-fixture")
+            return
         }
         if CommandLine.arguments.contains("--probe-subject-context") {
             app.setActivationPolicy(.prohibited)
@@ -1782,7 +1877,7 @@ final class GoosePanel: NSPanel {
             ensure(hypot(pull.end.x-pull.origin.x,pull.end.y-pull.origin.y)<=800.01 && pull.duration>=1 && pull.duration<=5,"bounded distance and duration")
             ensure(GooseApp.quartzTarget(currentApp:P(100,100),currentQuartz:P(100,700),target:P(110,130))==P(110,670),"quartz coordinates")
             let b=BurrowTransition(under:true,start:10)
-            ensure(b.depth(10)==0 && b.depth(10.44)>0.99 && b.depth(11)==0,"burrow curve")
+            ensure(b.depth(10)==0 && b.depth(10+b.duration/2)>0.99 && b.depth(10+b.duration+0.01)==0,"burrow curve")
             ensure(SpeechBubbleView.sizeFor("Hello").width>=112,"speech bubble sizing")
             ensure(SpeechBubbleView.sizeFor(String(repeating:"word ",count:40)).width<=254,"speech bubble width")
             ensure(j.route.count>=2 && j.route.last==j.exit,"scamper waypoints")
@@ -1869,11 +1964,14 @@ final class GoosePanel: NSPanel {
                 ensure((1...4).allSatisfy{GooseApp.prioritizedFrequency(base:base,manual:.rare,mode:0,priority:0,family:$0)==base},"balanced priority preserves temperament")
                 ensure((0...4).allSatisfy{GooseApp.prioritizedFrequency(base:base,manual:.calm,mode:1,priority:$0,family:2) == .calm},"manual frequency ignores content priority")
             }
+            ensure(GooseApp.independentPriorityFrequency(base:.moderate,manual:.calm,mode:0,priority:4) == .chaos && GooseApp.independentPriorityFrequency(base:.moderate,manual:.calm,mode:0,priority:0) == .quiet,"independent high and low family priorities")
+            ensure(GooseApp.independentPriorityFrequency(base:.moderate,manual:.rare,mode:1,priority:4) == .rare && GooseApp.independentPriorityFrequency(base:.chaos,manual:.rare,mode:0,priority:0) == .moderate,"manual priority separation and clamp")
             ensure(GooseAIBackend.migrationFixtureChecks(),"legacy AI preference removed; other preferences preserved")
             ensure(GooseProviderStore.fixtureChecks(),"compatible provider profiles, private credentials, migration and URL policy")
             ensure(GooseChatGPT.fixtureChecks(),"official OAuth PKCE, JWT, scope, SSE and credential safety fixtures")
             ensure(GooseExternalContext.fixtureChecks(),"external context payload only fixed tags; response privacy validation")
             ensure(GooseApp.clampSoundVolume(-1)==0 && GooseApp.clampSoundVolume(2)==1 && GooseApp.clampSoundVolume(0.42)==0.42 && GooseApp.clampSoundVolume(.nan)==1,"safe master sound volume bounds")
+            ensure(GooseIdleMotion.fixtureChecks(),"five bounded rare idle bone animations")
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
             ensure(GooseConversationStore.fixtureChecks(),"legacy archive and image attachment roundtrip")

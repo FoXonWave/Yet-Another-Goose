@@ -46,7 +46,7 @@ import CoreGraphics
 struct BurrowTransition {
     let under:Bool
     let start:Double
-    let duration:Double=0.88
+    let duration:Double=1.60
     func progress(_ now:Double)->Double {max(0,min(1,(now-start)/duration))}
     func depth(_ now:Double)->CGFloat {
         let p=progress(now)
@@ -202,10 +202,10 @@ final class DustView:NSView {
         honkRemaining=max(0,honkRemaining-1)
         honkStart=now;honkUntil=now+0.85
         let testing=CommandLine.arguments.contains(where:{$0.hasPrefix("--probe-") || $0=="--smoke-ui"})
-        if honkEnabled && !testing && soundVolume>0 {
-            let name=quietQuack ? "quack" : (Bool.random() ? "honk" : "quack")
+        if honkEnabled && !testing && soundVolume*honkVolume>0 {
+            let name=quietQuack ? ["quack","honk-high"].randomElement()! : ["honk","quack","honk-low","honk-high"].randomElement()!
             if let url=Bundle.main.url(forResource:name,withExtension:"wav"),let player=try? AVAudioPlayer(contentsOf:url){
-                honkPlayer=player;honkBaseVolume=quietQuack ? 0.13 : 0.26;player.volume=honkBaseVolume*Float(soundVolume);player.rate=quietQuack ? 1.05 : 0.78;player.enableRate=true;player.prepareToPlay();player.play()
+                honkPlayer=player;honkBaseVolume=quietQuack ? 0.13 : 0.26;player.volume=honkBaseVolume*Float(soundVolume*honkVolume);player.enableRate=true;player.rate=Float.random(in:0.93...1.08);player.prepareToPlay();player.play()
                 honkUntil=now+max(0.85,player.duration/Double(player.rate)+0.17)
             }
         }
