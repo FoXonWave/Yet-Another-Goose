@@ -167,15 +167,40 @@ final class DustView:NSView {
         nextHonk=now+Double.random(in:35...85)
         playHonk(now:now)
     }
-    func playHonk(now:Double) {
+    /// Chat quacks are short, quiet punctuation, not an extra random honk
+    /// action. They never interrupt queued/manual sounds or speech synthesis.
+    func updateChatQuack(now:Double,pose:GooseChatPose) {
+        if chatQuackActive && now>=honkUntil {chatQuackActive=false}
+        if pose == .none || !honkEnabled {
+            if chatQuackActive {
+                honkPlayer?.stop();honkUntil=0;goose.honk=0;chatQuackActive=false
+            }
+            nextChatQuack=Double.greatestFiniteMagnitude
+        } else if pose == .speaking {
+            if lastChatPose != .speaking || nextChatQuack==Double.greatestFiniteMagnitude {
+                // Even the shortest reply reveal lasts about 300 ms.
+                nextChatQuack=now+Double.random(in:0.12...0.22)
+            }
+            if now>=nextChatQuack && !synth.isSpeaking && honkRemaining==0 && now>=honkUntil {
+                playHonk(now:now,quietQuack:true)
+                chatQuackActive=true
+                nextChatQuack=now+Double.random(in:4.5...7.0)
+            }
+        } else {
+            // Let a short quack finish naturally if reveal ends first.
+            nextChatQuack=Double.greatestFiniteMagnitude
+        }
+        lastChatPose=pose
+    }
+    func playHonk(now:Double,quietQuack:Bool=false) {
         honkRemaining=max(0,honkRemaining-1)
         honkStart=now;honkUntil=now+0.85
         let testing=CommandLine.arguments.contains(where:{$0.hasPrefix("--probe-") || $0=="--smoke-ui"})
         if honkEnabled && !testing {
-            let name=Bool.random() ? "honk" : "quack"
+            let name=quietQuack ? "quack" : (Bool.random() ? "honk" : "quack")
             if let url=Bundle.main.url(forResource:name,withExtension:"wav"),let player=try? AVAudioPlayer(contentsOf:url){
-                honkPlayer=player;player.volume=0.26;player.rate=0.78;player.enableRate=true;player.prepareToPlay();player.play()
-                honkUntil=now+max(0.85,player.duration/0.78+0.17)
+                honkPlayer=player;player.volume=quietQuack ? 0.13 : 0.26;player.rate=quietQuack ? 1.05 : 0.78;player.enableRate=true;player.prepareToPlay();player.play()
+                honkUntil=now+max(0.85,player.duration/Double(player.rate)+0.17)
             }
         }
     }

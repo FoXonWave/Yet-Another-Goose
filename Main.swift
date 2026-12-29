@@ -186,6 +186,9 @@ final class GoosePanel: NSPanel {
     // 0 random, 1 context only, 2 both. Disabling observation always enforces random.
     var jokeContentMode=2, memeContentMode=2, gifContentMode=2, adviceContentMode=2
     var chatInProgress=false
+    var chatQuackActive=false
+    var lastChatPose:GooseChatPose = .none
+    var nextChatQuack=Double.greatestFiniteMagnitude
     var historyPreview:[GooseHistoryPreview]=[]
     var currentHistoryID:UUID?
     var queuePreview:[GooseQueuePreview] {
@@ -749,7 +752,12 @@ final class GoosePanel: NSPanel {
         let previous=position
         if now>bubbleUntil,bubble.isVisible{bubble.orderOut(nil)}
         updateHonk(now:now)
-        goose.thinking=(contextThinking || gooseChatIsThinking) && journey==nil && pull==nil && chaseAt==nil && !actualUnder
+        let dialogPose:GooseChatPose = chatInProgress && layerTransition==nil && !actualUnder &&
+            !isNapping && !interactionMenuVisible && dragOffset==nil && journey==nil && pull==nil &&
+            chaseAt==nil && activeTask==nil ? gooseChatPose : .none
+        goose.chatPose=dialogPose
+        updateChatQuack(now:now,pose:dialogPose)
+        goose.thinking=(contextThinking || dialogPose == .generating) && !isNapping && dragOffset==nil && journey==nil && pull==nil && chaseAt==nil && !actualUnder
         goose.lookHeading=nil;goose.lookElevation=0
         if isNapping {
             goose.walking=false;goose.phase+=dt*1.7;goose.syncPose()
@@ -784,7 +792,11 @@ final class GoosePanel: NSPanel {
             }
         }
         if chatInProgress && layerTransition==nil {
-            goal=position;walkingSpeed=0;goose.walking=false;goose.syncPose()
+            goal=position;walkingSpeed=0;goose.walking=false
+            goose.phase+=dt*2.6
+            if now>nextBlink{blinkUntil=now+0.13;nextBlink=now+Double.random(in:2...6)}
+            goose.blinking=now<blinkUntil
+            goose.syncPose()
             if bubble.isVisible{bubble.orderOut(nil)}
             updateTracks(now:now,from:previous);return
         }
@@ -1615,6 +1627,7 @@ final class GoosePanel: NSPanel {
             ensure(GooseAIBackend.route(mode:.auto,purpose:.typedChat,localAvailable:true,cloudAvailable:true) == .cloud,"auto prefers available cloud")
             ensure(GooseAIBackend.route(mode:.cloud,purpose:.automaticContext,localAvailable:true,cloudAvailable:true) == .local,"screen processing stays local")
             ensure(GooseAIBackend.route(mode:.auto,purpose:.automaticContext,localAvailable:false,cloudAvailable:true) == nil,"no screen fallback to cloud")
+            ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
             ensure(GooseConversationStore.fixtureChecks(),"legacy archive and image attachment roundtrip")
             print("PASS \(checks)/\(checks); \(GooseBrain.availabilityText())")

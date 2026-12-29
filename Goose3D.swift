@@ -13,6 +13,41 @@ final class RenderFrameMeter:NSObject,SCNSceneRendererDelegate {
     func values()->[Double]{lock.lock();defer{lock.unlock()};return times}
 }
 
+/// The dialog owns phase, the pet owns the bounded physical choreography.
+enum GooseChatPose: Equatable {
+    case none, waitingForInput, generating, speaking
+}
+
+/// Unitless sampled animation values; no scene or user input required.
+struct GooseChatDance {
+    let sway: Float
+    let bob: Float
+    let leftStep: Float
+    let rightStep: Float
+    let nod: Float
+    let jaw: Float
+    static let zero=Self(sway:0,bob:0,leftStep:0,rightStep:0,nod:0,jaw:0)
+    static func sample(phase: Float) -> Self {
+        // Alternate little steps with an occasional pause between flourishes.
+        let envelope = 0.45 + 0.55 * pow(max(0, sin(phase * 0.24)), 2)
+        let beat = sin(phase * 1.65)
+        return Self(sway:envelope*beat,
+                    bob:envelope*pow(sin(phase * 1.65),2),
+                    leftStep:envelope*pow(max(0,beat),2),
+                    rightStep:envelope*pow(max(0,-beat),2),
+                    nod:0.6*sin(phase*2.3)+0.4*sin(phase*3.7),
+                    jaw:pow(max(0,sin(phase*4.4)),2))
+    }
+    static func fixtureChecks()->Bool {
+        let a=(0..<240).map {sample(phase:Float($0)*0.08)}
+        return a.allSatisfy {v in
+            abs(v.sway)<=1.001 && v.bob>=0 && v.bob<=1.001 &&
+            v.leftStep>=0 && v.rightStep>=0 && v.leftStep*v.rightStep==0 &&
+            abs(v.nod)<=1.001 && v.jaw>=0 && v.jaw<=1.001
+        } && a.contains {$0.leftStep>0.5} && a.contains {$0.rightStep>0.5}
+    }
+}
+
 /// Original native 3D goose. The scene is deliberately small: a hand-shaped
 /// silhouette, a soft shadow, and independently articulated legs and neck.
 /// No image textures, third-party models, or desktop access are needed.
@@ -35,6 +70,9 @@ final class Goose3DView: NSView {
     private var neckTurn:CGFloat=0
     private var gazePitch:CGFloat=0
     var thinking=false
+    var chatPose:GooseChatPose = .none
+    private var danceBlend:CGFloat=0
+    private var talkBlend:CGFloat=0
     var lifted=false
     var sleeping=false
     private var sleepBlend:CGFloat=0
@@ -599,8 +637,12 @@ final class Goose3DView: NSView {
         headTurn+=(desiredHead-headTurn)*0.11
         let desiredPitch:CGFloat=trackingHead ? lookElevation : (lifted ? -0.12:0)
         gazePitch+=(desiredPitch-gazePitch)*0.11
+        // Conversation poses never fight locomotion, lift, sleep or burrowing.
+        let chatSafe = !walking && !carrying && !lifted && !sleeping && burrow<0.05
+        danceBlend+=((chatSafe && chatPose == .waitingForInput ? 1:0)-danceBlend)*0.10
+        talkBlend+=((chatSafe && chatPose == .speaking ? 1:0)-talkBlend)*0.14
         sleepBlend+=((sleeping ? 1:0)-sleepBlend)*0.065
-        thinkBlend+=((thinking ? 1:0)-thinkBlend)*0.12
+        thinkBlend+=(((thinking || (chatSafe && chatPose == .generating)) ? 1:0)-thinkBlend)*0.12
         liftBlend+=((lifted ? 1:0)-liftBlend)*0.10
         liftTilt+=(dragTilt-liftTilt)*0.12
         gait += ((walking && !lifted && !sleeping ? 1 : 0) - gait) * 0.12
@@ -610,6 +652,9 @@ final class Goose3DView: NSView {
 
         // Smooth turning, a slight side-to-side waddle and counter-nod.
         let p = Float(phase)
+        let dance=chatSafe ? Float(danceBlend) : 0
+        let talk=chatSafe ? Float(talkBlend) : 0
+        let motion=(dance>0.001 || talk>0.001) ? GooseChatDance.sample(phase:p):GooseChatDance.zero
         let walk = Float(gait)
         let rest=Float(sleepBlend)
         let bob = walk * (0.008 + 0.020 * (1-cos(2*p))*0.5) + (1 - walk) * 0.010 * sin(p * 0.5)
@@ -635,18 +680,25 @@ final class Goose3DView: NSView {
             shadowLight?.shadowRadius=6.0+liftBlend*2.5
             shadowLight?.shadowColor=NSColor.black.withAlphaComponent((0.095-liftBlend*0.025)*CGFloat(1-0.85*tuck))
         }
-        bodyRig.simdPosition = SIMD3(0, bob*(1-tuck)-rest*0.31+rest*0.008*sin(p), sway*(1-tuck))
+        let bodyHeight:Float = bob*(1-tuck)-rest*0.31+rest*0.008*sin(p)
+        let dancingHeight:Float = dance*0.027*motion.bob
+        let bodySway:Float = sway*(1-tuck)+dance*0.035*motion.sway
+        bodyRig.simdPosition = SIMD3(0, bodyHeight+dancingHeight, bodySway)
         bodyRig.simdScale = SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
-        bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)
-        bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)
+        bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)+talk*0.018*motion.nod
+        bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)+dance*0.065*motion.sway
+        bodyRig.simdEulerAngles.y = dance*0.075*motion.sway
         neckRig.simdEulerAngles.y=Float(neckTurn)*(1-rest) - rest*0.18
-        neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)
+        neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)-dance*0.045*motion.sway
         neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.36*tuck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
         neckRig.simdScale = SIMD3(1,1+0.105*calling-0.16*tuck-rest*0.34,1)
         headRig.simdPosition=SIMD3(0.30-rest*0.10,0.80-rest*0.09,rest*0.14)
         headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)
-        headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04
-        headRig.simdEulerAngles.z = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4) + walk * 0.041 * sin(p + 0.9) + Float(carryBlend) * 0.035 - 0.08*tuck + 0.08*calling
+        headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04-dance*0.060*motion.sway
+        let idlePitch:Float = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4)
+        let actionPitch:Float = walk * 0.041 * sin(p + 0.9) + Float(carryBlend) * 0.035 - 0.08*tuck + 0.08*calling
+        let chatPitch:Float = (dance*0.052+talk*0.085)*motion.nod
+        headRig.simdEulerAngles.z = idlePitch+actionPitch+chatPitch
         // At rest the neck bends back and the head is independently turned
         // towards the wing. Resolve the bill direction in body space rather
         // than combining Euler rotations at the neck bend.
@@ -660,7 +712,7 @@ final class Goose3DView: NSView {
             let first = eye.simdScale
             eye.simdScale = SIMD3(first.x, 0.056 * Float(eyelid), first.z)
         }
-        mandible.simdEulerAngles.z = -0.15 * Float(carryBlend) - 0.46 * calling
+        mandible.simdEulerAngles.z = -0.15 * Float(carryBlend) - max(0.46 * calling, talk*0.19*motion.jaw)
         note.isHidden = carryBlend < 0.05
         note.simdEulerAngles.z = -0.13 + walk * 0.05 * sin(p)
         note.opacity = carryBlend
@@ -682,6 +734,12 @@ final class Goose3DView: NSView {
                 lift = 0.105 * walk * pow(sin(.pi * t),2)
                 pitch = 0.22 * walk * sin(2 * .pi * t)
             }
+            // In-place toe taps use the same IK legs, not panel movement.
+            let tap=dance*(index==0 ? motion.leftStep : motion.rightStep)
+            lift+=tap*0.090
+            swingX+=tap*0.075
+            pitch-=tap*0.16
+            if tap>0.18 {planted[index]=false}
             let ankle = SIMD3<Float>(leg.hipX + swingX-rest*0.14 + Float(liftBlend)*0.10*sin(p+Float(index)*3.14), 0.043 + lift - Float(liftBlend)*0.035, leg.z)
             let hip = bodyRig.simdConvertPosition(SIMD3<Float>(leg.hipX, 0.50, leg.z), to: yawRoot)
             let knee = SIMD3<Float>((hip.x + ankle.x) * 0.5 - 0.065,
