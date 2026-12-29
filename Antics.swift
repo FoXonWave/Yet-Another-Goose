@@ -39,7 +39,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         .init(id:"217743513",name:"UNO Draw 25 Cards",url:"https://i.imgflip.com/3lmzyx.jpg"),
         .init(id:"252600902",name:"Always Has Been",url:"https://i.imgflip.com/46e43q.png"),
         .init(id:"322841258",name:"Anakin Padme 4 Panel",url:"https://i.imgflip.com/5c7lwq.png"),
-        .init(id:"131940431",name:"Gru's Plan",url:"https://i.imgflip.com/26jxvz.jpg")
+        .init(id:"131940431",name:"Gru's Plan",url:"https://i.imgflip.com/26jxvz.jpg"),
+        .init(id:"188390779",name:"Woman Yelling At Cat",url:"https://i.imgflip.com/345v97.jpg"),
+        .init(id:"247375501",name:"Buff Doge vs. Cheems",url:"https://i.imgflip.com/43a45p.png")
     ]
     private let session:URLSession
     private var catalog:[MemeTemplate]=[]
@@ -86,6 +88,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         return u
     }
     static func gifTopicWords(_ category:String)->[String] {
+        if let subject=GooseBrain.subject(category){return subject.mediaAliases}
         switch category {
         case "food ordering":return ["food","pizza","eat","burger","hungry","hunger","cooking","chef","snack","restaurant","dinner","chew"]
         case "software development and tasks":return ["code","coding","programmer","computer","keyboard","work","developer","typing","laptop","debug","programming","bug","error"]
@@ -127,7 +130,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         "hungry":["hungry","hunger","eating","eat","food"]
     ]
     static func metadataMatches(_ term:String,name:String)->Bool {
-        (aliases[term] ?? [term]).contains(where:{GooseBrain.matchesAlias($0,in:name)})
+        if let subject=GooseBrain.subjectForTag(term) {
+            return subject.mediaAliases.contains{GooseBrain.subjectMatches($0,in:name)}
+        }
+        return (aliases[term] ?? [term]).contains(where:{GooseBrain.matchesAlias($0,in:name)})
     }
     static func safeGIFCaption(_ value:String)->Bool {
         let lower=value.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
@@ -173,6 +179,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         return out
     }
     static func gifFeed(category:String)->URL {
+        if let subject=GooseBrain.subject(category){return publicSearchURL(terms:[subject.tag])!}
         let slug:String
         switch category {
         case "food ordering":slug="food"
@@ -219,7 +226,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let safe=GooseBrain.allowedSearchTerms(requested)
         let context=GooseBrain.categoryTopics(category)
         var selected:[String]=[]
-        if let primary=safe.first(where:{context.contains($0) || (context.isEmpty && GooseBrain.topicTerms.contains($0))}){
+        if let subject=GooseBrain.subject(category) {selected.append(subject.tag)}
+        else if let primary=safe.first(where:{context.contains($0) || (context.isEmpty && GooseBrain.topicTerms.contains($0))}){
             selected.append(primary)
         }else if let primary=context.first {selected.append(primary)}
         if let reaction=safe.first(where:{GooseBrain.reactionTerms.contains($0) && !selected.contains($0)}){
@@ -237,6 +245,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard safeGIFURL(url.absoluteString) != nil,safeGIFCaption(label) else{return nil}
             if selected.isEmpty && broad.isEmpty{return Match(url:url,label:label,score:1,summary:"Тренды · без контекста")}
             let topicHit=specifiedTopic.map{metadataMatches($0,name:label)} ?? false
+            // A specific subject must be visible in public metadata. A generic
+            // facepalm reaction cannot substitute for an actual cat/dog/etc.
+            if GooseBrain.subject(category) != nil && !topicHit{return nil}
             let broadHit=broad.contains(where:{GooseBrain.matchesAlias($0,in:label)})
             let reactionHits=reactions.filter{metadataMatches($0,name:label)}.count
             // No unrelated random fallback. A reaction without topic is
@@ -319,7 +330,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         // Actual externally sent values are exclusively known, fixed activity
         // and reaction words. No raw title, OCR, caption, name or role.
-        let query=Array(selected.prefix(2))
+        let query=GooseBrain.subject(category).map{[$0.tag]} ?? Array(selected.prefix(2))
         if let page=Self.publicSearchURL(terms:query) {
             let candidates=try await publicCandidates(url:page)
             for match in nonRepeating(Self.relevantGIFs(candidates,category:category,terms:selected)).prefix(5){
@@ -367,9 +378,17 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }catch{if Task.isCancelled{throw CancellationError()}}
             if catalog.isEmpty{catalog=Self.fixed}
         }
+        let subject=GooseBrain.subject(category)
+        if let subject {
+            for template in Self.fixed where Self.metadataMatches(subject.tag,name:template.name) && !catalog.contains(where:{$0.id==template.id}) {catalog.append(template)}
+        }
         let preferred=Self.categoryTemplates[category] ?? []
         let reactionIDs=selected.reduce(into:Set<String>()){$0.formUnion(Self.reactionTemplates[$1] ?? [])}
         let matches=catalog.compactMap{template->(MemeTemplate,Int,String)? in
+            if let subject {
+                guard Self.metadataMatches(subject.tag,name:template.name),Self.safeGIFCaption(template.name) else{return nil}
+                return (template,12,"Шаблон · по теме")
+            }
             if preferred.contains(template.id) {
                 return (template,reactionIDs.contains(template.id) ? 9:6,"Шаблон · по общей теме")
             }
@@ -378,7 +397,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         let fresh=matches.filter{!recentIDs.contains($0.0.id)}
         let last=Set(recentIDs.suffix(5))
-        let candidates=(fresh.isEmpty ? matches.filter{!last.contains($0.0.id)}:fresh).shuffled().sorted{$0.1>$1.1}
+        let candidates=(subject != nil ? fresh:(fresh.isEmpty ? matches.filter{!last.contains($0.0.id)}:fresh)).shuffled().sorted{$0.1>$1.1}
         for (template,_,summary) in candidates.prefix(5){
             try Task.checkCancellation()
             guard let url=Self.safeImageURL(template.url) else{continue}
@@ -390,8 +409,18 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                       w>0,h>0,w<=8000,h<=8000,w*h<=32_000_000,
                       let img=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1024,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else{continue}
                 recentIDs.append(template.id);if recentIDs.count>36{recentIDs.removeFirst()}
-                return MemeAsset(image:NSImage(cgImage:img,size:NSSize(width:img.width,height:img.height)),name:String(template.name.prefix(80)),sourceURL:url,matchSummary:summary,searchTerms:[])
+                return MemeAsset(image:NSImage(cgImage:img,size:NSSize(width:img.width,height:img.height)),name:String(template.name.prefix(80)),sourceURL:url,matchSummary:summary,searchTerms:subject.map{[$0.tag]} ?? [])
             }catch{if Task.isCancelled{throw CancellationError()}}
+        }
+        // The generic template catalog is small. For specific subjects,
+        // obtain the first frame of a genuinely matched public GIF, not an
+        // unrelated reaction picture. It remains a static meme with a caption.
+        if subject != nil {
+            if var matched=try? await fetchTrending(category:category,searchTerms:selected) {
+                matched.animatedData=nil;matched.matchSummary="Статичный кадр · по теме"
+                return matched
+            }
+            try Task.checkCancellation()
         }
         // Main presents the goose's text-only note with an explicit source.
         throw Failure.notAvailable

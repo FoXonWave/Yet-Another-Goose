@@ -131,18 +131,8 @@ enum GooseExternalContext {
     // The input is constructed from this fixed catalog, not interpolated
     // from title, app, OCR, role, or conversation. Brain does classification
     // locally; only the resulting broad label and its allowlisted tags leave.
-    private static let categories:[String:String]=[
-        "food ordering":"Choosing food, looking at a menu or ordering a meal",
-        "software development and tasks":"Software development, coding or technical work",
-        "online shopping":"Comparing products, shopping or checking a cart",
-        "video or gaming":"Watching a video or playing a game",
-        "planning or meeting":"Planning, scheduling, reviewing tasks or attending a meeting",
-        "writing or reading":"Reading or writing a document, notes or an article",
-        "communication":"Reading or writing messages or email",
-        "creative work":"Creating or editing visual, musical or design work",
-        "computer files and settings":"Organizing files, working with folders or computer preferences",
-        "general computer use":"General computer use; no specific activity is reliably known"
-    ]
+    // Activity and subject labels are all compile-time constants in GooseBrain.
+    // Do not interpolate OCR, window titles, screenshots or free-form labels.
     struct Request:Sendable {
         let evidence:GooseBrain.Evidence
         let instructions:String
@@ -150,16 +140,16 @@ enum GooseExternalContext {
     }
     private static func safeEvidence(_ context:ScreenContext)->GooseBrain.Evidence {
         let raw=GooseBrain.evidence(context)
-        let category=categories[raw.category] != nil ? GooseBrain.knownCategory(raw.category):"general computer use"
+        let category=GooseBrain.knownCategory(raw.category)
         let permitted=Set(category == "general computer use" ? ["computer","goose","browser","desktop"]:GooseBrain.categoryTopics(category))
         let terms=GooseBrain.allowedSearchTerms(raw.terms.filter{permitted.contains($0)})
         let final=terms.isEmpty ? [GooseBrain.categoryTopics(category).first ?? "computer"]:terms
-        return GooseBrain.Evidence(category:category,summary:GooseBrain.categorySummary(category),english:categories[category]!,terms:final)
+        return GooseBrain.Evidence(category:category,summary:GooseBrain.categorySummary(category),english:GooseBrain.categoryEnglish(category),terms:final)
     }
     static func request(context:ScreenContext,forceMeme:Bool,spicy:Bool,tip:Bool,sarcasmLevel:Int)->Request {
         let e=safeEvidence(context),level=GooseBrain.level(spicy:spicy,sarcasmLevel:sarcasmLevel)
         let instructions="""
-        You are a cute mischievous desktop goose. The only context provided is a broad activity label, NOT the user's actual screen or identity. Make a short Russian joke or simple practical tip about the generic activity. Do not invent specific screen content, people, companies, accounts, names, locations, URLs, numbers, filenames, private details, or claim to see anything. Never use tools or request data. Tease harmless choices, never identity or vulnerabilities. Return exactly one JSON object with four strings: caption (one sentence, 4–150 characters), presentation (SAY or MEME), activity (choose only one of the locally listed tags), reaction (choose only one of the allowed reaction tags). No Markdown or extra fields.
+        You are a cute mischievous desktop goose. The only context provided is a broad activity label, NOT the user's actual screen or identity. Make a short Russian joke or simple practical tip about the supplied activity or specific subject. If the subject is cats, dogs, birds or another concrete topic, explicitly mention that subject; do not make generic browsing jokes. Do not invent specific screen content, people, companies, accounts, names, locations, URLs, numbers, filenames, private details, or claim to see anything. Never use tools or request data. Tease harmless choices, never identity or vulnerabilities. Return exactly one JSON object with four strings: caption (one sentence, 4–150 characters), presentation (SAY or MEME), activity (choose only one of the locally listed tags), reaction (choose only one of the allowed reaction tags). No Markdown or extra fields.
         """
         let action=tip ? "SAY; one simple practical tip, not a joke":forceMeme ? "MEME; short meme caption":"SAY or MEME; according to the joke"
         let sample="""
@@ -214,13 +204,15 @@ enum GooseExternalContext {
         if GooseBrain.mayCopyPrivateText(text,from:local){return false}
         // A capitalized user/project identifier from the local context might
         // be copied as a single word; reject it too, except ordinary tags.
-        let allowed=Set((categories.values.joined(separator:" ")+" "+GooseBrain.topicTerms.joined(separator:" ")+" гусь га").lowercased().components(separatedBy:CharacterSet.alphanumerics.inverted))
+        let allowed=Set((GooseBrain.fixedActivityVocabulary+" "+GooseBrain.topicTerms.joined(separator:" ")+" гусь га").lowercased().components(separatedBy:CharacterSet.alphanumerics.inverted))
         let words=Set(GooseBrain.normalizedWords(text))
+        let subject=GooseBrain.subject(GooseBrain.category(context))
         if let regex=try? NSRegularExpression(pattern:#"\b[\p{Lu}][\p{L}\d_-]{3,}\b"#) {
             for m in regex.matches(in:local,range:NSRange(local.startIndex...,in:local)) {
                 if let r=Range(m.range,in:local) {
                     let candidate=local[r].lowercased()
-                    if !allowed.contains(candidate),words.contains(candidate){return false}
+                    let subjectWord=subject?.aliases.contains{GooseBrain.subjectMatches($0,in:candidate)} ?? false
+                    if !allowed.contains(candidate),!subjectWord,words.contains(candidate){return false}
                 }
             }
         }
@@ -250,7 +242,7 @@ enum GooseExternalContext {
             guard !text.contains(":"),!text.contains("|"),!text.contains("["),!text.contains("]") else{return nil}
             caption=text;kind=forceMeme ? "MEME":"SAY";activity=request.evidence.terms.first ?? "computer";reaction=GooseBrain.reactionForCaption(text)
         }
-        guard safeCaption(caption,context:context) else{return nil}
+        guard safeCaption(caption,context:context),GooseBrain.captionMatchesSubject(caption,evidence:request.evidence) else{return nil}
         let terms=GooseBrain.searchTerms(for:request.evidence,activity:activity,reaction:reaction,caption:caption)
         return GooseBrain.normalize(caption,forceMeme:!tip && (forceMeme || kind=="MEME"),source:source,
                                     contextSummary:request.evidence.summary,searchTerms:terms,category:request.evidence.category)

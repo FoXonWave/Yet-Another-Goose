@@ -166,6 +166,7 @@ final class ScreenObserver: NSObject {
     struct OCRevidence:Sendable {
         let center:String
         let peripheral:String
+        var visualSubjects:[String]=[]
         var combined:String{[center,peripheral].filter{!$0.isEmpty}.joined(separator:"\n")}
     }
     // Deterministic center relevance; independent of the real desktop and
@@ -220,17 +221,40 @@ final class ScreenObserver: NSObject {
             }
             result=rankOCR(lines)
         }catch{}
-        if result.combined.trimmingCharacters(in:.whitespacesAndNewlines).count<40 {
-            // Generic local visual topics only; no person/face recognition.
-            let visual=VNClassifyImageRequest()
-            do {
-                try VNImageRequestHandler(cgImage:image).perform([visual])
-                let labels=(visual.results ?? []).filter{$0.confidence>0.24}.prefix(4).map{$0.identifier}
-                if !labels.isEmpty {
-                    result=OCRevidence(center:result.center,peripheral:[result.peripheral,"Visual topics: "+labels.joined(separator:", ")].filter{!$0.isEmpty}.joined(separator:"\n"))
+        // Inspect the working area even when OCR finds text: a browser with
+        // cat images typically contains navigation, captions and advertisements.
+        // Pixels stay in Vision on-device and only fixed subject labels survive.
+        let w=image.width,h=image.height
+        let crop=CGRect(x:Double(w)*0.10,y:Double(h)*0.13,width:Double(w)*0.80,height:Double(h)*0.74).integral
+        let central=image.cropping(to:crop) ?? image
+        let animals=VNRecognizeAnimalsRequest()
+        let visual=VNClassifyImageRequest()
+        var labels:[String]=[]
+        do {
+            try VNImageRequestHandler(cgImage:central).perform([animals])
+            let hits=(animals.results ?? []).compactMap{item->(String,Float,CGFloat)? in
+                guard let label=item.labels.first,
+                    let subject=GooseBrain.visualSubject(for:label.identifier),
+                    ["cat","dog"].contains(subject),label.confidence>=0.55 else{return nil}
+                return (subject,label.confidence,item.boundingBox.width*item.boundingBox.height)
+            }
+            for subject in ["cat","dog"] {
+                let matching=hits.filter{$0.0==subject}
+                if matching.contains(where:{$0.2>=0.022}) || matching.filter({$0.2>=0.009 && $0.1>=0.65}).count>=2 {
+                    labels.append(subject)
                 }
-            }catch{}
-        }
+            }
+        }catch{}
+        // Classification supplements animal detection (birds, rabbits, etc.)
+        // without letting vague/low-confidence top labels dictate the subject.
+        do {
+            try VNImageRequestHandler(cgImage:central).perform([visual])
+            let inferred=(visual.results ?? []).filter{$0.confidence>=0.38}.prefix(5).map{$0.identifier}
+            let mapped=GooseBrain.fixedVisualTags(Array(inferred))
+            if labels.isEmpty{labels.append(contentsOf:mapped)}
+            else {labels.append(contentsOf:mapped.filter{!["cat","dog","animal"].contains($0)})}
+        } catch {}
+        result.visualSubjects=GooseBrain.fixedVisualTags(labels)
         return result
     }
     nonisolated static func analyzeImage(_ image:CGImage)->String {analyzeRelevantImage(image).combined}
@@ -302,7 +326,7 @@ final class ScreenObserver: NSObject {
             let raw=evidence.combined
             guard !Task.isCancelled,await isCurrent(expected) else {return (.unavailable("Активное окно сменилось во время анализа."),nil)}
             guard !GooseBrain.shouldSkip(bundle: bundle, title: title, text: raw) else { return (.privateWindow,nil) }
-            return (.context(ScreenContext(app: GooseBrain.sanitize(app,max: 70), title: GooseBrain.sanitize(fullDisplay ? "Весь активный экран — "+title : title,max:150), text: GooseBrain.sanitize(raw),centerText:evidence.center,peripheralText:evidence.peripheral)),expected)
+            return (.context(ScreenContext(app: GooseBrain.sanitize(app,max: 70), title: GooseBrain.sanitize(fullDisplay ? "Весь активный экран — "+title : title,max:150), text: GooseBrain.sanitize(raw),centerText:evidence.center,peripheralText:evidence.peripheral,visualSubjects:evidence.visualSubjects)),expected)
         } catch { return (.unavailable("macOS не разрешила получить изображение выбранной области."),nil) }
     }
 }

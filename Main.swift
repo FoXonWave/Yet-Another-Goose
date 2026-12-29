@@ -759,7 +759,7 @@ final class GoosePanel: NSPanel {
                 if manual {self.show(GooseRemark(text:reason,meme:false,source:"Нет захвата экрана"),duration:5)}
             case .context(let context):
                 self.lastStatus=self.observationScope==1 ? "Весь экран · локально" : "Активное окно · локально"
-                let hash=(context.app+"\n"+context.title+"\n"+context.text).hashValue
+                let hash=(context.app+"\n"+context.title+"\n"+context.text+"\n"+context.visualSubjects.joined(separator:",")).hashValue
                 if manual || repeatContext || hash != self.lastContextHash {
                     self.lastContextHash=hash
                     self.thinkingStage="Обдумываю"
@@ -1139,6 +1139,50 @@ final class GoosePanel: NSPanel {
                 let contextSelection=await GooseExternalContext.selectionFixtureChecks()
                 let output="PROVIDERS_\(sync && mock && callback && generic && discovery && context && contextSelection ? "OK":"FAIL"): oauth=\(sync), mockResponses=\(mock), loopback=\(callback), generic=\(generic), discovery=\(discovery), context=\(context), contextSelection=\(contextSelection)"
                 try? output.write(to:URL(fileURLWithPath:"/tmp/goose-v15-provider-fixtures.txt"),atomically:true,encoding:.utf8)
+                app.terminate(nil)
+            }
+            app.run();return
+        }
+        if CommandLine.arguments.contains("--probe-subject-context") {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                var rows=[String]()
+                if let photo=NSImage(contentsOfFile:"/tmp/goose-context-cat-fixture.jpg"),let cg=photo.cgImage(forProposedRect:nil,context:nil,hints:nil) {
+                    let evidence=ScreenObserver.analyzeRelevantImage(cg)
+                    let context=ScreenContext(app:"Browser",title:"Images",text:"Search settings photos",
+                       centerText:"Search settings photos",visualSubjects:evidence.visualSubjects)
+                    rows.append("VISION_CAT_\(GooseBrain.category(context)=="cats" ? "OK":"FAIL"): \(evidence.visualSubjects)")
+                    let browser=NSImage(size:NSSize(width:1280,height:850),flipped:false){rect in
+                        NSColor.white.setFill();rect.fill()
+                        NSColor.lightGray.setFill();NSRect(x:0,y:775,width:1280,height:75).fill()
+                        ("Browser Search Images Settings Sign in" as NSString).draw(at:NSPoint(x:40,y:800),withAttributes:[.font:NSFont.systemFont(ofSize:26),.foregroundColor:NSColor.black])
+                        let ratio=min(940/photo.size.width,620/photo.size.height)
+                        let size=NSSize(width:photo.size.width*ratio,height:photo.size.height*ratio)
+                        photo.draw(in:NSRect(x:(1280-size.width)/2,y:90+(620-size.height)/2,width:size.width,height:size.height))
+                        return true
+                    }
+                    if let mixed=browser.cgImage(forProposedRect:nil,context:nil,hints:nil){
+                        let mixedEvidence=ScreenObserver.analyzeRelevantImage(mixed)
+                        let mixedContext=ScreenContext(app:"Browser",title:"Images",text:mixedEvidence.center+" "+mixedEvidence.peripheral,centerText:mixedEvidence.center,peripheralText:mixedEvidence.peripheral,visualSubjects:mixedEvidence.visualSubjects)
+                        rows.append("VISION_BROWSER_CAT_\(GooseBrain.category(mixedContext) == "cats" ? "OK":"FAIL"): \(mixedEvidence.visualSubjects)")
+                    }
+                }else{rows.append("VISION_IMAGE_UNAVAILABLE")}
+                let article=ScreenContext(app:"Browser",title:"Статья о котиках",text:"Кошки мурлыкают, котята играют. Статья и фотографии.")
+                for tip in [false,true] {
+                    let remark=await GooseBrain.generate(context:article,forceMeme:false,spicy:false,russian:true,tip:tip,sarcasmLevel:2)
+                    let valid=remark.category=="cats" && remark.searchTerms.first=="cat" && GooseBrain.captionMatchesSubject(remark.text,evidence:GooseBrain.evidence(article))
+                    rows.append("CONTEXT_\(tip ? "TIP":"JOKE")_\(valid ? "OK":"FAIL"): \(remark.source) | \(remark.text)")
+                }
+                let media=MemeProvider()
+                do {
+                    let meme=try await media.fetch(category:"cats",searchTerms:["cat","thinking"])
+                    rows.append("CAT_MEME_\(!meme.isAnimated && MemeProvider.metadataMatches("cat",name:meme.name) ? "OK":"FAIL"): \(meme.name)")
+                }catch{rows.append("CAT_MEME_UNAVAILABLE")}
+                do {
+                    let gif=try await media.fetchTrending(category:"cats",searchTerms:["cat","thinking"])
+                    rows.append("CAT_GIF_\(gif.isAnimated && MemeProvider.metadataMatches("cat",name:gif.name) ? "OK":"FAIL"): \(gif.name)")
+                }catch{rows.append("CAT_GIF_UNAVAILABLE")}
+                try? rows.joined(separator:"\n").write(to:URL(fileURLWithPath:"/tmp/goose-subject-context-result.txt"),atomically:true,encoding:.utf8)
                 app.terminate(nil)
             }
             app.run();return
@@ -1701,6 +1745,25 @@ final class GoosePanel: NSPanel {
             ensure(GooseBrain.fallback(ScreenContext(app:"browser",title:"Pizza",text:"delivery"),meme:true,spicy:true).meme,"fallback")
             ensure(GooseBrain.sanitize(String(repeating:"a",count:2000),max:100).count<=100,"context bound")
             ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Заказать пиццу",text:"доставка"))=="food ordering","Russian category")
+            let catsArticle=ScreenContext(app:"Chrome",title:"Статья про котиков",text:"Статья фото кошки котята мурлыкают",centerText:"Кошки любят играть, котята спят",peripheralText:"Войти настройки магазин")
+            ensure(GooseBrain.evidence(catsArticle).category=="cats" && GooseBrain.evidence(catsArticle).terms==["cat"],"cat subject beats generic browser/article")
+            let catsImage=ScreenContext(app:"Chrome",title:"Images",text:"Search images settings",centerText:"Search images",visualSubjects:["cat"])
+            ensure(GooseBrain.category(catsImage)=="cats","visual cat beats generic photo/browser")
+            ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Cute kittens",text:"article"))=="cats","English cat title")
+            ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Про собак",text:"щенки любят играть"))=="dogs","Russian dog topic")
+            ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Космос",text:"Планеты и галактики"))=="astronomy","non-animal subject")
+            ensure(GooseBrain.category(ScreenContext(app:"Terminal",title:"Terminal",text:"cat config.json\nsource code")) != "cats","shell command is not an animal")
+            ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Каталог",text:"Товар, который выбрали в каталоге")) != "cats","no Russian substring false positive")
+            ensure(GooseBrain.category(ScreenContext(app:"Browser",title:"Article",text:"A long article",centerText:"A long article",peripheralText:"cat")) != "cats","peripheral incidental word ignored")
+            ensure(GooseBrain.fixedVisualTags(["tabby_cat","golden_retriever","private_user_email"])==["cat","dog"],"only fixed allowlisted visual tags")
+            ensure(GooseBrain.captionMatchesSubject("Гусь смотрит на котиков.",evidence:GooseBrain.evidence(catsArticle)) && !GooseBrain.captionMatchesSubject("Гусь читает статью.",evidence:GooseBrain.evidence(catsArticle)),"caption must mention recognized subject")
+            ensure(GooseBrain.fallback(catsArticle,meme:true,spicy:true).searchTerms.first=="cat","cat fallback search priority")
+            let catPayload=GooseExternalContext.request(context:ScreenContext(app:"PrivateFixtureApp",title:"Cute cat",text:"Cat SecretFixtureValue"),forceMeme:true,spicy:true,tip:false,sarcasmLevel:3)
+            ensure(catPayload.evidence.terms==["cat"] && !catPayload.messages[0].content.contains("SecretFixtureValue") && !catPayload.messages[0].content.contains("PrivateFixtureApp"),"external cats context is fixed labels only")
+            let goodCatURL=URL(string:"https://media.giphy.com/media/CatFixture/200.gif")!,badCatURL=URL(string:"https://media.giphy.com/media/GenericFixture/200.gif")!
+            let catMatches=MemeProvider.relevantGIFs([(badCatURL,"Thinking facepalm office"),(goodCatURL,"Funny kitten thinking")],category:"cats",terms:["cat","thinking"])
+            ensure(catMatches.count==1 && catMatches[0].url==goodCatURL,"cat media requires actual subject, not reaction only")
+            ensure(MemeProvider.publicSearchURL(terms:["cat","thinking"])?.path=="/search/cat-thinking" && MemeProvider.safePublicPage(MemeProvider.gifFeed(category:"cats")),"fixed subject search is permitted")
             ensure(GooseBrain.containsCyrillic("привет") && !GooseBrain.containsCyrillic("hello"),"locale detection")
             ensure(MemeProvider.safeImageURL("https://i.imgflip.com/30b1gx.jpg") != nil,"validated CDN")
             ensure(MemeProvider.safeImageURL("https://example.com/30b1gx.jpg")==nil,"foreign host rejected")
