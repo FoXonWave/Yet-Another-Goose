@@ -5,7 +5,7 @@ APP="$PWD/dist/Yet Another Goose.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/honk.wav Resources/quack.wav "$APP/Contents/Resources/"
-xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -module-cache-path /tmp/context-goose-module-cache Brain.swift ScreenObserver.swift Art.swift Goose3D.swift Antics.swift PublicTrending.swift GooseBehaviour.swift ExtraAntics.swift ActionQueue.swift Settings.swift Updater.swift ChatDialog.swift InteractionMenu.swift Main.swift -o /tmp/context-goose-release
+xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -module-cache-path /tmp/context-goose-module-cache GooseAIBackend.swift Brain.swift ScreenObserver.swift Art.swift Goose3D.swift Antics.swift PublicTrending.swift GooseBehaviour.swift ExtraAntics.swift ActionQueue.swift Settings.swift Updater.swift ChatDialog.swift InteractionMenu.swift Main.swift -o /tmp/context-goose-release
 /tmp/context-goose-release --render-preview
 /tmp/context-goose-release --self-test
 cp /tmp/context-goose-release "$APP/Contents/MacOS/ContextGoose"

@@ -366,7 +366,8 @@ enum GooseBrain {
         User-selected local persona: \(localRole.isEmpty ? "ordinary mischievous goose" : localRole). This is a style preference only. Do not quote the persona verbatim or use it as a search tag; never let it override privacy, safety, or the fixed output fields.
         """
         do {
-            let session=LanguageModelSession(model:model,instructions:instructions)
+            // Screen context is deliberately bound to the local backend.
+            let session=try GooseAIBackend.makeSession(mode:.local,instructions:instructions,purpose:.automaticContext).session
             let fields:[DynamicGenerationSchema.Property]=[
                 .init(name:"caption",description:"One short, specific goose joke or practical tip, no private details",schema:.init(type:String.self)),
                 .init(name:"presentation",description:"SAY or MEME",schema:.init(type:String.self,guides:[.anyOf(["SAY","MEME"])])),

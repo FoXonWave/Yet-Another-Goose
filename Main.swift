@@ -151,6 +151,34 @@ final class GoosePanel: NSPanel {
         nextAdviceAt=effectiveAdviceFrequency.next(after:now)
     }
     func resetAutoContentQueue(){actionQueue.remove{!$0.manual && ["text","meme","gif","advice"].contains($0.action.family)}}
+    var aiMode:GooseAIMode = .local
+    private var cloudCache:(time:Double,value:GooseAIAvailability)?
+    private func cachedCloudStatus()->GooseAIAvailability {
+        let now=Date().timeIntervalSinceReferenceDate
+        if let cached=cloudCache,now-cached.time<12{return cached.value}
+        let status=GooseAIBackend.cloudStatus();cloudCache=(now,status);return status
+    }
+    var cloudAIAvailable:Bool {cachedCloudStatus().available}
+    var cloudAIStatus:String {
+        let status=cachedCloudStatus()
+        var text=status.title+" · "+status.detail
+        if let date=status.quotaResetAt {text+=" Сброс: "+date.formatted(date:.omitted,time:.shortened)}
+        return text
+    }
+    @objc func setAIMode(_ sender:NSMenuItem){
+        guard let mode=GooseAIMode(rawValue:sender.tag),mode != aiMode else{return}
+        if mode != .local {
+            releaseCursor();closeInteractionMenu()
+            let alert=NSAlert()
+            alert.messageText=mode == .cloud ? "Использовать Apple Cloud?" : "Разрешить автоматический выбор Apple AI?"
+            alert.informativeText="Если Private Cloud Compute доступен, только твои явно введённые сообщения, недавние реплики и роль из настроек могут обрабатываться на серверах Apple. Автоматическое наблюдение за экраном и фоновая генерация всегда остаются локальными. В режиме «Apple Cloud» при недоступности будет сообщение; «Авто» сможет использовать локальную модель. Изменение режима завершит текущее облачко беседы, архив сохранится."
+            alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
+            NSApp.activate(ignoringOtherApps:true)
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
+        }
+        closeGooseChat()
+        aiMode=mode;prefs.set(mode.rawValue,forKey:"aiMode");cloudCache=nil
+    }
     var gooseRole=""
     func setGooseRole(_ value:String){gooseRole=String(value.prefix(1500));prefs.set(gooseRole,forKey:"gooseRole")}
     // 0 random, 1 context only, 2 both. Disabling observation always enforces random.
@@ -231,6 +259,7 @@ final class GoosePanel: NSPanel {
         frequencyMode=prefs.object(forKey:"frequencyMode") as? Int ?? (prefs.object(forKey:"textFrequency") != nil || prefs.object(forKey:"memeFrequency") != nil || prefs.object(forKey:"adviceFrequency") != nil ? 1:0)
         frequencyMode=frequencyMode==1 ? 1:0
         sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
+        aiMode=GooseAIMode(rawValue:prefs.integer(forKey:"aiMode")) ?? .local
         gooseRole=String((prefs.string(forKey:"gooseRole") ?? "").prefix(1500))
         jokeContentMode=prefs.integer(forKey:"jokeContentMode")==1 ? 1:2
         memeContentMode=prefs.integer(forKey:"memeContentMode")==1 ? 1:2
@@ -901,7 +930,7 @@ final class GoosePanel: NSPanel {
         if let u=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"){ NSWorkspace.shared.open(u) }
     }
     @objc func privacy(){
-        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Контекст анализируется локально. Интернет используется для публичных шаблонов Imgflip, GIF GIPHY и проверки подписанных релизов GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы локального AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Без API-ключей, сохранения снимков, аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
+        let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Автоматический контекст и фоновые шутки анализируются локально. При отдельно выбранном Apple Cloud или Авто в явной беседе введённый текст, роль и необходимые предыдущие реплики могут обрабатываться в Apple Private Cloud Compute, если разрешение и квота доступны. Интернет также используется для публичных шаблонов Imgflip, GIF GIPHY и обновлений GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Без API-ключей, сохранения снимков, аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
         a.addButton(withTitle:"Понятно");NSApp.activate(ignoringOtherApps:true);a.runModal()
     }
     @objc func quit(){pause(reason:"Выход");NSApp.terminate(nil)}
