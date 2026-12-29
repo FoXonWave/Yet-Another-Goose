@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 APP="$PWD/dist/Yet Another Goose.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/Info.plist"
-cp Resources/honk.wav Resources/quack.wav Resources/SOUND_CREDITS.md "$APP/Contents/Resources/"
+cp Resources/honk.wav Resources/quack.wav Resources/honk-low.wav Resources/honk-high.wav Resources/SOUND_CREDITS.md "$APP/Contents/Resources/"
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -module-cache-path /tmp/context-goose-module-cache GooseAIBackend.swift ExternalProviders.swift ChatGPTProvider.swift ContextProviders.swift Brain.swift ScreenObserver.swift Art.swift Goose3D.swift Antics.swift PublicTrending.swift GooseBehaviour.swift ExtraAntics.swift ActionQueue.swift Settings.swift Updater.swift RichChatText.swift ChatDialog.swift InteractionMenu.swift Main.swift -o /tmp/context-goose-release
 /tmp/context-goose-release --render-preview
 /tmp/context-goose-release --self-test

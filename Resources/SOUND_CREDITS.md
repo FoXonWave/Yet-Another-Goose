@@ -1,3 +1,17 @@
+# Goose sound recordings (v0.19)
+
+The four currently bundled short quacks (`honk.wav`, `quack.wav`,
+`honk-low.wav`, `honk-high.wav`) are edited from `honk-sound.mp3`,
+supplied by the project owner on 2026-12-29 for use in the app.
+The original source/licensing was not specified. The four variants preserve
+the same recording with slight pitch and speed changes, normalized peaks
+and short fades. No network connection is required for playback.
+
+Rebuild using `python3 generate_sounds.py /path/to/honk-sound.mp3` (requires
+ffmpeg and the original owner-supplied clip).
+
+## Earlier sounds (through v0.18)
+
 # Goose sound recordings
 
 Yet Another Goose bundles two short, edited recordings of real goose calls.
