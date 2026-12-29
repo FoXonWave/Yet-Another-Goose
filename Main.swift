@@ -4,6 +4,7 @@ import FoundationModels
 import CoreGraphics
 import Vision
 import Translation
+import ImagePlayground
 
 enum GooseFrequency:Int,CaseIterable {
     case chaos,frequent,moderate,rare,quiet,calm
@@ -966,6 +967,21 @@ final class GoosePanel: NSPanel {
             try? result.write(to:URL(fileURLWithPath:"/tmp/context-goose-3d-result.txt"),atomically:true,encoding:.utf8)
             return
         }
+        if CommandLine.arguments.contains("--probe-v12") {
+            app.setActivationPolicy(.prohibited)
+            let status=GooseAIBackend.status()
+            let auto=(try? GooseAIBackend.makeSession(mode:.auto,instructions:"Synthetic no request"))?.route
+            var cloudBlocked=false
+            do {_=try GooseAIBackend.makeSession(mode:.cloud,instructions:"Synthetic no request")}
+            catch {cloudBlocked=true}
+            let safe=GooseAIBackend.route(mode:.cloud,purpose:.automaticContext,localAvailable:true,cloudAvailable:true) == .local
+            let archive=GooseConversationStore.fixtureChecks()
+            let image=GooseChatModel.fixtureChecks()
+            let expected = !status.cloud.available ? cloudBlocked && (!status.local.available || auto == .local):auto == .cloud
+            let output="V12_\(expected && safe && archive && image ? "OK":"FAIL"): local=\(status.local.available), cloud=\(status.cloud.title), auto=\(String(describing:auto)), cloudBlocked=\(cloudBlocked), screenLocal=\(safe), imageArchive=\(archive), drawIntent=\(image), imagePlayground=\(ImagePlaygroundViewController.isAvailable)"
+            try? output.write(to:URL(fileURLWithPath:"/tmp/goose-v12-native.txt"),atomically:true,encoding:.utf8)
+            return
+        }
         if CommandLine.arguments.contains("--probe-chat-roundtrip") {
             app.setActivationPolicy(.prohibited)
             Task{@MainActor in
@@ -974,7 +990,7 @@ final class GoosePanel: NSPanel {
                 let url=folder.appendingPathComponent("conversation.json")
                 let archive=GooseConversationStore(url:url)
                 let fixture=GooseApp()
-                fixture.gooseRole="Answer in simple English, accurately and briefly."
+                fixture.gooseRole="Answer in simple English, accurately and briefly.";fixture.aiMode = .local
                 let chat=GooseChatModel(app:fixture,archive:archive)
                 chat.draft="For this fictional conversation, my pet name is Maple. Please remember it and reply in one sentence.";chat.send()
                 for _ in 0..<100 where chat.busy {try? await Task.sleep(for:.milliseconds(300))}
@@ -1593,6 +1609,14 @@ final class GoosePanel: NSPanel {
             ensure(!GooseApp.choosesContext(2,observing:true,roll:0.5,attention:0) && GooseApp.choosesContext(2,observing:true,roll:0.5,attention:5),"attentiveness affects mixed only")
             ensure(!GooseApp.choosesContext(2,observing:false,roll:0,attention:5),"no observation means random even at oversight")
             ensure(GooseApp.choosesContext(1,observing:true,roll:0.99,attention:0),"context-only overrides temperament")
+            ensure(GooseAIBackend.route(mode:.local,purpose:.typedChat,localAvailable:true,cloudAvailable:true) == .local,"local explicit route")
+            ensure(GooseAIBackend.route(mode:.cloud,purpose:.typedChat,localAvailable:true,cloudAvailable:false) == nil,"cloud-only does not silently fallback")
+            ensure(GooseAIBackend.route(mode:.auto,purpose:.typedChat,localAvailable:true,cloudAvailable:false) == .local,"auto fallback local")
+            ensure(GooseAIBackend.route(mode:.auto,purpose:.typedChat,localAvailable:true,cloudAvailable:true) == .cloud,"auto prefers available cloud")
+            ensure(GooseAIBackend.route(mode:.cloud,purpose:.automaticContext,localAvailable:true,cloudAvailable:true) == .local,"screen processing stays local")
+            ensure(GooseAIBackend.route(mode:.auto,purpose:.automaticContext,localAvailable:false,cloudAvailable:true) == nil,"no screen fallback to cloud")
+            ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
+            ensure(GooseConversationStore.fixtureChecks(),"legacy archive and image attachment roundtrip")
             print("PASS \(checks)/\(checks); \(GooseBrain.availabilityText())")
             return
         }
