@@ -39,6 +39,9 @@ import Combine
     var adviceMode: Int
     var intelligence: String
     var russianAI: Bool
+    var aiMode: Int
+    var cloudAIStatus: String
+    var cloudAIAvailable: Bool
     var role: String
     var status: String
     var queueCount: Int
@@ -61,6 +64,8 @@ import Combine
         jokeMode = app.jokeContentMode; memeMode = app.memeContentMode; gifMode = app.gifContentMode; adviceMode = app.adviceContentMode
         intelligence = GooseBrain.availabilityText()
         russianAI = GooseBrain.supportsRussian()
+        aiMode = app.aiMode.rawValue
+        cloudAIStatus = app.cloudAIStatus; cloudAIAvailable = app.cloudAIAvailable
         role = app.gooseRole
         status = app.lastStatus
         queueCount = app.pendingActionsCount
@@ -69,6 +74,32 @@ import Combine
     }
 
     var aiAvailable: Bool { intelligence == "Apple Intelligence: доступна" }
+
+    var chosenAIAvailable: Bool {
+        switch aiMode {
+        case 1: return cloudAIAvailable
+        case 2: return cloudAIAvailable || aiAvailable
+        default: return aiAvailable
+        }
+    }
+
+    var chosenAILabel: String {
+        switch aiMode {
+        case 1: return "Apple Cloud"
+        case 2: return "Интеллект · Авто"
+        default: return "Apple Intelligence"
+        }
+    }
+
+    var chosenAIHint: String {
+        switch aiMode {
+        case 1: return cloudAIAvailable ? "Облако для ручных бесед" : "Облачная модель недоступна"
+        case 2:
+            if cloudAIAvailable { return "Облако доступно для бесед" }
+            return aiAvailable ? "Облако недоступно · локально" : "Обе модели недоступны"
+        default: return aiAvailable ? "Локальные беседы и контекст" : "Работают обычные шутки"
+        }
+    }
 }
 
 @MainActor private final class GooseSettingsModel: ObservableObject {
@@ -427,12 +458,12 @@ private struct GooseLevelSlider: View {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
-                    Circle().fill(model.state.aiAvailable ? GoosePalette.sage : GoosePalette.orange).frame(width: 7, height: 7)
-                    Text(model.state.aiAvailable ? "Apple Intelligence" : "Apple Intelligence недоступна")
+                    Circle().fill(model.state.chosenAIAvailable ? GoosePalette.sage : GoosePalette.orange).frame(width: 7, height: 7)
+                    Text(model.state.chosenAILabel)
                         .font(.system(size: 11, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(model.state.aiAvailable ? "Локальные шутки и контекст" : "Работают обычные шутки")
+                Text(model.state.chosenAIHint)
                     .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -736,30 +767,7 @@ private struct GooseLevelSlider: View {
 
     private var intelligence: some View {
         VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .top, spacing: 13) {
-                Image(systemName: model.state.aiAvailable ? "sparkles" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(model.state.aiAvailable ? GoosePalette.sage : GoosePalette.orange)
-                    .frame(width: 44, height: 44)
-                    .background(Color.white.opacity(0.60), in: RoundedRectangle(cornerRadius: 13))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.state.aiAvailable ? "Apple Intelligence доступна" : "Apple Intelligence недоступна")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                    Text(model.state.aiAvailable
-                         ? (model.state.russianAI ? "Локальная модель поддерживает русский язык." : "Русский напрямую не поддерживается: возможен локальный перевод.")
-                         : "Контекстные ответы будут ограничены обычными локальными шутками.")
-                        .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !model.state.aiAvailable {
-                        Text(model.state.intelligence).font(.system(size: 10)).foregroundStyle(GoosePalette.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(model.state.aiAvailable ? GoosePalette.lightSage : GoosePalette.orangeWash,
-                        in: RoundedRectangle(cornerRadius: 19))
+            aiModeCard
             roleCard
             GooseSettingsCard("ОБЛАСТЬ НАБЛЮДЕНИЯ", icon: "lock.shield.fill") {
                 Text("Что видит гусь").font(.system(size: 14, weight: .semibold)).padding(.top, 8)
@@ -798,7 +806,7 @@ private struct GooseLevelSlider: View {
                 }
             }
             GooseSettingsCard("ПРИВАТНОСТЬ", icon: "hand.raised.fill") {
-                Text("Гусь не хранит снимки, не отправляет содержимое экрана в сеть и не подглядывает в системные настройки. Чувствительные данные по возможности скрываются. История этого сеанса содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста. Историю можно удалить. Беседы, в которых ты сам пишешь гусю, сохраняются на Mac отдельно, без наблюдений за экраном.")
+                Text("Содержимое экрана обрабатывается только на Mac: гусь не хранит снимки и не отправляет наблюдения в сеть. Чувствительные данные по возможности скрываются. В режиме Apple Cloud или Авто через официальную облачную модель Apple могут обрабатываться только текст явно начатых тобой бесед, необходимые предыдущие реплики и настройка роли. Сохранённые беседы можно удалить. История наблюдений за этот сеанс содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста.")
                     .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
@@ -811,6 +819,87 @@ private struct GooseLevelSlider: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private var aiModeCard: some View {
+        GooseSettingsCard("РЕЖИМ ИНТЕЛЛЕКТА", icon: "sparkles") {
+            GooseChoice(options: [.init(0, "Локально", icon: "desktopcomputer"),
+                                  .init(1, "Apple Cloud", icon: "cloud.fill"),
+                                  .init(2, "Авто", icon: "sparkles")],
+                        selection: model.pick(\.aiMode) { $0.setAIMode($1) })
+                .padding(.top, 5).padding(.bottom, 8)
+            Text(aiModeDescription)
+                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            GooseSeparator().padding(.top, 9)
+            aiStatusRow("Локальная модель", available: model.state.aiAvailable,
+                        detail: model.state.aiAvailable
+                            ? (model.state.russianAI ? "Apple Intelligence · русский язык поддерживается." : "Apple Intelligence · для русского возможен локальный перевод.")
+                            : model.state.intelligence)
+            GooseSeparator()
+            aiStatusRow("Apple Cloud", available: model.state.cloudAIAvailable,
+                        detail: model.state.cloudAIStatus.isEmpty
+                            ? (model.state.cloudAIAvailable ? "Облачная модель Apple доступна." : "Облачная модель Apple сейчас недоступна.")
+                            : model.state.cloudAIStatus)
+            if (model.state.aiMode == 1 && !model.state.cloudAIAvailable) ||
+                (model.state.aiMode == 2 && !model.state.cloudAIAvailable) ||
+                (model.state.aiMode == 0 && !model.state.aiAvailable) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(GoosePalette.orange)
+                    Text(aiModeWarning)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(GoosePalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(GoosePalette.orangeWash, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.bottom, 8)
+            }
+            Text("Apple Cloud использует официальный Apple Private Cloud Compute, если доступ разрешён и поддерживается. Наблюдение за экраном, шутки и советы по контексту остаются локальными.")
+                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4).padding(.bottom, 3)
+        }
+    }
+
+    private var aiModeDescription: String {
+        switch model.state.aiMode {
+        case 1:
+            return "Только облачная модель для ручной беседы. Если она недоступна, ответ не подменяется локальным."
+        case 2:
+            return "Автоматически выбирает доступную модель для ручной беседы: облако, а при его недоступности — локальную."
+        default:
+            return "Ручные беседы выполняются на твоём Mac. Облачная модель не используется."
+        }
+    }
+
+    private var aiModeWarning: String {
+        switch model.state.aiMode {
+        case 1: return "В Apple Cloud беседа сейчас недоступна. Переключись на «Локально» или «Авто», чтобы использовать локальную модель."
+        case 2:
+            return model.state.aiAvailable
+                ? "Облако сейчас недоступно. В режиме «Авто» будет использована локальная модель."
+                : "Пока недоступны обе модели. Ручная беседа сможет продолжиться после восстановления доступа."
+        default: return "Локальная модель сейчас недоступна. Обычные гусиные шутки продолжат работать."
+        }
+    }
+
+    private func aiStatusRow(_ title: String, available: Bool, detail: String) -> some View {
+        GooseSettingRow(title, detail) {
+            HStack(spacing: 6) {
+                Image(systemName: available ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(available ? "Доступно" : "Недоступно")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(available ? GoosePalette.sage : GoosePalette.orange)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(available ? GoosePalette.pale : GoosePalette.orangeWash, in: Capsule())
+            .accessibilityLabel(title + (available ? ": доступно" : ": недоступно"))
         }
     }
 
