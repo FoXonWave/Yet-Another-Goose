@@ -10,6 +10,7 @@ import Darwin
 private enum GooseChatGPTError:LocalizedError {
     case storage, invalidCallback, denied, timeout, invalidIdentity, missingScope, invalidToken, busy, disconnected, invalidResponse, incomplete, emptyResponse, tooLarge, remoteLogoutUnconfirmed
     case server(Int,String)
+    case protocolFailure(String)
     var errorDescription:String? {
         switch self {
         case .storage:return "Не удалось безопасно сохранить регистрацию ChatGPT."
@@ -22,6 +23,7 @@ private enum GooseChatGPTError:LocalizedError {
         case .busy:return "Другая операция ChatGPT уже выполняется."
         case .disconnected:return "Войди в ChatGPT, чтобы использовать свою подписку."
         case .invalidResponse:return "ChatGPT вернул неподдерживаемый ответ."
+        case .protocolFailure(let code):return "Не удалось обработать ответ ChatGPT (\(code))."
         case .incomplete:return "Поток ответа ChatGPT завершился преждевременно."
         case .emptyResponse:return "ChatGPT завершил ответ без текста."
         case .tooLarge:return "Запрос или ответ ChatGPT слишком большой."
@@ -333,45 +335,141 @@ private enum GooseChatGPTJWT {
     }
 }
 
-// SSE validates terminal event. Never treat a partial stream as a response.
+// Only fixed diagnostic labels are shown. Neither server-supplied event
+// strings, response bodies nor message text enter the error description.
+private enum GooseChatGPTWire {
+    enum Media:String {
+        case sse="SSE",json="JSON",html="HTML",text="TEXT",binary="BINARY",missing="NO_CONTENT_TYPE",other="OTHER"
+    }
+    static func media(_ response:HTTPURLResponse)->Media {
+        let raw=response.value(forHTTPHeaderField:"Content-Type") ?? response.mimeType ?? ""
+        let value=raw.split(separator:";",maxSplits:1).first?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() ?? ""
+        switch value {
+        case "text/event-stream":return .sse
+        case "application/json","application/problem+json":return .json
+        case "text/html","application/xhtml+xml":return .html
+        case "text/plain":return .text
+        case "application/octet-stream":return .binary
+        case "":return .missing
+        default:return .other
+        }
+    }
+    static func sameEndpoint(_ received:URL?,_ requested:URL?)->Bool {
+        guard let received,let requested,let lhs=URLComponents(url:received,resolvingAgainstBaseURL:false),let rhs=URLComponents(url:requested,resolvingAgainstBaseURL:false) else{return false}
+        return lhs.scheme?.lowercased()=="https" && rhs.scheme?.lowercased()=="https" &&
+        lhs.host?.lowercased()==rhs.host?.lowercased() && (lhs.port ?? 443)==(rhs.port ?? 443) &&
+        lhs.user==nil && lhs.password==nil && lhs.fragment==nil &&
+        lhs.percentEncodedPath==rhs.percentEncodedPath && lhs.percentEncodedQuery==rhs.percentEncodedQuery
+    }
+    static func category(_ type:String?)->String {
+        switch type {
+        case "response.output_text.delta":return "TEXT_DELTA"
+        case "response.output_text.done":return "TEXT_DONE"
+        case "response.completed":return "COMPLETED"
+        case "response.failed","error":return "FAILED"
+        case "response.incomplete":return "INCOMPLETE"
+        case "response.created","response.in_progress":return "START"
+        case "ping","heartbeat","keepalive":return "HEARTBEAT"
+        case nil:return "NO_EVENT"
+        default:return "OTHER_EVENT"
+        }
+    }
+}
+
+// Strict terminal validation with compatibility for standard event-name
+// headers, optional final text events, CR/CRLF line endings and keepalives.
 private struct GooseChatGPTSSE {
     var eventData:[String]=[]
+    var eventName:String?
+    var eventBytes=0
     var output=""
+    var finalText:[Int:String]=[:]
     var completed=false
-    mutating func line(_ line:String)throws {
+    var sawFrame=false
+    var lastCategory="NO_EVENT"
+    var firstLine=true
+    let diagnosticPrefix:String
+    init(diagnosticPrefix:String="HTTP 200/SSE"){self.diagnosticPrefix=diagnosticPrefix}
+    private func failure(_ code:String)->GooseChatGPTError{.protocolFailure(diagnosticPrefix+"/"+code)}
+    mutating func line(_ received:String)throws {
         guard !completed else{return}
+        var line=received
+        if firstLine {firstLine=false;if line.hasPrefix("\u{FEFF}") {line.removeFirst()}}
         if line.isEmpty {try dispatch();return}
-        if line.hasPrefix("data:") {
-            var value=String(line.dropFirst(5));if value.hasPrefix(" "){value=String(value.dropFirst())}
+        if line.hasPrefix(":"){sawFrame=true;return}
+        let separator=line.firstIndex(of:":")
+        let field=separator.map{String(line[..<$0])} ?? line
+        var value=separator.map{String(line[line.index(after:$0)...])} ?? ""
+        if value.hasPrefix(" "){value.removeFirst()}
+        switch field {
+        case "event":sawFrame=true;eventName=value
+        case "data":
+            sawFrame=true;eventBytes+=value.utf8.count
+            guard eventBytes<=1_048_576,eventData.count<16384 else{throw GooseChatGPTError.tooLarge}
             eventData.append(value)
-            if eventData.reduce(0,{$0+$1.utf8.count})>1_048_576{throw GooseChatGPTError.tooLarge}
+        case "id","retry":break
+        default:
+            // Unknown SSE fields are normally ignored. But a raw JSON/HTML
+            // payload before any framing is not an SSE response.
+            if !sawFrame && (line.hasPrefix("{") || line.hasPrefix("[") || line.hasPrefix("<")){
+                throw failure("NOT_SSE")
+            }
         }
     }
     mutating func dispatch()throws {
-        guard !eventData.isEmpty else{return}
-        let raw=eventData.joined(separator:"\n");eventData=[]
-        if raw=="[DONE]"{return}
-        guard let obj=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],let type=obj["type"] as? String else{throw GooseChatGPTError.invalidResponse}
+        let name=eventName,raw=eventData.joined(separator:"\n")
+        eventData=[];eventName=nil;eventBytes=0
+        if raw.isEmpty || raw=="[DONE]"{return}
+        if ["ping","heartbeat","keepalive"].contains(name ?? ""){lastCategory="HEARTBEAT";return}
+        guard let obj=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any] else {
+            throw failure("INVALID_JSON/"+GooseChatGPTWire.category(name))
+        }
+        let payloadType=obj["type"] as? String
+        if let name,name.hasPrefix("response."),let payloadType,payloadType != name {
+            throw failure("EVENT_MISMATCH/"+GooseChatGPTWire.category(name))
+        }
+        // SSE event name is authoritative when the JSON omits a type.
+        guard let type=payloadType ?? name else {
+            if let inner=obj["error"] as? [String:Any],let code=inner["code"] as? String {throw GooseChatGPTError.server(400,code)}
+            throw failure("MISSING_EVENT_TYPE")
+        }
+        lastCategory=GooseChatGPTWire.category(type)
         switch type {
         case "response.output_text.delta":
-            guard let delta=obj["delta"] as? String else{throw GooseChatGPTError.invalidResponse}
+            guard let delta=obj["delta"] as? String else{throw failure("INVALID_TEXT_DELTA")}
             output+=delta
             if output.utf8.count>512_000 {throw GooseChatGPTError.tooLarge}
+        case "response.output_text.done":
+            if let text=obj["text"] as? String {
+                let oi=obj["output_index"] as? Int ?? 0,ci=obj["content_index"] as? Int ?? 0
+                if (0..<1000).contains(oi),(0..<1000).contains(ci) {finalText[oi*1000+ci]=text}
+                if finalText.values.reduce(0,{$0+$1.utf8.count})>512_000 {throw GooseChatGPTError.tooLarge}
+            }
         case "response.completed":
             let response=obj["response"] as? [String:Any]
-            if let status=response?["status"] as? String,status != "completed" {throw GooseChatGPTError.incomplete}
+            if let status=response?["status"] as? String,status != "completed" {throw failure("COMPLETED_STATUS_MISMATCH")}
+            // Some streams send only final text items without deltas.
+            // Use the completed response's output_text content if present;
+            // never expose reasoning, tool outputs, or a partial result.
+            if output.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                let items=response?["output"] as? [[String:Any]] ?? []
+                let text=items.filter{$0["type"] as? String=="message" && $0["role"] as? String=="assistant"}.flatMap{$0["content"] as? [[String:Any]] ?? []}.filter{$0["type"] as? String=="output_text"}.compactMap{$0["text"] as? String}.joined(separator:"\n")
+                output=text.isEmpty ? finalText.keys.sorted().compactMap{finalText[$0]}.joined(separator:"\n"):text
+                if output.utf8.count>512_000 {throw GooseChatGPTError.tooLarge}
+            }
             completed=true
         case "response.failed","response.incomplete","error":
             let response=obj["response"] as? [String:Any],error=(response?["error"] as? [String:Any]) ?? (obj["error"] as? [String:Any])
             if let code=error?["code"] as? String ?? obj["code"] as? String {throw GooseChatGPTError.server(400,code)}
-            throw GooseChatGPTError.incomplete
+            throw failure("TERMINAL_FAILURE/"+lastCategory)
         default:break
         }
     }
     mutating func finish()throws->String {
-        try dispatch();guard completed else{throw GooseChatGPTError.incomplete}
+        try dispatch()
+        guard completed else{throw failure("NO_COMPLETED/"+lastCategory)}
         let text=output.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !text.isEmpty else{throw GooseChatGPTError.emptyResponse}
+        guard !text.isEmpty else{throw failure("COMPLETED_WITHOUT_TEXT")}
         return text
     }
 }
@@ -557,7 +655,8 @@ actor GooseChatGPT {
     }
     private func bounded(_ request:URLRequest,limit:Int) async throws->Data {
         let (bytes,response)=try await session.bytes(for:request)
-        guard let http=response as? HTTPURLResponse,http.url==request.url else{throw GooseChatGPTError.invalidResponse}
+        guard let http=response as? HTTPURLResponse else{throw GooseChatGPTError.protocolFailure("NON_HTTP_RESPONSE")}
+        guard GooseChatGPTWire.sameEndpoint(http.url,request.url) else{throw GooseChatGPTError.protocolFailure("HTTP \(http.statusCode)/ENDPOINT_MISMATCH")}
         guard http.expectedContentLength<=Int64(limit) else{throw GooseChatGPTError.tooLarge}
         var data=Data()
         for try await b in bytes {try Task.checkCancellation();guard data.count<limit else{throw GooseChatGPTError.tooLarge};data.append(b)}
@@ -570,7 +669,7 @@ actor GooseChatGPT {
         let token=try await accessToken()
         var req=URLRequest(url:GooseChatGPTOAuth.modelURL);req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
         let data=try await bounded(req,limit:1_048_576)
-        guard let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any],let models=obj["models"] as? [[String:Any]] else{throw GooseChatGPTError.invalidResponse}
+        guard let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any],let models=obj["models"] as? [[String:Any]] else{throw GooseChatGPTError.protocolFailure("MODELS/INVALID_JSON_SCHEMA")}
         var seen=Set<String>()
         return models.compactMap {m in
             guard m["visibility"] as? String=="list",let slug=m["slug"] as? String,let name=m["display_name"] as? String,!slug.isEmpty,!name.isEmpty,seen.insert(slug).inserted else{return nil}
@@ -579,7 +678,7 @@ actor GooseChatGPT {
     }
     func respond(model:String,instructions:String,messages:[GooseProviderMessage],expectedAccountID:String?=nil) async throws->String {
         guard !mutating || currentRequests>0 else{throw GooseChatGPTError.busy}
-        guard !model.isEmpty,model.count<=240,!messages.isEmpty,messages.count<=100,messages.allSatisfy({["user","assistant"].contains($0.role)}),messages.last?.role=="user" else{throw GooseChatGPTError.invalidResponse}
+        guard !model.isEmpty,model.count<=240,!messages.isEmpty,messages.count<=100,messages.allSatisfy({["user","assistant"].contains($0.role)}),messages.last?.role=="user" else{throw GooseChatGPTError.protocolFailure("INVALID_LOCAL_INPUT")}
         let payload:[String:Any]=["model":model,"instructions":instructions,"input":messages.map{["role":$0.role,"content":$0.content]},"store":false,"stream":true]
         let data=try JSONSerialization.data(withJSONObject:payload)
         guard data.count<=524288 else{throw GooseChatGPTError.tooLarge}
@@ -588,18 +687,29 @@ actor GooseChatGPT {
         let token=try await accessToken(expectedAccountID:expectedAccountID)
         var req=URLRequest(url:GooseChatGPTOAuth.responseURL);req.httpMethod="POST";req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization");req.setValue("application/json",forHTTPHeaderField:"Content-Type");req.setValue("text/event-stream",forHTTPHeaderField:"Accept");req.httpBody=data
         let (bytes,response)=try await session.bytes(for:req)
-        guard let http=response as? HTTPURLResponse,http.url==req.url else{throw GooseChatGPTError.invalidResponse}
+        guard let http=response as? HTTPURLResponse else{throw GooseChatGPTError.protocolFailure("NON_HTTP_RESPONSE")}
+        guard GooseChatGPTWire.sameEndpoint(http.url,req.url) else{throw GooseChatGPTError.protocolFailure("HTTP \(http.statusCode)/ENDPOINT_MISMATCH")}
         if http.statusCode != 200 {
             var raw=Data();for try await b in bytes{guard raw.count<65536 else{break};raw.append(b)}
-            throw serverError(http.statusCode,data:raw)
+            let failure=serverError(http.statusCode,data:raw)
+            if case .server(_,let code)=failure,code=="unknown" {
+                throw GooseChatGPTError.protocolFailure("HTTP \(http.statusCode)/"+GooseChatGPTWire.media(http).rawValue+"/ADMISSION")
+            }
+            throw failure
         }
-        guard http.mimeType=="text/event-stream" else{throw GooseChatGPTError.invalidResponse}
-        var parser=GooseChatGPTSSE(),line=Data(),total=0
+        let media=GooseChatGPTWire.media(http)
+        let diagnostic="HTTP \(http.statusCode)/"+media.rawValue
+        // Never treat a successful HTTP JSON/HTML body as a completed stream.
+        // A nonstandard MIME header may still contain SSE; inspect only its
+        // framing and completed event rather than trusting the header alone.
+        if media == .html {throw GooseChatGPTError.protocolFailure(diagnostic+"/NOT_SSE")}
+        var parser=GooseChatGPTSSE(diagnosticPrefix:diagnostic),line=Data(),total=0,previousCR=false
         for try await b in bytes {
             try Task.checkCancellation();total+=1;guard total<=4_194_304 else{throw GooseChatGPTError.tooLarge}
-            if b==10 {
-                if line.last==13{line.removeLast()}
-                guard let text=String(data:line,encoding:.utf8) else{throw GooseChatGPTError.invalidResponse}
+            if b==10 && previousCR {previousCR=false;continue}
+            previousCR=(b==13)
+            if b==10 || b==13 {
+                guard let text=String(data:line,encoding:.utf8) else{throw GooseChatGPTError.protocolFailure(diagnostic+"/INVALID_UTF8")}
                 try parser.line(text);line.removeAll(keepingCapacity:true)
                 if parser.completed {break}
             }else{
@@ -607,7 +717,10 @@ actor GooseChatGPT {
                 line.append(b)
             }
         }
-        if !line.isEmpty,let text=String(data:line,encoding:.utf8){try parser.line(text)}
+        if !line.isEmpty {
+            guard let text=String(data:line,encoding:.utf8) else{throw GooseChatGPTError.protocolFailure(diagnostic+"/INVALID_UTF8")}
+            try parser.line(text)
+        }
         return try parser.finish()
     }
 }
@@ -630,6 +743,9 @@ extension GooseChatGPT {
             let query=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
             guard query.contains(where:{$0.name=="agent_name_hint" && $0.value=="Yet Another Goose"}),query.contains(where:{$0.name=="resource" && $0.value=="https://api.openai.com/v1"}),
                   !query.contains(where:{$0.name=="client_secret"}),GooseChatGPTOAuth.trustedAuthURL("https://auth.openai.com.evil.test/.well-known/jwks.json")==nil else{return false}
+            guard GooseChatGPTWire.sameEndpoint(URL(string:"https://API.OPENAI.COM:443/v1/responses"),GooseChatGPTOAuth.responseURL),
+                  !GooseChatGPTWire.sameEndpoint(URL(string:"https://api.openai.com.evil.invalid/v1/responses"),GooseChatGPTOAuth.responseURL),
+                  !GooseChatGPTWire.sameEndpoint(URL(string:"https://api.openai.com/backend-api/responses"),GooseChatGPTOAuth.responseURL) else{return false}
             var parser=GooseChatGPTSSE()
             try parser.line(#"data: {"type":"response.output_text.delta","delta":"Hello"}"#);try parser.line("")
             try parser.line(#"data: {"type":"response.output_text.delta","delta":" world"}"#);try parser.line("")
@@ -727,9 +843,29 @@ private final class GooseChatGPTFixtureProtocol:URLProtocol,@unchecked Sendable 
             response=#"{"models":[{"slug":"fixture-hidden","display_name":"Hidden","visibility":"hidden"},{"slug":"fixture-model","display_name":"Fixture","visibility":"list"}]}"#
         case GooseChatGPTOAuth.responseURL.absoluteString where bearer=="Bearer fixture-access" && request.httpMethod=="POST":
             let obj=(try? JSONSerialization.jsonObject(with:bodyData)) as? [String:Any]
-            if obj?["store"] as? Bool==false,obj?["stream"] as? Bool==true,obj?["model"] as? String=="fixture-model",obj?["temperature"]==nil,obj?["max_output_tokens"]==nil,let list=obj?["input"] as? [[String:Any]],list.last?["content"] as? String=="Synthetic only" {
-                mime="text/event-stream"
-                response="data: {\"type\":\"response.output_text.delta\",\"delta\":\"Synthetic reply\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+            if obj?["store"] as? Bool==false,obj?["stream"] as? Bool==true,obj?["temperature"]==nil,obj?["max_output_tokens"]==nil,let list=obj?["input"] as? [[String:Any]],list.last?["content"] as? String=="Synthetic only" {
+                switch obj?["model"] as? String {
+                case "fixture-model":
+                    mime="text/event-stream; charset=UTF-8"
+                    response="data: {\"type\":\"response.output_text.delta\",\"delta\":\"Synthetic reply\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+                case "fixture-framing":
+                    // Valid SSE despite proxy-like media label, CR line
+                    // endings, BOM and event type provided by SSE headers.
+                    mime="text/plain; charset=utf-8"
+                    response="\u{FEFF}: ping\r\revent: ping\rdata: keepalive\r\revent: response.output_text.delta\rdata: {\"delta\":\"Header reply\"}\r\revent: response.completed\rdata: {\"response\":{\"status\":\"completed\"}}\r\r"
+                case "fixture-final":
+                    mime="text/event-stream"
+                    response=#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Final reply"}]}]}}"#+"\r\n\r\n"
+                case "fixture-not-stream":
+                    response=#"{"secret":"PRIVATE_FIXTURE_BODY","type":"not-stream"}"#
+                case "fixture-partial":
+                    mime="text/event-stream"
+                    response=#"data: {"type":"response.output_text.delta","delta":"PRIVATE_FIXTURE_BODY"}"#+"\n\n"
+                case "fixture-unknown-event":
+                    mime="text/event-stream"
+                    response="event: PRIVATE_FIXTURE_EVENT\ndata: PRIVATE_FIXTURE_BODY\n\n"
+                default:status=400;response=#"{"error":"fixture_invalid_model"}"#
+                }
             }else{status=400;response=#"{"error":"fixture_invalid_payload"}"#}
         case GooseChatGPTOAuth.discovery.absoluteString:
             response=#"{"issuer":"https://auth.openai.com","revocation_endpoint":"https://auth.openai.com/test-revocation"}"#
@@ -760,6 +896,17 @@ extension GooseChatGPT {
             guard (try? await actor.respond(model:"fixture-model",instructions:"Synthetic",messages:messages,expectedAccountID:"oaiapp_wrong"))==nil else{return false}
             let reply=try await actor.respond(model:"fixture-model",instructions:"Synthetic",messages:messages,expectedAccountID:"oaiapp_fixture")
             guard reply=="Synthetic reply" else{return false}
+            guard try await actor.respond(model:"fixture-framing",instructions:"Synthetic",messages:messages)=="Header reply",
+                  try await actor.respond(model:"fixture-final",instructions:"Synthetic",messages:messages)=="Final reply" else{return false}
+            for (model,diagnostic) in [("fixture-not-stream","HTTP 200/JSON/NOT_SSE"),("fixture-partial","HTTP 200/SSE/NO_COMPLETED/TEXT_DELTA"),("fixture-unknown-event","HTTP 200/SSE/INVALID_JSON/OTHER_EVENT")] {
+                do {
+                    _=try await actor.respond(model:model,instructions:"Synthetic",messages:messages)
+                    return false
+                }catch {
+                    let description=error.localizedDescription
+                    guard description.contains(diagnostic),!description.contains("PRIVATE_FIXTURE_") else{return false}
+                }
+            }
             try await actor.signOut()
             let status=await actor.status()
             guard !status.connected,try store.read().active?.refresh==nil,try store.read().active?.clientID=="oaiapp_fixture" else{return false}
