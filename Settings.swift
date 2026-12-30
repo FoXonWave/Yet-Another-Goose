@@ -307,7 +307,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-private struct GoosePalette {
+struct GoosePalette {
     // Dynamic system-resolving colors keep both explicit themes and
     // system appearance changes readable without rebuilding the window.
     private static func rgb(_ hex: UInt32) -> NSColor {
@@ -315,10 +315,18 @@ private struct GoosePalette {
                 green: CGFloat((hex >> 8) & 255) / 255,
                 blue: CGFloat(hex & 255) / 255, alpha: 1)
     }
-    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    private static func adaptiveNSColor(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        NSColor(name:nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light)
-        })
+        }
+    }
+    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(nsColor:adaptiveNSColor(light,dark))
+    }
+    // Exactly the same color drives AppKit's titlebar fallback and SwiftUI's
+    // page canvas so there is no neutral system strip in either appearance.
+    static func windowCanvas(illustrated:Bool)->NSColor {
+        illustrated ? adaptiveNSColor(0xFBF0D8,0x28251E) : adaptiveNSColor(0xFAF7F1,0x20251F)
     }
     let canvas: Color
     let sidebar: Color
@@ -336,7 +344,7 @@ private struct GoosePalette {
     let coinStroke: Color
     let selectionInk: Color
     static let classic = GoosePalette(
-        canvas: adaptive(0xFAF7F1, 0x20251F),
+        canvas: Color(nsColor:windowCanvas(illustrated:false)),
         sidebar: adaptive(0xE7EEE0, 0x292F27),
         card: adaptive(0xFFFDF8, 0x30382D),
         stroke: adaptive(0xE2E3D7, 0x475343),
@@ -353,7 +361,7 @@ private struct GoosePalette {
         selectionInk: adaptive(0xFFFFFF, 0x202D1C)
     )
     static let illustrated = GoosePalette(
-        canvas: adaptive(0xFBF0D8, 0x28251E),
+        canvas: Color(nsColor:windowCanvas(illustrated:true)),
         sidebar: adaptive(0xF5E5C6, 0x342E23),
         card: adaptive(0xFFF4DC, 0x3B3226),
         stroke: adaptive(0xCDB184, 0x7B6546),
@@ -382,11 +390,14 @@ private extension EnvironmentValues {
 
 /// Vector-only paper decorations. No interactive layer or external image assets.
 /// Their geometry stays sharp at different display scales and is theme-aware.
-private struct GoosePaper: View {
+struct GoosePaper: View {
     let color:Color
     var radius:CGFloat=18
     var stitched=false
     @Environment(\.colorScheme) private var scheme
+    init(color:Color,radius:CGFloat=18,stitched:Bool=false) {
+        self.color=color;self.radius=radius;self.stitched=stitched
+    }
     var body:some View {
         let shape=RoundedRectangle(cornerRadius:radius)
         ZStack {
@@ -431,7 +442,7 @@ private struct GooseRibbonTail: Shape {
         return p
     }
 }
-private struct GooseRibbonSurface:View {
+struct GooseRibbonSurface:View {
     let tint:Color
     var navigation=false
     private var tailWidth:CGFloat {navigation ? 21:18}
@@ -488,7 +499,7 @@ private struct GooseRibbonSurface:View {
 }
 /// Small enamel-like glyphs: shaded faces, warm sculpted edges and a light
 /// bevel. Native symbols remain semantic; the decorative layers are hidden.
-private struct GooseStoryIcon:View {
+struct GooseStoryIcon:View {
     let symbol:String
     var size:CGFloat=18
     var selected=false
@@ -1850,7 +1861,7 @@ private struct GooseLevelSlider: View {
                 GooseSeparator().padding(.vertical,8)
                 Text("Стиль интерфейса").font(.system(size:13,weight:.semibold))
                 GooseChoice(options:[.init(1,"Иллюстрированный",icon:"leaf.fill"),.init(0,"Классический",icon:"macwindow")],
-                    selection:Binding(get:{model.state.settingsIllustrated ? 1:0},set:{value in model.perform{$0.setSettingsIllustrated(value==1)}})).padding(.vertical,6)
+                    selection:Binding(get:{model.state.settingsIllustrated ? 1:0},set:{value in model.perform{$0.setSettingsIllustrated(value==1)};GooseSettingsController.shared.applyTheme(model.state.settingsTheme)})).padding(.vertical,6)
                 Text("Меняется только оформление. Все настройки, беседы и коллекции остаются на месте.")
                     .font(.system(size:11)).foregroundStyle(palette.muted)
             }
@@ -3886,9 +3897,35 @@ private struct GooseLevelSlider: View {
         model?.cancelArchiveTurn()
     }
 
+    private static func applyChrome(to window:NSWindow,theme:Int,illustrated:Bool) {
+        window.appearance = theme == 1 ? NSAppearance(named:.aqua) : theme == 2 ? NSAppearance(named:.darkAqua) : nil
+        window.backgroundColor=GoosePalette.windowCanvas(illustrated:illustrated)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+    }
+
     func applyTheme(_ value: Int) {
-        window?.appearance = value == 1 ? NSAppearance(named: .aqua) : value == 2 ? NSAppearance(named: .darkAqua) : nil
-        window?.backgroundColor = .windowBackgroundColor
+        guard let window,let model else{return}
+        Self.applyChrome(to:window,theme:value,illustrated:model.state.settingsIllustrated)
+    }
+
+    // Keep real traffic lights, window resize/drag and accessibility. The
+    // hosting view covers the titlebar; the existing 30pt content inset
+    // reserves space for those controls instead of double-padding the safe area.
+    fileprivate static func makeWindow(model:GooseSettingsModel,frame:NSRect)->NSWindow {
+        let host=NSHostingController(rootView:GooseSettingsView(model:model))
+        host.safeAreaRegions=[]
+        let mask:NSWindow.StyleMask=[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView]
+        let window=NSWindow(contentRect:NSWindow.contentRect(forFrameRect:frame,styleMask:mask),
+                            styleMask:mask,backing:.buffered,defer:false)
+        window.title="Настройки"
+        window.contentViewController=host
+        window.minSize=NSSize(width:758,height:580)
+        window.isReleasedWhenClosed=false
+        Self.applyChrome(to:window,theme:model.state.settingsTheme,illustrated:model.state.settingsIllustrated)
+        window.setFrame(frame,display:false)
+        return window
     }
 
     func open(for app: GooseApp, tab: GooseSettingsTab? = nil, observation: Bool = false) {
@@ -3904,29 +3941,11 @@ private struct GooseLevelSlider: View {
         let model = GooseSettingsModel(app)
         if let tab { model.tab = tab; if tab == .activity { model.logSection = 0 } }
         if observation { model.navigateToObservation() }
-        let host = NSHostingController(rootView: GooseSettingsView(model: model))
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let initialFrame = Self.defaultFrame(in: visible)
-        let mask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        let window = NSWindow(
-            contentRect: NSWindow.contentRect(forFrameRect: initialFrame, styleMask: mask),
-            styleMask: mask,
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Настройки"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.backgroundColor = .windowBackgroundColor
-        window.contentViewController = host
-        window.minSize = NSSize(width: 758, height: 580)
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        // Set the frame after assigning the SwiftUI host, whose ideal size is
-        // independent of the chosen display. Reopening reuses this window and
-        // preserves the size/location last chosen by the user.
-        window.setFrame(initialFrame, display: false)
+        let visible = screen?.visibleFrame ?? NSRect(x:0,y:0,width:1280,height:800)
+        let initialFrame = Self.defaultFrame(in:visible)
+        let window=Self.makeWindow(model:model,frame:initialFrame)
+        window.delegate=self
         self.model = model; self.window = window
         applyTheme(app.settingsTheme)
         NSApp.activate(ignoringOtherApps: true)
@@ -4090,6 +4109,45 @@ private struct GooseLevelSlider: View {
     }
     /// Same real settings view for both skins, including compact geometry.
     /// The switch uses the production binding and must preserve every other setting.
+    static func renderWindowChrome(app:GooseApp)->Bool {
+        let original=app.settingsIllustrated,originalTheme=app.settingsTheme
+        defer {app.setSettingsIllustrated(original);app.settingsTheme=originalTheme}
+        var passed=0
+        for (skin,theme,name) in [(true,1,"storybook-light"),(true,2,"storybook-dark"),(false,1,"classic-light"),(false,2,"classic-dark")] {
+            app.setSettingsIllustrated(skin);app.settingsTheme=theme
+            let model=GooseSettingsModel(app); model.tab = .appearance
+            let w=GooseSettingsController.makeWindow(model:model,frame:NSRect(x:0,y:0,width:1100,height:850))
+            defer{w.close()}
+            guard w.titleVisibility == .hidden,w.titlebarAppearsTransparent,w.titlebarSeparatorStyle == .none,
+                  w.styleMask.contains(.fullSizeContentView),
+                  let host=w.contentViewController as? NSHostingController<GooseSettingsView>,host.safeAreaRegions.isEmpty,
+                  let close=w.standardWindowButton(.closeButton),
+                  let mini=w.standardWindowButton(.miniaturizeButton),
+                  let zoom=w.standardWindowButton(.zoomButton),
+                  !close.isHidden,!mini.isHidden,!zoom.isHidden,
+                  let content=w.contentView,let frameView=content.superview else{return false}
+            frameView.layoutSubtreeIfNeeded()
+            // Full-size hosting must actually reach the window top. Verify
+            // traffic lights sit within the native chrome and retain clearance.
+            let contentInFrame=content.convert(content.bounds,to:frameView)
+            let buttonInFrame=close.convert(close.bounds,to:frameView)
+            let top=frameView.isFlipped ? frameView.bounds.minY:frameView.bounds.maxY
+            let contentTop=frameView.isFlipped ? contentInFrame.minY:contentInFrame.maxY
+            let buttonBottomOffset=frameView.isFlipped ? buttonInFrame.maxY-top:top-buttonInFrame.minY
+            guard abs(contentTop-top)<=2,buttonBottomOffset<=30,buttonBottomOffset>0 else {
+                print("CHROME_GEOMETRY_FAIL contentTop=\(contentTop) frameTop=\(top) trafficBottom=\(buttonBottomOffset)")
+                return false
+            }
+            frameView.displayIfNeeded()
+            guard let bitmap=frameView.bitmapImageRepForCachingDisplay(in:frameView.bounds) else{return false}
+            frameView.cacheDisplay(in:frameView.bounds,to:bitmap)
+            guard let png=bitmap.representation(using:.png,properties:[:]),png.count>5000,
+                  (try? png.write(to:URL(fileURLWithPath:"/tmp/goose-chrome-"+name+".png"))) != nil else{return false}
+            passed+=1
+        }
+        print("WINDOW_CHROME_OK: \(passed)/4 native window variants")
+        return passed==4
+    }
     static func renderStyleVariants(app:GooseApp)->Bool {
         guard GooseSprig.variantFixture() else{return false}
         let original=app.settingsIllustrated,theme=app.settingsTheme
