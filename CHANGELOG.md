@@ -4,6 +4,15 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.22.1 — 2026-12-30
+
+- Correct the Blender OBJ axis convention for all 53 accessories so goggles, eyes, beaks, badges and visors face the goose's bill.
+- Rework the Teemo-inspired scout cap with layered red goggles, leather straps, contrast edging and a shaped blue feather.
+- Remove the circular bases from bunny and cat ears; give the ears their own sculpted shape.
+- Remodel the cake, UFO, kasa, Panama, headphones, knight helmet, detective cap, traffic cone and fly agaric with new silhouettes, layered details and improved fit.
+- Give individual accessories distinct wearable proportions, including larger wizard, witch and scout hats; regenerate the shop and capsule previews.
+- Add regression checks for front-facing features and platform-free ears.
+
 ## 0.22.0 — 2026-12-30
 
 - Expand the live rendering canvas to preserve tall hats and soft shadows throughout movement without changing the logical model size.
