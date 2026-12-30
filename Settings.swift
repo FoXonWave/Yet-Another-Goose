@@ -42,6 +42,7 @@ import Combine
     var trialHat: Int?
     var trialSeconds: Int
     var settingsTheme: Int
+    var settingsIllustrated: Bool
     var sarcasmLevel: Int
     var activityLevel: Int
     var attentionLevel: Int
@@ -89,6 +90,7 @@ import Combine
         gooseColorIndex = app.gooseColorIndex; rubberSize=app.rubberSize; rubberColorIndex=app.rubberColorIndex; rubberCustomColor=app.rubberCustomColor; rubberPattern=app.rubberPattern.rawValue; rubberPatternColors=app.effectiveRubberPatternColors; selectedHat=app.selectedHat.rawValue
         statistics=app.statisticsSnapshot;coinBalance=app.coinBalance;ownedHatIDs=app.ownedHatIDs;hatAcquisitionDates=app.coinWallet.hatAcquisitionDates;lastGachaHat=app.lastGachaHat?.rawValue;trialHat=app.trialHat?.rawValue;trialSeconds=app.trialSeconds
         settingsTheme = app.settingsTheme
+        settingsIllustrated = app.settingsIllustrated
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
         activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode; contentPriorities = app.contentPriorities
         automaticMemes = app.autoMemesEnabled; automaticGIF = app.autoGIFEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
@@ -305,7 +307,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-private enum GoosePalette {
+private struct GoosePalette {
     // Dynamic system-resolving colors keep both explicit themes and
     // system appearance changes readable without rebuilding the window.
     private static func rgb(_ hex: UInt32) -> NSColor {
@@ -318,21 +320,164 @@ private enum GoosePalette {
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light)
         })
     }
-    static let canvas = adaptive(0xFAF7F1, 0x20251F)
-    static let sidebar = adaptive(0xE7EEE0, 0x292F27)
-    static let card = adaptive(0xFFFDF8, 0x30382D)
-    static let stroke = adaptive(0xE2E3D7, 0x475343)
-    static let ink = adaptive(0x2E3B29, 0xE7EDE2)
-    static let muted = adaptive(0x616F59, 0xA9B6A3)
-    static let sage = adaptive(0x466541, 0xB8DDB0)
-    static let lightSage = adaptive(0xD5E3C8, 0x455B41)
-    static let pale = adaptive(0xEFF2E7, 0x252D23)
-    static let orange = adaptive(0x985018, 0xF3AE6E)
-    static let orangeWash = adaptive(0xFCECD3, 0x4B3625)
-    static let coinInk = adaptive(0x815319, 0xFFE1A0)
-    static let coinWash = adaptive(0xFFF1CC, 0x4D3D24)
-    static let coinStroke = adaptive(0xEBD7A2, 0x6F5834)
-    static let selectionInk = adaptive(0xFFFFFF, 0x202D1C)
+    let canvas: Color
+    let sidebar: Color
+    let card: Color
+    let stroke: Color
+    let ink: Color
+    let muted: Color
+    let sage: Color
+    let lightSage: Color
+    let pale: Color
+    let orange: Color
+    let orangeWash: Color
+    let coinInk: Color
+    let coinWash: Color
+    let coinStroke: Color
+    let selectionInk: Color
+    static let classic = GoosePalette(
+        canvas: adaptive(0xFAF7F1, 0x20251F),
+        sidebar: adaptive(0xE7EEE0, 0x292F27),
+        card: adaptive(0xFFFDF8, 0x30382D),
+        stroke: adaptive(0xE2E3D7, 0x475343),
+        ink: adaptive(0x2E3B29, 0xE7EDE2),
+        muted: adaptive(0x616F59, 0xA9B6A3),
+        sage: adaptive(0x466541, 0xB8DDB0),
+        lightSage: adaptive(0xD5E3C8, 0x455B41),
+        pale: adaptive(0xEFF2E7, 0x252D23),
+        orange: adaptive(0x985018, 0xF3AE6E),
+        orangeWash: adaptive(0xFCECD3, 0x4B3625),
+        coinInk: adaptive(0x815319, 0xFFE1A0),
+        coinWash: adaptive(0xFFF1CC, 0x4D3D24),
+        coinStroke: adaptive(0xEBD7A2, 0x6F5834),
+        selectionInk: adaptive(0xFFFFFF, 0x202D1C)
+    )
+    static let illustrated = GoosePalette(
+        canvas: adaptive(0xFBF0D8, 0x28251E),
+        sidebar: adaptive(0xF5E5C6, 0x342E23),
+        card: adaptive(0xFFF4DC, 0x3B3226),
+        stroke: adaptive(0xCDB184, 0x7B6546),
+        ink: adaptive(0x4D3020, 0xF6E5CB),
+        muted: adaptive(0x76553E, 0xC7B79E),
+        sage: adaptive(0x587337, 0xB6CF8A),
+        lightSage: adaptive(0xDCE2B4, 0x485738),
+        pale: adaptive(0xF8E9CC, 0x30291F),
+        orange: adaptive(0xA25834, 0xEFB28A),
+        orangeWash: adaptive(0xF6DBC0, 0x503B2A),
+        coinInk: adaptive(0x84511B, 0xFFE0A0),
+        coinWash: adaptive(0xF8E6AF, 0x4C3B22),
+        coinStroke: adaptive(0xCBA568, 0x8B6B42),
+        selectionInk: adaptive(0xFFF9E4, 0x25321A)
+    )
+}
+private struct GooseIllustratedKey: EnvironmentKey {
+    static let defaultValue=false
+}
+private extension EnvironmentValues {
+    var gooseIllustrated: Bool {
+        get { self[GooseIllustratedKey.self] }
+        set { self[GooseIllustratedKey.self]=newValue }
+    }
+}
+
+/// Vector-only paper decorations. No interactive layer or external image assets.
+/// Their geometry stays sharp at different display scales and is theme-aware.
+private struct GoosePaper: View {
+    let color:Color
+    var radius:CGFloat=18
+    var stitched=false
+    @Environment(\.colorScheme) private var scheme
+    var body:some View {
+        let shape=RoundedRectangle(cornerRadius:radius)
+        ZStack {
+            shape.fill(color)
+            shape.fill(LinearGradient(colors:[.white.opacity(scheme == .dark ? 0.025:0.22),.clear,.brown.opacity(scheme == .dark ? 0.10:0.055)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            Canvas {context,size in
+                guard size.width>0,size.height>0 else{return}
+                var seed:UInt64=0x75b3a19e
+                func random()->CGFloat {seed=seed &* 6364136223846793005 &+ 1;return CGFloat((seed >> 40)&0xffffff)/CGFloat(0xffffff)}
+                let count=min(4800,Int(size.width*size.height/65))
+                var specks=Path(),flecks=Path()
+                for index in 0..<count {
+                    let x=random()*size.width,y=random()*size.height,r=0.25+random()*0.55
+                    let rect=CGRect(x:x,y:y,width:r*2,height:r*1.35)
+                    if index%3==0 {flecks.addEllipse(in:rect)} else {specks.addEllipse(in:rect)}
+                }
+                context.fill(specks,with:.color(.brown.opacity(scheme == .dark ? 0.13:0.083)))
+                context.fill(flecks,with:.color(.white.opacity(scheme == .dark ? 0.08:0.29)))
+            }.clipShape(shape)
+            if stitched {
+                shape.strokeBorder(Color(red:0.68,green:0.49,blue:0.26).opacity(scheme == .dark ? 0.62:0.67),lineWidth:1)
+                RoundedRectangle(cornerRadius:max(0,radius-4)).strokeBorder(Color(red:0.74,green:0.56,blue:0.32).opacity(scheme == .dark ? 0.45:0.50),style:StrokeStyle(lineWidth:0.8,dash:[4,3])).padding(4)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+private struct GooseRibbonShape: Shape {
+    func path(in r:CGRect)->Path {
+        let notch=min(8,r.width*0.05)
+        var p=Path()
+        p.move(to:CGPoint(x:0,y:2));p.addLine(to:CGPoint(x:r.width,y:2))
+        p.addLine(to:CGPoint(x:r.width-notch,y:r.midY));p.addLine(to:CGPoint(x:r.width,y:r.height-2))
+        p.addLine(to:CGPoint(x:0,y:r.height-2));p.addLine(to:CGPoint(x:notch,y:r.midY));p.closeSubpath()
+        return p
+    }
+}
+private struct GooseRibbon: View {
+    let text:String
+    var tint:Color=Color(red:0.35,green:0.45,blue:0.20)
+    var icon:String?=nil
+    var body:some View {
+        HStack(spacing:6) {
+            if let icon {Image(systemName:icon).font(.system(size:12,weight:.semibold))}
+            Text(text).font(.system(size:12,weight:.bold,design:.rounded)).tracking(0.55)
+                .lineLimit(1).minimumScaleFactor(0.74)
+        }
+        .foregroundStyle(Color(red:1,green:0.97,blue:0.87))
+        .padding(.horizontal,16).padding(.vertical,6)
+        .background {
+            GooseRibbonShape().fill(tint).overlay(GooseRibbonShape().stroke(.black.opacity(0.36),lineWidth:1))
+            RoundedRectangle(cornerRadius:4).fill(LinearGradient(colors:[.white.opacity(0.15),.clear,.black.opacity(0.07)],startPoint:.top,endPoint:.bottom)).padding(.horizontal,8)
+            RoundedRectangle(cornerRadius:4).strokeBorder(.white.opacity(0.32),lineWidth:0.8).padding(.horizontal,8)
+        }
+        .shadow(color:.black.opacity(0.13),radius:1,x:0,y:1)
+    }
+}
+private struct GooseSprig:View {
+    var flipped=false
+    var body:some View {
+        Canvas {ctx,size in
+            var stem=Path()
+            let w=size.width,h=size.height
+            stem.move(to:CGPoint(x:w*0.12,y:h*0.88));stem.addQuadCurve(to:CGPoint(x:w*0.84,y:h*0.09),control:CGPoint(x:w*0.53,y:h*0.75))
+            let edge=Color(red:0.32,green:0.40,blue:0.17)
+            ctx.stroke(stem,with:.color(edge),style:StrokeStyle(lineWidth:1,lineCap:.round))
+            for (i,pair) in [(0.23,0.69),(0.37,0.53),(0.53,0.40),(0.64,0.24),(0.78,0.15)].enumerated() {
+                let x=w*pair.0,y=h*pair.1
+                let side:CGFloat=i%2==0 ? -1:1
+                let tip=CGPoint(x:x+w*(side == -1 ? -0.10:0.25),y:y-h*(side == -1 ? 0.33:0.05))
+                var leaf=Path()
+                let base=CGPoint(x:x,y:y),mid=CGPoint(x:(x+tip.x)/2,y:(y+tip.y)/2)
+                let dx=tip.x-x,dy=tip.y-y,length=max(1,hypot(dx,dy)),thickness=min(w,h)*0.11
+                let nx = -dy/length*thickness,ny=dx/length*thickness
+                leaf.move(to:base);leaf.addQuadCurve(to:tip,control:CGPoint(x:mid.x+nx,y:mid.y+ny));leaf.addQuadCurve(to:base,control:CGPoint(x:mid.x-nx,y:mid.y-ny));leaf.closeSubpath()
+                ctx.fill(leaf,with:.color(Color(red:0.60+Double(i%2)*0.07,green:0.65,blue:0.28)))
+                ctx.stroke(leaf,with:.color(edge),lineWidth:0.7)
+            }
+        }.scaleEffect(x:flipped ? -1:1,y:1)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+private func gooseRibbonTint(_ title:String)->Color {
+    if title.contains("РАЗМЕР") || title.contains("РЕНДЕР") || title.contains("ЗВУК") || title.contains("НАБЛЮДЕНИ") || title.contains("ИНТЕЛЛЕКТ") {
+        return Color(red:0.26,green:0.43,blue:0.54)
+    }
+    if title.contains("ГАРДЕРОБ") || title.contains("КУРСОР") || title.contains("ШУТ") || title.contains("ЧАСТОТА") || title.contains("УЗОР") {
+        return Color(red:0.67,green:0.34,blue:0.21)
+    }
+    return Color(red:0.37,green:0.47,blue:0.22)
 }
 
 /// Screen permission and the current observation switch are distinct.
@@ -369,6 +514,8 @@ private enum GooseObservationStatus: Equatable {
 }
 
 private struct GooseSettingRow<Control: View>: View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     let title: String
     let detail: String
     @ViewBuilder let control: Control
@@ -380,9 +527,9 @@ private struct GooseSettingRow<Control: View>: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(GoosePalette.ink)
+                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(detail).font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                Text(detail).font(.system(size: 12)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
@@ -393,6 +540,8 @@ private struct GooseSettingRow<Control: View>: View {
 }
 
 private struct GooseSettingsCard<Content: View>: View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     let title: String?
     let icon: String?
     @ViewBuilder let content: Content
@@ -402,30 +551,52 @@ private struct GooseSettingsCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let title {
+                if illustrated {
+                    HStack {
+                        GooseRibbon(text:title,tint:gooseRibbonTint(title),icon:icon)
+                        Spacer(minLength:2)
+                        GooseSprig(flipped:true).frame(width:40,height:26)
+                    }.padding(.top,1).padding(.bottom,9)
+                } else {
                 HStack(spacing: 9) {
                     if let icon {
                         Image(systemName: icon).font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(GoosePalette.sage)
+                            .foregroundStyle(palette.sage)
                     }
                     Text(title).font(.system(size: 11, weight: .bold)).tracking(0.7)
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                 }
                 .padding(.top, 2).padding(.bottom, 7)
+                }
             }
             content
         }
-        .padding(.horizontal, 18).padding(.vertical, 13)
+        .padding(.horizontal, 18).padding(.vertical, illustrated ? 11:13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(GoosePalette.card, in: RoundedRectangle(cornerRadius: 19))
+        .background {
+            if illustrated {GoosePaper(color:palette.card,radius:16,stitched:true).shadow(color:.brown.opacity(0.13),radius:2,x:0,y:2)}
+            else {RoundedRectangle(cornerRadius:19).fill(palette.card)}
+        }
 
     }
 }
 
 private struct GooseSeparator: View {
-    var body: some View { Rectangle().fill(GoosePalette.stroke).frame(height: 1) }
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
+    var body: some View {
+        if illustrated {
+            GeometryReader {proxy in
+                Path {p in p.move(to:.zero);p.addLine(to:CGPoint(x:proxy.size.width,y:0))}
+                    .stroke(palette.stroke,style:StrokeStyle(lineWidth:0.8,dash:[5,3]))
+            }.frame(height:1)
+        } else {Rectangle().fill(palette.stroke).frame(height:1)}
+    }
 }
 
 private struct GooseChoice: View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     struct Option {
         let id: Int
         let title: String
@@ -446,23 +617,25 @@ private struct GooseChoice: View {
                         Text(option.title).font(.system(size: 12, weight: active ? .semibold : .medium))
                             .lineLimit(1).minimumScaleFactor(0.78)
                     }
-                    .foregroundStyle(active ? GoosePalette.selectionInk : GoosePalette.ink)
+                    .foregroundStyle(active ? palette.selectionInk : palette.ink)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .padding(.horizontal, 5)
-                    .background(active ? GoosePalette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                    .background(active ? palette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(active ? [.isSelected] : [])
             }
         }
         .padding(4)
-        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.pale, in: RoundedRectangle(cornerRadius: 12))
 
     }
 }
 
 private struct GooseLevelSlider: View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     let title: String
     let ticks: [String]
     let detail: [String]
@@ -476,14 +649,14 @@ private struct GooseLevelSlider: View {
                 Text(title).font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 5)
                 Text(ticks[selected]).font(.system(size: 13, weight: .heavy, design: .rounded))
-                    .foregroundStyle(GoosePalette.sage)
+                    .foregroundStyle(palette.sage)
             }
             Text(detail[selected]).font(.system(size: 11, weight: .medium))
-                .foregroundStyle(GoosePalette.muted)
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Slider(value: Binding(get: { Double(selected) }, set: { selection = Int($0.rounded()) }),
                    in: 0...Double(ticks.count - 1), step: 1)
-                .tint(GoosePalette.sage)
+                .tint(palette.sage)
                 .accessibilityLabel(title)
                 .accessibilityValue(ticks[selected] + ", " + detail[selected])
             HStack(spacing: 1) {
@@ -492,12 +665,12 @@ private struct GooseLevelSlider: View {
                         selection = index
                     } label: {
                         Text(ticks[index]).font(.system(size: 10, weight: selected == index ? .bold : .medium))
-                            .foregroundStyle(selected == index ? GoosePalette.sage : GoosePalette.muted)
+                            .foregroundStyle(selected == index ? palette.sage : palette.muted)
                             .lineLimit(1)
                             .minimumScaleFactor(0.78)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 3)
-                            .background(selected == index ? GoosePalette.lightSage : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .background(selected == index ? palette.lightSage : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected == index ? [.isSelected] : [])
@@ -510,6 +683,8 @@ private struct GooseLevelSlider: View {
 
 @MainActor private struct GooseSettingsView: View {
     @ObservedObject var model: GooseSettingsModel
+    private var illustrated:Bool {model.state.settingsIllustrated}
+    private var palette:GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     @ObservedObject private var providerStore = GooseProviderStore.shared
     @ObservedObject private var providerUI = GooseProviderSettingsModel.shared
     private var tab: GooseSettingsTab { model.tab }
@@ -562,14 +737,24 @@ private struct GooseLevelSlider: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(GoosePalette.canvas)
+                .background {
+                    if illustrated {GoosePaper(color:palette.canvas,radius:0)}
+                    else {palette.canvas}
+                }
             }
             footer
         }
         .frame(minWidth: 758, idealWidth: 1185, minHeight: 580, idealHeight: 930)
-        .background(GoosePalette.canvas)
-        .tint(GoosePalette.sage)
-        .foregroundStyle(GoosePalette.ink)
+        .background {
+            if illustrated {GoosePaper(color:palette.canvas,radius:0)}
+            else {palette.canvas}
+        }
+        .overlay {
+            if illustrated {RoundedRectangle(cornerRadius:14).strokeBorder(palette.stroke.opacity(0.8),lineWidth:1).padding(5).allowsHitTesting(false).accessibilityHidden(true)}
+        }
+        .tint(palette.sage)
+        .foregroundStyle(palette.ink)
+        .environment(\.gooseIllustrated,illustrated)
         .preferredColorScheme(model.state.settingsTheme == 1 ? .light : model.state.settingsTheme == 2 ? .dark : nil)
         .disabled(model.showGacha)
         .accessibilityHidden(model.showGacha)
@@ -587,14 +772,19 @@ private struct GooseLevelSlider: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 9) {
-            VStack(alignment: .center, spacing: 5) {
+            VStack(alignment: .center, spacing: illustrated ? 3:5) {
                 Button {
                     model.perform { $0.settingsQuack() }
                 } label: {
                     ZStack {
-                        Circle().fill(GoosePalette.lightSage).frame(width: 60, height: 60)
-                        Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
-                            .frame(width: 52, height: 52)
+                        if illustrated {
+                            HStack(spacing:44) {GooseSprig().frame(width:29,height:36);GooseSprig(flipped:true).frame(width:29,height:36)}
+                            Circle().fill(palette.pale).overlay(Circle().strokeBorder(palette.stroke,lineWidth:1)).frame(width:64,height:64)
+                            Circle().strokeBorder(palette.stroke.opacity(0.6),lineWidth:0.8).frame(width:57,height:57)
+                        } else {
+                            Circle().fill(palette.lightSage).frame(width: 60, height: 60)
+                            Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1).frame(width:52,height:52)
+                        }
                         if let path = Bundle.main.url(forResource: "Goose", withExtension: "icns"),
                            let image = NSImage(contentsOf: path) {
                             Image(nsImage: image).resizable().scaledToFit().frame(width: 56, height: 56)
@@ -609,10 +799,11 @@ private struct GooseLevelSlider: View {
                 .help("Нажми на гуся — он крякнет")
                 .accessibilityLabel("Крякнуть гусём")
                 Text("Yet Another Goose")
-                    .font(.system(size: 15, weight: .heavy, design: .rounded)).foregroundStyle(GoosePalette.ink)
+                    .font(.system(size:15,weight:.heavy,design:illustrated ? .serif:.rounded)).foregroundStyle(palette.ink)
                 Text("Маленький сосед ✦")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(GoosePalette.muted)
-                Text(model.state.gooseName).font(.system(size:14,weight:.bold,design:.rounded)).foregroundStyle(GoosePalette.sage).lineLimit(1)
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.muted)
+                if illustrated {GooseRibbon(text:model.state.gooseName).frame(maxWidth:170)}
+                else {Text(model.state.gooseName).font(.system(size:14,weight:.bold,design:.rounded)).foregroundStyle(palette.sage).lineLimit(1)}
             }
             .frame(maxWidth: .infinity)
             if model.state.featureEnabled(.hats) {
@@ -631,26 +822,30 @@ private struct GooseLevelSlider: View {
                     }
                     coinCapacityBar(height:4)
                 }
-                .foregroundStyle(GoosePalette.coinInk)
+                .foregroundStyle(palette.coinInk)
                 .padding(.horizontal,10).padding(.vertical,8)
                 .frame(maxWidth:.infinity,alignment:.leading)
-                .background(GoosePalette.coinWash,in:RoundedRectangle(cornerRadius:11))
+                .background(palette.coinWash,in:RoundedRectangle(cornerRadius:11))
+                .overlay{if illustrated {RoundedRectangle(cornerRadius:11).strokeBorder(palette.coinStroke,lineWidth:1)}}
 
             }.buttonStyle(.plain)
              .accessibilityLabel("Баланс: \(model.state.coinBalance) QuackCoin")
              .accessibilityHint("Открыть магазин")
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: illustrated ? 2:4) {
                     Text("НАСТРОЙКИ").font(.system(size: 10, weight: .bold)).tracking(1)
-                        .foregroundStyle(GoosePalette.muted).padding(.leading, 9).padding(.bottom, 3)
+                        .foregroundStyle(palette.muted).padding(.leading, 9).padding(.bottom, 3)
                     ForEach(GooseSettingsTab.allCases.filter{model.tabVisible($0)}) { item in
                         Button {
                             withAnimation(.easeInOut(duration: 0.15)) { model.tab = item }
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: item.icon)
-                                    .font(.system(size: 13, weight: .semibold)).frame(width: 20)
+                                    .symbolRenderingMode(illustrated ? .palette:.monochrome)
+                                    .foregroundStyle(illustrated ? (tab == item ? Color(red:1,green:0.95,blue:0.76):Color(red:0.78,green:0.51,blue:0.20)): (tab == item ? palette.selectionInk:palette.ink),illustrated ? palette.ink:palette.ink)
+                                    .font(.system(size:illustrated ? 15:13,weight:.semibold)).frame(width:20)
+                                    .shadow(color:illustrated ? .brown.opacity(0.18):.clear,radius:0.5,x:0,y:1)
                                 Text(item == .activity ? "Очередь и лог" : item.title).font(.system(size: 12, weight: tab == item ? .semibold : .medium))
                                     .lineLimit(1)
                                 Spacer(minLength: 0)
@@ -662,9 +857,14 @@ private struct GooseLevelSlider: View {
                                         .accessibilityLabel(model.state.observationStatus.label)
                                 }
                             }
-                            .foregroundStyle(tab == item ? GoosePalette.selectionInk : GoosePalette.ink)
-                            .padding(.horizontal, 11).padding(.vertical, 6)
-                            .background(tab == item ? GoosePalette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+                            .foregroundStyle(tab == item ? (illustrated ? Color(red:1,green:0.97,blue:0.86):palette.selectionInk) : palette.ink)
+                            .padding(.horizontal, 11).padding(.vertical, illustrated ? 4:6)
+                            .background {
+                                if illustrated && tab == item {
+                                    GooseRibbonShape().fill(Color(red:0.36,green:0.48,blue:0.24))
+                                        .overlay(GooseRibbonShape().stroke(.brown.opacity(0.65),lineWidth:0.8))
+                                } else {RoundedRectangle(cornerRadius:11).fill(tab == item ? palette.sage:Color.clear)}
+                            }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -681,32 +881,32 @@ private struct GooseLevelSlider: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(providerBadgeHint)
-                    .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 10)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(GoosePalette.card.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
+            .background(palette.card.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 5) {
                 Button {
                     model.perform { $0.checkUpdatesNow() }
                 } label: {
                     Label("Проверить обновления", systemImage: "arrow.clockwise.circle.fill")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 Text("Версия "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"))
                     .font(.system(size:10,weight:.medium))
-                    .foregroundStyle(GoosePalette.muted)
+                    .foregroundStyle(palette.muted)
                     .monospacedDigit()
                 HStack(spacing: 3) {
                     Text("Crafted by")
-                        .foregroundStyle(GoosePalette.muted)
+                        .foregroundStyle(palette.muted)
                     Link("FoXonWave", destination: URL(string: "https://foxonwave.dev")!)
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                         .help("Открыть foxonwave.dev")
                         .accessibilityLabel("FoXonWave — открыть сайт автора")
                 }
@@ -714,8 +914,12 @@ private struct GooseLevelSlider: View {
             }
         }
         .padding(.horizontal, 14).padding(.top, 18).padding(.bottom, 9)
-        .frame(width:203)
-        .background(GoosePalette.sidebar,in:UnevenRoundedRectangle(topLeadingRadius:0,bottomLeadingRadius:0,bottomTrailingRadius:21,topTrailingRadius:21))
+        .frame(width:illustrated ? 216:203)
+        .background {
+            if illustrated {GoosePaper(color:palette.sidebar,radius:18,stitched:true)}
+            else {UnevenRoundedRectangle(topLeadingRadius:0,bottomLeadingRadius:0,bottomTrailingRadius:21,topTrailingRadius:21).fill(palette.sidebar)}
+        }
+        .padding(.leading,illustrated ? 10:0)
         // The real settings window uses a transparent full-size title bar.
         // Leave the native traffic lights in the canvas, above the green panel.
         .padding(.top,30)
@@ -725,10 +929,10 @@ private struct GooseLevelSlider: View {
     private var providerBadgeColor: Color {
         let selected = providerStore.selectedProfile
         switch selected.kind {
-        case .apple: return model.state.aiAvailable ? GoosePalette.sage : GoosePalette.orange
-        case .chatgpt: return providerUI.authConnected ? GoosePalette.sage : GoosePalette.orange
+        case .apple: return model.state.aiAvailable ? palette.sage : palette.orange
+        case .chatgpt: return providerUI.authConnected ? palette.sage : palette.orange
         case .compatible:
-            return providerUI.testedProfileID == selected.id ? GoosePalette.sage : GoosePalette.muted
+            return providerUI.testedProfileID == selected.id ? palette.sage : palette.muted
         }
     }
 
@@ -755,7 +959,7 @@ private struct GooseLevelSlider: View {
                     Link("Telegram", destination: URL(string: "https://t.me/foxonwave")!)
                     Link("X", destination: URL(string: "https://x.com/foxonwave")!)
                 }
-                .foregroundStyle(GoosePalette.sage)
+                .foregroundStyle(palette.sage)
             }
         }
         GooseSettingsCard("ПОДДЕРЖКА", icon: "heart") {
@@ -766,7 +970,7 @@ private struct GooseLevelSlider: View {
                     Link("Поддержать проект", destination: URL(string: "https://foxonwave.dev/#support")!)
                         .buttonStyle(.bordered)
                     Link("Предложить идею", destination: URL(string: "https://github.com/FoXonWave/Yet-Another-Goose/issues")!)
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                 }
             }
         }
@@ -774,17 +978,21 @@ private struct GooseLevelSlider: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(tab.title).font(.system(size: 28, weight: .bold, design: .rounded))
-                .foregroundStyle(GoosePalette.ink)
-            Text(tab.subtitle).font(.system(size: 12, weight: .medium)).foregroundStyle(GoosePalette.muted)
+            HStack(spacing:8) {
+                if illustrated {GooseSprig().frame(width:31,height:32)}
+                Text(tab.title).font(.system(size:illustrated ? 32:28,weight:illustrated ? .heavy:.bold,design:illustrated ? .serif:.rounded))
+                    .foregroundStyle(palette.ink)
+                if illustrated {GooseSprig(flipped:true).frame(width:35,height:29)}
+            }
+            Text(tab.subtitle).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 48).padding(.horizontal, 28).padding(.bottom, 18)
+        .padding(.top, illustrated ? 33:48).padding(.horizontal, 28).padding(.bottom, illustrated ? 12:18)
     }
 
     private var footer: some View {
         HStack(spacing: 7) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(GoosePalette.sage)
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.sage)
             Text(tab == .intelligence && model.roleDirty ? "Роль ещё не сохранена" : "Изменения сохраняются автоматически").font(.system(size: 11, weight: .medium))
             Spacer()
             Button {
@@ -796,9 +1004,9 @@ private struct GooseLevelSlider: View {
                     Text("В очереди: \(model.state.queueCount)").font(.system(size: 11, weight: .semibold))
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
                 }
-                .foregroundStyle(GoosePalette.sage)
+                .foregroundStyle(palette.sage)
                 .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(GoosePalette.lightSage.opacity(0.72), in: RoundedRectangle(cornerRadius: 7))
+                .background(palette.lightSage.opacity(0.72), in: RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(.plain)
             .accessibilityHint("Открыть список действий")
@@ -811,17 +1019,17 @@ private struct GooseLevelSlider: View {
                     Text("Выйти из приложения").font(.system(size: 11, weight: .semibold))
                     Text("⌘G").font(.system(size: 10, weight: .medium))
                 }
-                .foregroundStyle(GoosePalette.orange)
+                .foregroundStyle(palette.orange)
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(GoosePalette.orangeWash, in: RoundedRectangle(cornerRadius: 7))
+                .background(palette.orangeWash, in: RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Выйти из приложения")
             .accessibilityHint("Полностью закрыть гуся")
         }
-        .foregroundStyle(GoosePalette.muted)
+        .foregroundStyle(palette.muted)
         .padding(.horizontal, 20).padding(.vertical, 12)
-        .background(GoosePalette.pale)
+        .background(palette.pale)
         .overlay(alignment: .top) { GooseSeparator() }
     }
 
@@ -836,7 +1044,7 @@ private struct GooseLevelSlider: View {
                 ], selection: model.pick(\.layer) { $0.changeLayer($1) })
                 .padding(.top, 8)
                 Text(model.state.layer == 0 ? "Всегда поверх приложений." : model.state.layer == 1 ? "Гуляет за окнами приложений." : "Иногда прячется, иногда выходит погулять.")
-                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 12)).foregroundStyle(palette.muted)
                     .padding(.top, 5).padding(.bottom, 4)
             }
             GooseSettingsCard("КУРСОР", icon: "cursorarrow.motionlines") {
@@ -850,7 +1058,7 @@ private struct GooseLevelSlider: View {
             GooseSettingsCard("ОТДЫХ", icon: "moon.stars.fill") {
                 GooseSettingRow("Отдых", "Гусь время от времени спит и просыпается самостоятельно.") {
                     Image(systemName: "moon.stars.fill").font(.system(size: 20))
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                 }
             }
         }
@@ -876,7 +1084,7 @@ private struct GooseLevelSlider: View {
         ColorPicker(title,selection:Binding(get:{Self.rgbColor(hex)},set:{newValue in
             if let value=Self.rgbHex(newValue){apply(value)}
         }),supportsOpacity:false)
-        .font(.system(size:12,weight:.medium)).foregroundStyle(GoosePalette.ink)
+        .font(.system(size:12,weight:.medium)).foregroundStyle(palette.ink)
     }
     private var rubberPatternCard:some View {
         GooseSettingsCard("УЗОР",icon:"circle.grid.3x3.fill") {
@@ -891,13 +1099,13 @@ private struct GooseLevelSlider: View {
                                 }else{
                                     Image(systemName:patternSymbol(pattern)).font(.system(size:25)).frame(width:84,height:64)
                                 }
-                                if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:17))}
+                                if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(palette.sage).font(.system(size:17))}
                             }
-                            Text(pattern.title).font(.system(size:11,weight:active ? .semibold:.medium)).lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(GoosePalette.ink)
+                            Text(pattern.title).font(.system(size:11,weight:active ? .semibold:.medium)).lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(palette.ink)
                         }
                         .frame(maxWidth:.infinity).padding(.vertical,10)
-                        .background(active ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
-                        .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? GoosePalette.sage:Color.clear,lineWidth:active ? 1.5:0)}
+                        .background(active ? palette.lightSage:palette.pale,in:RoundedRectangle(cornerRadius:11))
+                        .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:active ? 1.5:(illustrated ? 0.8:0))}
                     }.buttonStyle(.plain).accessibilityLabel(pattern.title).accessibilityAddTraits(active ? [.isSelected]:[])
                 }
             }
@@ -939,16 +1147,16 @@ private struct GooseLevelSlider: View {
         } label: {
             VStack(spacing:6){
                 ZStack(alignment:.bottomTrailing){
-                    if let icon=bodyStyleImage(style){Image(nsImage:icon).resizable().scaledToFit().frame(width:98,height:72)}
-                    else if style == .custom {Image(systemName:"slider.horizontal.3").font(.system(size:32,weight:.medium)).foregroundStyle(GoosePalette.sage).frame(width:98,height:72)}
-                    else {Text("🪿").font(.system(size:30*style.factor)).frame(width:98,height:72)}
-                    if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:17))}
+                    if let icon=bodyStyleImage(style){Image(nsImage:icon).resizable().scaledToFit().frame(width:illustrated ? 79:98,height:illustrated ? 60:72)}
+                    else if style == .custom {Image(systemName:"slider.horizontal.3").font(.system(size:32,weight:.medium)).foregroundStyle(palette.sage).frame(width:illustrated ? 79:98,height:illustrated ? 60:72)}
+                    else {Text("🪿").font(.system(size:30*style.factor)).frame(width:illustrated ? 79:98,height:illustrated ? 60:72)}
+                    if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(palette.sage).font(.system(size:17))}
                 }
-                Text(style.title).font(.system(size:11,weight:selected ? .semibold:.medium)).lineLimit(2).multilineTextAlignment(.center).frame(minHeight:28).foregroundStyle(GoosePalette.ink)
+                Text(style.title).font(.system(size:11,weight:selected ? .semibold:.medium)).lineLimit(2).multilineTextAlignment(.center).frame(minHeight:illustrated ? 25:28).foregroundStyle(palette.ink)
             }
-            .frame(maxWidth:.infinity).padding(.vertical,9)
-            .background(selected ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
-            .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? GoosePalette.sage:Color.clear,lineWidth:selected ? 1.5:0)}
+            .frame(maxWidth:.infinity).padding(.vertical,illustrated ? 7:9)
+            .background(selected ? palette.lightSage:palette.pale,in:RoundedRectangle(cornerRadius:11))
+            .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:selected ? 1.5:(illustrated ? 0.8:0))}
         }.buttonStyle(.plain).accessibilityLabel(style.title).accessibilityAddTraits(selected ? [.isSelected]:[])
     }
     @ViewBuilder private func coinIcon(size:CGFloat)->some View {
@@ -970,11 +1178,11 @@ private struct GooseLevelSlider: View {
     private func shopImage(_ hat:GooseHat,size:CGFloat=100,hatOnly:Bool=false)->some View {
         Group {
             if hatOnly && hat == .none {
-                Image(systemName:"nosign").font(.system(size:35,weight:.light)).foregroundStyle(GoosePalette.muted)
+                Image(systemName:"nosign").font(.system(size:35,weight:.light)).foregroundStyle(palette.muted)
             } else if let url=Bundle.main.url(forResource:"\(hatOnly ? "GachaHat":"Hat")-\(hat.rawValue)",withExtension:"png"),let art=NSImage(contentsOf:url) {
                 Image(nsImage:art).resizable().scaledToFit()
             } else if hatOnly {
-                Image(systemName:"theatermasks").font(.system(size:34)).foregroundStyle(GoosePalette.muted)
+                Image(systemName:"theatermasks").font(.system(size:34)).foregroundStyle(palette.muted)
             } else if let art=plumageImage(0) {
                 Image(nsImage:art).resizable().scaledToFit()
             } else {
@@ -986,27 +1194,27 @@ private struct GooseLevelSlider: View {
         Group {
             if let raw=model.state.trialHat,let hat=GooseHat(rawValue:raw) {
                 HStack(spacing:10) {
-                    Image(systemName:"timer").font(.system(size:17,weight:.semibold)).foregroundStyle(GoosePalette.orange)
+                    Image(systemName:"timer").font(.system(size:17,weight:.semibold)).foregroundStyle(palette.orange)
                     VStack(alignment:.leading,spacing:3) {
                         Text("Примерка: "+hat.title).font(.system(size:12,weight:.semibold))
                         Text("Через \(max(0,model.state.trialSeconds)) сек. вернётся прежний наряд.")
-                            .font(.system(size:11)).foregroundStyle(GoosePalette.muted).monospacedDigit()
+                            .font(.system(size:11)).foregroundStyle(palette.muted).monospacedDigit()
                     }
                     Spacer(minLength:3)
                     Button("Завершить"){model.perform{$0.cancelHatTrial()}}
-                        .buttonStyle(.borderless).foregroundStyle(GoosePalette.orange).font(.system(size:12,weight:.semibold))
+                        .buttonStyle(.borderless).foregroundStyle(palette.orange).font(.system(size:12,weight:.semibold))
                 }.padding(11).frame(maxWidth:.infinity,alignment:.leading)
-                .background(GoosePalette.orangeWash,in:RoundedRectangle(cornerRadius:10))
+                .background(palette.orangeWash,in:RoundedRectangle(cornerRadius:10))
             }
         }
     }
     private func rarityBackground(_ hat:GooseHat,active:Bool)->some ShapeStyle {
-        if hat == .none {return AnyShapeStyle(GoosePalette.pale)}
+        if hat == .none {return AnyShapeStyle(palette.pale)}
         return AnyShapeStyle(hat.rarity.tint.opacity(active ? 0.22:0.13))
     }
     private func rarityBorder(_ hat:GooseHat,active:Bool)->Color {
-        if hat == .none {return active ? GoosePalette.sage:GoosePalette.stroke}
-        return hat.rarity == .common ? GoosePalette.stroke:hat.rarity.tint.opacity(active ? 1:0.73)
+        if hat == .none {return active ? palette.sage:palette.stroke}
+        return hat.rarity == .common ? palette.stroke:hat.rarity.tint.opacity(active ? 1:0.73)
     }
     fileprivate var wardrobe:some View {
         GooseSettingsCard("ГАРДЕРОБ",icon:"theatermasks.fill") {
@@ -1014,10 +1222,10 @@ private struct GooseLevelSlider: View {
                 let equipped=GooseHat(rawValue:model.state.selectedHat) ?? .none
                 shopImage(equipped,size:83)
                 VStack(alignment:.leading,spacing:4) {
-                    Text("Сейчас выбран наряд").font(.system(size:11)).foregroundStyle(GoosePalette.muted)
+                    Text("Сейчас выбран наряд").font(.system(size:11)).foregroundStyle(palette.muted)
                     Text(equipped.title).font(.system(size:14,weight:.semibold))
                     Text("В гардеробе: \(GooseHat.allCases.filter{owns($0) && $0 != .none}.count) из \(GooseHat.allCases.count-1)")
-                        .font(.system(size:11)).foregroundStyle(GoosePalette.sage)
+                        .font(.system(size:11)).foregroundStyle(palette.sage)
                 }
                 Spacer(minLength:4)
                 Button {
@@ -1025,14 +1233,14 @@ private struct GooseLevelSlider: View {
                     withAnimation(.easeInOut(duration:0.15)){model.tab = .shop}
                 } label:{
                     Label("В магазин",systemImage:"bag.fill").font(.system(size:12,weight:.semibold))
-                        .foregroundStyle(GoosePalette.selectionInk).padding(.horizontal,12).padding(.vertical,9)
-                        .background(GoosePalette.sage,in:RoundedRectangle(cornerRadius:9))
+                        .foregroundStyle(palette.selectionInk).padding(.horizontal,12).padding(.vertical,9)
+                        .background(palette.sage,in:RoundedRectangle(cornerRadius:9))
                 }.buttonStyle(.plain)
             }.padding(.vertical,5)
             trialNotice
             HStack(spacing:8) {
                 Spacer(minLength:5)
-                Label("Сортировка",systemImage:"arrow.up.arrow.down").font(.system(size:12,weight:.medium)).foregroundStyle(GoosePalette.muted)
+                Label("Сортировка",systemImage:"arrow.up.arrow.down").font(.system(size:12,weight:.medium)).foregroundStyle(palette.muted)
                 Picker("Сортировка гардероба",selection:$model.wardrobeSort) {
                     ForEach(GooseWardrobeSort.allCases){mode in Text(mode.title).tag(mode)}
                 }.labelsHidden().pickerStyle(.menu).fixedSize().accessibilityLabel("Сортировка гардероба")
@@ -1044,21 +1252,21 @@ private struct GooseLevelSlider: View {
                         VStack(spacing:4) {
                             ZStack(alignment:.bottomTrailing) {
                                 shopImage(hat,size:90)
-                                if active{Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:18))
-                                    .background(Circle().fill(GoosePalette.card))}
+                                if active{Image(systemName:"checkmark.circle.fill").foregroundStyle(palette.sage).font(.system(size:18))
+                                    .background(Circle().fill(palette.card))}
                             }
                             Text(hat.title).font(.system(size:11,weight:active ? .semibold:.medium))
                                 .lineLimit(2).multilineTextAlignment(.center).frame(minHeight:28)
                             if hat != .none {
-                                Text(hat.rarity.title).font(.system(size:9)).foregroundStyle(GoosePalette.muted)
+                                Text(hat.rarity.title).font(.system(size:9)).foregroundStyle(palette.muted)
                                 Text(wardrobeDateLabel(hat)).font(.system(size:10,weight:.medium))
-                                    .foregroundStyle(GoosePalette.muted).lineLimit(1).minimumScaleFactor(0.82)
+                                    .foregroundStyle(palette.muted).lineLimit(1).minimumScaleFactor(0.82)
                                     .accessibilityLabel("Получена: "+wardrobeDateLabel(hat))
                             } else {
                                 Text(" ").font(.system(size:9))
                                 Text(" ").font(.system(size:10))
                             }
-                        }.foregroundStyle(GoosePalette.ink)
+                        }.foregroundStyle(palette.ink)
                         .frame(maxWidth:.infinity).padding(.vertical,7)
                         .background(rarityBackground(hat,active:active),in:RoundedRectangle(cornerRadius:11))
                         .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(rarityBorder(hat,active:active),lineWidth:active ? 2:1)}
@@ -1107,7 +1315,7 @@ private struct GooseLevelSlider: View {
                 }.font(.system(size:11))
                 coinCapacityBar(height:8)
             }
-            Divider().overlay(GoosePalette.coinStroke)
+            Divider().overlay(palette.coinStroke)
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:92),spacing:8),count:3),spacing:8) {
                 earningCard("+1 / 5 мин","Пока гусь открыт",icon:"clock")
                 earningCard("+\(GooseWallet.cursorReward)","Кража курсора",icon:"cursorarrow")
@@ -1117,24 +1325,24 @@ private struct GooseLevelSlider: View {
             Text(model.state.coinBalance>=GooseWallet.balanceLimit ? "Кошелёк полон. Потрать монеты, чтобы снова их получать." : "По твоей команде — треть награды.")
                 .font(.system(size:11)).fixedSize(horizontal:false,vertical:true)
             }
-            .foregroundStyle(GoosePalette.coinInk)
+            .foregroundStyle(palette.coinInk)
              .padding(18).frame(maxWidth:.infinity,alignment:.leading)
-             .background(GoosePalette.coinWash,in:RoundedRectangle(cornerRadius:17))
+             .background(palette.coinWash,in:RoundedRectangle(cornerRadius:17))
 
             if model.state.featureEnabled(.gacha) {
             Button {withAnimation(.easeIn(duration:0.20)){model.showGacha=true}} label:{
                 HStack(spacing:13){
                     GooseGachaMachineIcon()
                     VStack(alignment:.leading,spacing:4){
-                        Text("Кряк-автомат").font(.system(size:17,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.ink)
-                        Text("Испытай удачу и открой случайную шапку.").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                        Text("Кряк-автомат").font(.system(size:17,weight:.heavy,design:.rounded)).foregroundStyle(palette.ink)
+                        Text("Испытай удачу и открой случайную шапку.").font(.system(size:12)).foregroundStyle(palette.muted)
                     }
                     Spacer()
-                    HStack(spacing:4){coinIcon(size:22);Text(GooseGacha.cost.formatted()).font(.system(size:16,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.coinInk)}
-                    Image(systemName:"chevron.right").foregroundStyle(GoosePalette.sage)
+                    HStack(spacing:4){coinIcon(size:22);Text(GooseGacha.cost.formatted()).font(.system(size:16,weight:.heavy,design:.rounded)).foregroundStyle(palette.coinInk)}
+                    Image(systemName:"chevron.right").foregroundStyle(palette.sage)
                 }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
-                    .background(GoosePalette.card,in:RoundedRectangle(cornerRadius:16))
-                    .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(GoosePalette.coinStroke,lineWidth:1.5)}
+                    .background(palette.card,in:RoundedRectangle(cornerRadius:16))
+                    .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(palette.coinStroke,lineWidth:1.5)}
             }.buttonStyle(.plain).accessibilityLabel("Открыть кряк-автомат")
             }
             trialNotice
@@ -1143,10 +1351,10 @@ private struct GooseLevelSlider: View {
                     Text("Лавка гусиных нарядов").font(.system(size:17,weight:.semibold,design:.rounded))
                     Spacer(minLength:3)
                     Text("\(GooseHat.allCases.filter{owns($0) && $0 != .none}.count) / \(GooseHat.allCases.count-1) в гардеробе")
-                        .font(.system(size:11,weight:.medium)).foregroundStyle(GoosePalette.sage)
+                        .font(.system(size:11,weight:.medium)).foregroundStyle(palette.sage)
                 }
                 Text("Любую закрытую шапку можно бесплатно примерить на 30 секунд. Покупка навсегда добавит её в гардероб.")
-                    .font(.system(size:12)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
+                    .font(.system(size:12)).foregroundStyle(palette.muted).fixedSize(horizontal:false,vertical:true)
                     .padding(.top,4).padding(.bottom,10)
                 GooseChoice(options:[.init(0,"Все",icon:"square.grid.2x2"),.init(1,"Мои",icon:"checkmark.circle"),.init(2,"По карману",icon:"wallet.bifold"),.init(3,"TF2",icon:"gamecontroller")],
                             selection:$model.shopFilter)
@@ -1156,7 +1364,7 @@ private struct GooseLevelSlider: View {
                         .frame(width:220)
                         .accessibilityLabel("Предпросмотр шапок")
                     Spacer(minLength:8)
-                    Label("Сортировка", systemImage:"arrow.up.arrow.down").font(.system(size:12,weight:.medium)).foregroundStyle(GoosePalette.muted)
+                    Label("Сортировка", systemImage:"arrow.up.arrow.down").font(.system(size:12,weight:.medium)).foregroundStyle(palette.muted)
                         .fixedSize()
                     Picker("Сортировка",selection:$model.shopSort) {
                         ForEach(GooseHatSort.allCases){mode in Text(mode.title).tag(mode)}
@@ -1167,7 +1375,7 @@ private struct GooseLevelSlider: View {
                     VStack(spacing:8) {
                         coinIcon(size:32)
                         Text("Пока нет доступных новых нарядов").font(.system(size:14,weight:.semibold))
-                        Text("Примеряй любые шапки во вкладке «Все».").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                        Text("Примеряй любые шапки во вкладке «Все».").font(.system(size:12)).foregroundStyle(palette.muted)
                     }.frame(maxWidth:.infinity).padding(.vertical,26)
                 } else {
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:139),spacing:9)],spacing:9) {
@@ -1181,8 +1389,8 @@ private struct GooseLevelSlider: View {
         let progress=min(1,max(0,Double(model.state.coinBalance)/Double(GooseWallet.balanceLimit)))
         return GeometryReader { geometry in
             ZStack(alignment:.leading) {
-                Capsule().fill(GoosePalette.coinStroke.opacity(0.55))
-                Capsule().fill(GoosePalette.coinInk).frame(width:geometry.size.width*CGFloat(progress))
+                Capsule().fill(palette.coinStroke.opacity(0.55))
+                Capsule().fill(palette.coinInk).frame(width:geometry.size.width*CGFloat(progress))
             }.animation(.easeInOut(duration:0.25),value:progress)
         }.frame(height:height)
          .accessibilityLabel("Заполнение кошелька")
@@ -1196,7 +1404,7 @@ private struct GooseLevelSlider: View {
                 .frame(minHeight:25,alignment:.top)
         }.padding(.horizontal,9).padding(.vertical,7)
          .frame(maxWidth:.infinity,alignment:.leading)
-         .background(GoosePalette.card.opacity(0.45),in:RoundedRectangle(cornerRadius:8))
+         .background(palette.card.opacity(0.45),in:RoundedRectangle(cornerRadius:8))
     }
     private func shopCard(_ hat:GooseHat)->some View {
         let owned=owns(hat)
@@ -1210,32 +1418,32 @@ private struct GooseLevelSlider: View {
                 if equipped || trial || owned {
                     Image(systemName:trial ? "timer":equipped ? "checkmark.circle.fill":"checkmark.seal")
                         .font(.system(size:16,weight:.semibold))
-                        .foregroundStyle(trial ? GoosePalette.orange:GoosePalette.sage)
-                        .background(Circle().fill(GoosePalette.card))
+                        .foregroundStyle(trial ? palette.orange:palette.sage)
+                        .background(Circle().fill(palette.card))
                         .padding(3)
                 } else {
                     Image(systemName:"lock.fill").font(.system(size:10,weight:.semibold))
-                        .foregroundStyle(GoosePalette.muted)
-                        .padding(6).background(GoosePalette.card,in:Circle())
+                        .foregroundStyle(palette.muted)
+                        .padding(6).background(palette.card,in:Circle())
                 }
             }
             Text(hat.title).font(.system(size:12,weight:.semibold))
                 .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.85)
                 .frame(height:30)
             HStack(spacing:4){
-                Circle().fill(hat.rarity.tint).frame(width:8,height:8).overlay{Circle().strokeBorder(GoosePalette.stroke,lineWidth:0.7)}
-                Text(hat.rarity.title).font(.system(size:10,weight:.medium)).foregroundStyle(GoosePalette.muted)
+                Circle().fill(hat.rarity.tint).frame(width:8,height:8).overlay{Circle().strokeBorder(palette.stroke,lineWidth:0.7)}
+                Text(hat.rarity.title).font(.system(size:10,weight:.medium)).foregroundStyle(palette.muted)
             }
             HStack(spacing:4) {
                 if trial {
-                    Text("Примерка · \(max(0,model.state.trialSeconds)) с").foregroundStyle(GoosePalette.orange).monospacedDigit()
+                    Text("Примерка · \(max(0,model.state.trialSeconds)) с").foregroundStyle(palette.orange).monospacedDigit()
                 }else if equipped {
-                    Text("Выбрана").foregroundStyle(GoosePalette.sage)
+                    Text("Выбрана").foregroundStyle(palette.sage)
                 }else if owned {
-                    Text(hat.price==0 ? "Бесплатно":"Куплено").foregroundStyle(GoosePalette.sage)
+                    Text(hat.price==0 ? "Бесплатно":"Куплено").foregroundStyle(palette.sage)
                 }else {
                     coinIcon(size:17)
-                    Text(hat.price.formatted()).foregroundStyle(GoosePalette.coinInk).monospacedDigit()
+                    Text(hat.price.formatted()).foregroundStyle(palette.coinInk).monospacedDigit()
                 }
             }.font(.system(size:11,weight:.semibold)).frame(height:19)
             if owned {
@@ -1244,7 +1452,7 @@ private struct GooseLevelSlider: View {
                 }.disabled(equipped).opacity(equipped ? 0.72:1)
                 // Preserve consistent row height while distinguishing inventory.
                 Text(hat.price==0 ? "Всегда доступна":"В твоём гардеробе").font(.system(size:10))
-                    .foregroundStyle(GoosePalette.muted).frame(height:26)
+                    .foregroundStyle(palette.muted).frame(height:26)
             } else {
                 shopAction(affordable ? "Купить":hat.price>GooseWallet.balanceLimit ? "Только в автомате":"Не хватает "+String(max(0,hat.price-model.state.coinBalance)),icon:affordable ? "bag.fill":"lock",primary:true) {
                     model.perform{$0.buyGooseHat(hat.rawValue)}
@@ -1268,16 +1476,16 @@ private struct GooseLevelSlider: View {
             Label(title,systemImage:icon)
                 .font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 .frame(maxWidth:.infinity).frame(height:25)
-                .foregroundStyle(primary ? GoosePalette.selectionInk:GoosePalette.sage)
-                .background(primary ? GoosePalette.sage:GoosePalette.card,in:RoundedRectangle(cornerRadius:7))
+                .foregroundStyle(primary ? palette.selectionInk:palette.sage)
+                .background(primary ? palette.sage:palette.card,in:RoundedRectangle(cornerRadius:7))
 
         }.buttonStyle(.plain)
     }
     @ViewBuilder private func appearanceColorChoices(rubber:Bool)->some View {
         Text(rubber ? "Выбери цвет своей уточки. Жёлтый — классика.":"Выбери новый наряд для гуся. Белый — классика.")
-            .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
-            .padding(.top, 4).padding(.bottom, 12)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 8)], spacing: 8) {
+            .font(.system(size: 12)).foregroundStyle(palette.muted)
+            .padding(.top, 4).padding(.bottom, illustrated ? 7:12)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: illustrated && !rubber ? 92:98), spacing: 8)], spacing: 8) {
             ForEach(plumageOptions.indices, id: \.self) { index in
                 let item = plumageOptions[index]
                 let custom=rubber && index==Goose3DView.rubberColors.count
@@ -1298,24 +1506,24 @@ private struct GooseLevelSlider: View {
                                 }
                             }else{
                                 Circle().fill(item.color).frame(width:42,height:42)
-                                    .overlay{Circle().strokeBorder(GoosePalette.stroke,lineWidth:1.5)}
+                                    .overlay{Circle().strokeBorder(palette.stroke,lineWidth:1.5)}
                                     .frame(width:84,height:64)
                             }
                             if active {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(GoosePalette.sage)
-                                    .background(Circle().fill(GoosePalette.card))
+                                    .foregroundStyle(palette.sage)
+                                    .background(Circle().fill(palette.card))
                             }
                         }
                         Text(item.name).font(.system(size: 11, weight: active ? .semibold : .medium))
                             .lineLimit(1).minimumScaleFactor(0.74)
-                            .foregroundStyle(GoosePalette.ink)
+                            .foregroundStyle(palette.ink)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .background(active ? GoosePalette.lightSage : GoosePalette.pale, in: RoundedRectangle(cornerRadius: 11))
+                    .background(active ? palette.lightSage : palette.pale, in: RoundedRectangle(cornerRadius: 11))
                     .overlay { RoundedRectangle(cornerRadius: 11)
-                        .strokeBorder(active ? GoosePalette.sage : Color.clear, lineWidth: active ? 1.5 : 0) }
+                        .strokeBorder(active ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:active ? 1.5:(illustrated ? 0.8:0)) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(item.name)
@@ -1358,8 +1566,8 @@ private struct GooseLevelSlider: View {
                     Text("От маленького утёнка до солидного крякенделя")
                         .font(.system(size: 15, weight: .semibold))
                     Text("Меняются рост, голова, шея и объём тела, а не только масштаб.")
-                        .font(.system(size: 12)).foregroundStyle(GoosePalette.muted).padding(.bottom,8)
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
+                        .font(.system(size: 12)).foregroundStyle(palette.muted).padding(.bottom,8)
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:illustrated ? 90:110),spacing:8)],spacing:8) {
                         ForEach(GooseBodyStyle.livingPresets,id:\.rawValue) { style in
                             bodyStyleCard(style)
                         }
@@ -1390,15 +1598,15 @@ private struct GooseLevelSlider: View {
                     Text(rubber ? "🐤":"🪿").font(.system(size:37)).frame(width:76,height:65)
                 }
                 VStack(alignment:.leading,spacing:4) {
-                    Text(rubber ? "Уточка для ванны":"Пернатый сосед").font(.system(size:14,weight:.semibold)).foregroundStyle(GoosePalette.ink)
-                    Text(rubber ? "Плавает по экрану":"Ходит, бегает и шалит").font(.system(size:11)).foregroundStyle(GoosePalette.muted)
+                    Text(rubber ? "Уточка для ванны":"Пернатый сосед").font(.system(size:14,weight:.semibold)).foregroundStyle(palette.ink)
+                    Text(rubber ? "Плавает по экрану":"Ходит, бегает и шалит").font(.system(size:11)).foregroundStyle(palette.muted)
                 }
                 Spacer(minLength:0)
-                if selected {Image(systemName:"checkmark.circle.fill").font(.system(size:17)).foregroundStyle(GoosePalette.sage)}
+                if selected {Image(systemName:"checkmark.circle.fill").font(.system(size:17)).foregroundStyle(palette.sage)}
             }
             .padding(9).frame(maxWidth:.infinity,alignment:.leading)
-            .background(selected ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
-            .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? GoosePalette.sage:Color.clear,lineWidth:selected ? 1.5:0)}
+            .background(selected ? palette.lightSage:palette.pale,in:RoundedRectangle(cornerRadius:11))
+            .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:selected ? 1.5:(illustrated ? 0.8:0))}
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? [.isSelected]:[])
     }
 
@@ -1409,16 +1617,16 @@ private struct GooseLevelSlider: View {
             HStack {
                 Text("Размер").font(.system(size:14,weight:.semibold))
                 Spacer()
-                Text(names[selection]).font(.system(size:13,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.sage)
+                Text(names[selection]).font(.system(size:13,weight:.heavy,design:.rounded)).foregroundStyle(palette.sage)
             }
             Slider(value:Binding(get:{Double(GooseRubberSize.clamp(model.state.rubberSize))},set:{value in
                 model.perform{$0.setRubberSize(Int(value.rounded()))}
             }),in:0...9,step:1)
-                .tint(GoosePalette.sage).accessibilityLabel("Размер уточки").accessibilityValue(names[selection])
+                .tint(palette.sage).accessibilityLabel("Размер уточки").accessibilityValue(names[selection])
             HStack {
                 Text(names[0]);Spacer();Text("Уровень \(selection+1) / 10").monospacedDigit();Spacer();Text(names[9])
-            }.font(.system(size:10,weight:.medium)).foregroundStyle(GoosePalette.muted)
-            Text("Размер запоминается отдельно от пернатого гуся.").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+            }.font(.system(size:10,weight:.medium)).foregroundStyle(palette.muted)
+            Text("Размер запоминается отдельно от пернатого гуся.").font(.system(size:12)).foregroundStyle(palette.muted)
         }.padding(.vertical,5)
     }
 
@@ -1426,7 +1634,7 @@ private struct GooseLevelSlider: View {
         VStack(alignment:.leading,spacing:4) {
             Text("Свой кряк").font(.system(size:14,weight:.semibold))
             Text("Создай своего соседа — от крошечного утёнка до огромного мудреца с бородой.")
-                .font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size:12)).foregroundStyle(palette.muted)
             customBodySlider("Размер",keyPath:\.size,names:["Крошечный","Миниатюрный","Малыш","Невысокий","Средний","Крупный","Большой","Огромный","Исполин","Гигант"])
             GooseSeparator()
             customBodySlider("Возраст",keyPath:\.age,names:["Утёнок","Птенчик","Подрастающий","Юный","Взрослый","Зрелый","Опытный","Старший","Старейшина","Мудрец"])
@@ -1444,30 +1652,41 @@ private struct GooseLevelSlider: View {
             HStack {
                 Text(title).font(.system(size:13,weight:.semibold))
                 Spacer()
-                Text(names[selection]).font(.system(size:13,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.sage)
+                Text(names[selection]).font(.system(size:13,weight:.heavy,design:.rounded)).foregroundStyle(palette.sage)
             }
             Slider(value:Binding(get:{Double(min(9,max(0,model.state.customBody[keyPath:keyPath])))},set:{value in
                 var updated=model.state.customBody
                 updated[keyPath:keyPath]=Int(value.rounded())
                 model.perform{$0.setCustomBody(updated)}
             }),in:0...9,step:1)
-                .tint(GoosePalette.sage).accessibilityLabel(title).accessibilityValue(names[selection])
+                .tint(palette.sage).accessibilityLabel(title).accessibilityValue(names[selection])
             HStack {
                 Text(names[0]);Spacer();Text("Уровень \(selection+1) / 10").monospacedDigit();Spacer();Text(names[9])
-            }.font(.system(size:10,weight:.medium)).foregroundStyle(GoosePalette.muted)
+            }.font(.system(size:10,weight:.medium)).foregroundStyle(palette.muted)
         }.padding(.vertical,8)
     }
 
     private func renderSlider(_ title:String,value:String,range:ClosedRange<Double>,step:Double,current:Int,set:@escaping(Int)->Void)->some View {
         VStack(alignment:.leading,spacing:5) {
-            HStack {Text(title).font(.system(size:13,weight:.medium));Spacer();Text(value).font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(GoosePalette.sage)}
+            HStack {Text(title).font(.system(size:13,weight:.medium));Spacer();Text(value).font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(palette.sage)}
             Slider(value:Binding(get:{Double(current)},set:{set(Int($0.rounded()))}),in:range,step:step)
-                .tint(GoosePalette.sage).accessibilityLabel(title)
+                .tint(palette.sage).accessibilityLabel(title)
         }
     }
 
     private var general:some View {
         VStack(alignment:.leading,spacing:13) {
+            GooseSettingsCard("ТЕМА НАСТРОЕК",icon:"circle.lefthalf.filled") {
+                GooseChoice(options:[.init(0,"Устройство",icon:"display"),.init(1,"Светлая",icon:"sun.max"),.init(2,"Тёмная",icon:"moon")],
+                    selection:Binding(get:{model.state.settingsTheme},set:{value in model.perform{$0.setSettingsTheme(value)};GooseSettingsController.shared.applyTheme(value)})).padding(.vertical,8)
+                Text("«Устройство» автоматически следует оформлению macOS.").font(.system(size:11)).foregroundStyle(palette.muted)
+                GooseSeparator().padding(.vertical,8)
+                Text("Стиль интерфейса").font(.system(size:13,weight:.semibold))
+                GooseChoice(options:[.init(1,"Иллюстрированный",icon:"leaf.fill"),.init(0,"Классический",icon:"macwindow")],
+                    selection:Binding(get:{model.state.settingsIllustrated ? 1:0},set:{value in model.perform{$0.setSettingsIllustrated(value==1)}})).padding(.vertical,6)
+                Text("Меняется только оформление. Все настройки, беседы и коллекции остаются на месте.")
+                    .font(.system(size:11)).foregroundStyle(palette.muted)
+            }
             GooseSettingsCard("ЗНАКОМСТВО",icon:"hand.wave.fill") {
                 HStack {
                     Text("Имя утки").font(.system(size:13,weight:.semibold))
@@ -1479,7 +1698,7 @@ private struct GooseLevelSlider: View {
                 HStack(alignment:.center) {
                     VStack(alignment:.leading,spacing:4){
                         Text("Мастер первой настройки").font(.system(size:14,weight:.semibold))
-                        Text("Снова познакомься с маленьким соседом и выбери, как ему жить рядом.").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                        Text("Снова познакомься с маленьким соседом и выбери, как ему жить рядом.").font(.system(size:12)).foregroundStyle(palette.muted)
                     }
                     Spacer()
                     Button("Запустить мастер") {model.perform{GooseOnboardingController.shared.open(for:$0)}}
@@ -1487,7 +1706,7 @@ private struct GooseLevelSlider: View {
                 }.padding(.vertical,4)
             }
             GooseSettingsCard("ВОЗМОЖНОСТИ",icon:"switch.2") {
-                Text("Выключенные возможности скрываются из меню. Настройки и коллекции остаются.").font(.system(size:12)).foregroundStyle(GoosePalette.muted).padding(.bottom,8)
+                Text("Выключенные возможности скрываются из меню. Настройки и коллекции остаются.").font(.system(size:12)).foregroundStyle(palette.muted).padding(.bottom,8)
                 ForEach(GooseFeature.allCases){feature in
                     toggle(feature.title,feature.detail,Binding(get:{model.state.featureEnabled(feature)},set:{value in model.perform{$0.setFeature(feature,enabled:value)}}))
                     if feature != .gacha {GooseSeparator()}
@@ -1503,15 +1722,11 @@ private struct GooseLevelSlider: View {
                 Divider().padding(.vertical,5)
                 renderSlider("Качество тени",value:["Без тени","Круговая","Реалистичная","Средняя","Высокая"][model.state.gooseShadowQuality],range:0...4,step:1,current:model.state.gooseShadowQuality){value in model.perform{$0.setShadowQuality(value)}}
                 VStack(alignment:.leading,spacing:5){
-                    HStack{Text("Сила тени").font(.system(size:13,weight:.medium));Spacer();Text("\(Int(model.state.gooseShadowStrength*100))%").font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(GoosePalette.sage)}
-                    Slider(value:Binding(get:{model.state.gooseShadowStrength},set:{value in model.perform{$0.setShadowStrength(value)}}),in:0...1,step:0.05).tint(GoosePalette.sage).disabled(model.state.gooseShadowQuality==0)
+                    HStack{Text("Сила тени").font(.system(size:13,weight:.medium));Spacer();Text("\(Int(model.state.gooseShadowStrength*100))%").font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(palette.sage)}
+                    Slider(value:Binding(get:{model.state.gooseShadowStrength},set:{value in model.perform{$0.setShadowStrength(value)}}),in:0...1,step:0.05).tint(palette.sage).disabled(model.state.gooseShadowQuality==0)
                 }
             }
-            GooseSettingsCard("ТЕМА НАСТРОЕК",icon:"circle.lefthalf.filled") {
-                GooseChoice(options:[.init(0,"Устройство",icon:"display"),.init(1,"Светлая",icon:"sun.max"),.init(2,"Тёмная",icon:"moon")],
-                    selection:Binding(get:{model.state.settingsTheme},set:{value in model.perform{$0.setSettingsTheme(value)};GooseSettingsController.shared.applyTheme(value)})).padding(.vertical,8)
-                Text("«Устройство» автоматически следует оформлению macOS.").font(.system(size:11)).foregroundStyle(GoosePalette.muted)
-            }
+
         }
     }
     private var fun: some View {
@@ -1525,7 +1740,7 @@ private struct GooseLevelSlider: View {
                 Text(model.state.frequencyMode == 0
                      ? "Интервалы определяет активность гуся. Ручные значения сохранены."
                      : "Настраивай частоту каждого развлечения независимо.")
-                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 11)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
                 if model.state.frequencyMode == 0 {
                     ForEach(0..<4) { index in
@@ -1563,16 +1778,16 @@ private struct GooseLevelSlider: View {
 
     private func frequencySummary(_ title: String, effective: Int, enabled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.muted)
+            Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(palette.muted)
                 .lineLimit(1)
             Text(enabled ? Self.frequencyRanges[Self.frequencyIndex(effective)] : "Выкл.")
                 .font(.system(size: 11, weight: .bold, design: .rounded))
-                .foregroundStyle(enabled ? GoosePalette.sage : GoosePalette.muted)
+                .foregroundStyle(enabled ? palette.sage : palette.muted)
                 .lineLimit(1).minimumScaleFactor(0.78)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 7).padding(.vertical, 7)
-        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.pale, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var jokeSettings: some View {
@@ -1620,7 +1835,7 @@ private struct GooseLevelSlider: View {
             GooseSeparator()
             GooseSettingRow("Трендовые GIF · случайный из подборки до 100", "Публичная подборка GIPHY без ключа. Недавно показанные пропускаются; при сбое берётся доступная часть.") {
                 Image(systemName: "shuffle").font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(GoosePalette.sage)
+                    .foregroundStyle(palette.sage)
             }
         }
     }
@@ -1650,7 +1865,7 @@ private struct GooseLevelSlider: View {
                                 return value == 1 || (allowsRandom && value == 0) ? value : 2
                             }, set: { selection.wrappedValue = $0 }))
                 Text("Контекст используется после твоего разрешения. В смешанном режиме доля контекста зависит от внимательности.")
-                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 11)).foregroundStyle(palette.muted)
             } else {
                 HStack(spacing: 7) {
                     Image(systemName: "shuffle")
@@ -1659,11 +1874,11 @@ private struct GooseLevelSlider: View {
                     Image(systemName: "lock.fill").opacity(0.65)
                 }
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(GoosePalette.sage)
+                .foregroundStyle(palette.sage)
                 .padding(.vertical, 8).padding(.horizontal, 11)
-                .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
                 Text("Контекст отключён. Включи наблюдение, чтобы появились другие варианты.")
-                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 11)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1686,7 +1901,7 @@ private struct GooseLevelSlider: View {
                                  detail: Self.sarcasmDetails,
                                  selection: model.pick(\.sarcasmLevel) { $0.setSarcasmLevel($1) })
                 Text("Активность определяет интервалы и то, насколько гусь обижается, когда закрывают его подарки. Внимательность влияет на долю контекстных действий.")
-                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 11)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2).padding(.bottom, 6)
             }
@@ -1717,17 +1932,17 @@ private struct GooseLevelSlider: View {
                 Text(title).font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text("\(Int((value * 100).rounded()))%").font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(GoosePalette.sage)
+                    .foregroundStyle(palette.sage)
             }
-            Text(detail).font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+            Text(detail).font(.system(size: 11)).foregroundStyle(palette.muted)
             Slider(value: Binding(get: { value }, set: { desired in model.perform { action($0, desired) } }), in: 0...1, step: 0.01)
-                .tint(GoosePalette.sage).accessibilityLabel(title)
+                .tint(palette.sage).accessibilityLabel(title)
                 .accessibilityValue("\(Int((value * 100).rounded())) процентов")
             HStack {
                 Label("0%", systemImage: "speaker.slash")
                 Spacer()
                 Label("100%", systemImage: "speaker.wave.3")
-            }.font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.muted)
+            }.font(.system(size: 10, weight: .medium)).foregroundStyle(palette.muted)
         }.padding(.vertical, 10)
     }
 
@@ -1749,25 +1964,25 @@ private struct GooseLevelSlider: View {
                              ? (model.state.screenPermission ? "Разрешение выдано" : "Ожидаю разрешение macOS")
                              : model.state.observationStatus.label)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(GoosePalette.ink)
+                            .foregroundStyle(palette.ink)
                         Text(model.state.observationPermissionPending
                              ? "После подтверждения macOS гусь включит наблюдение автоматически. Если потребуется перезапуск, вернёт тебя сюда. Можно отменить ожидание."
                              : model.state.observationStatus.detail)
                             .font(.system(size: 11))
-                            .foregroundStyle(GoosePalette.muted)
+                            .foregroundStyle(palette.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(9)
-                .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
                 .padding(.top, 5).padding(.bottom, 3)
                 Text("Что видит гусь").font(.system(size: 14, weight: .semibold)).padding(.top, 8)
                 GooseChoice(options: [.init(0, "Активное окно", icon: "macwindow"), .init(1, "Весь экран", icon: "display")], selection: model.pick(\.scope) { $0.setObservationScope($1) })
                     .padding(.top, 8)
                 Text(model.state.scope == 0 ? "Только активное окно. OCR выполняется локально." : "Весь текущий экран, кроме приватных и системных окон. OCR выполняется локально.")
-                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted).padding(.top, 5)
-                Text("Для смены области необходимо отдельное подтверждение.").font(.system(size: 11)).foregroundStyle(GoosePalette.muted).padding(.top, 4).padding(.bottom, 12)
+                    .font(.system(size: 12)).foregroundStyle(palette.muted).padding(.top, 5)
+                Text("Для смены области необходимо отдельное подтверждение.").font(.system(size: 11)).foregroundStyle(palette.muted).padding(.top, 4).padding(.bottom, 12)
                 GooseSeparator()
                 GooseContextProviderSettingsView(localAvailable: model.state.aiAvailable) {
                     model.perform { $0.cancelContextProviderAction() }
@@ -1784,7 +1999,7 @@ private struct GooseLevelSlider: View {
                     } label: {
                         Label("Отменить включение", systemImage: "xmark.circle.fill")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(GoosePalette.orange)
+                            .foregroundStyle(palette.orange)
                             .padding(.bottom, 10)
                     }
                     .buttonStyle(.plain)
@@ -1794,10 +2009,10 @@ private struct GooseLevelSlider: View {
                 GooseSeparator()
                 GooseSettingRow("Запись экрана", model.state.screenPermission ? "Разрешение macOS выдано." : "Подтверди доступ в системных настройках. При обновлении ad-hoc сборок macOS может запросить его повторно.") {
                     HStack(spacing: 7) {
-                        Circle().fill(model.state.screenPermission ? GoosePalette.sage : GooseObservationStatus.noPermission.color).frame(width: 7, height: 7)
+                        Circle().fill(model.state.screenPermission ? palette.sage : GooseObservationStatus.noPermission.color).frame(width: 7, height: 7)
                         Text(model.state.screenPermission ? "Разрешено" : "Нет доступа").font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(model.state.screenPermission ? GoosePalette.sage : GooseObservationStatus.noPermission.color)
+                    .foregroundStyle(model.state.screenPermission ? palette.sage : GooseObservationStatus.noPermission.color)
                 }
                 Button {
                     model.perform { $0.openScreenSettings() }
@@ -1807,14 +2022,14 @@ private struct GooseLevelSlider: View {
                         Text("Открыть настройки macOS")
                     }
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(GoosePalette.sage)
+                    .foregroundStyle(palette.sage)
                     .padding(.vertical, 8)
                 }
                 .buttonStyle(.plain)
                 if !model.state.status.isEmpty {
                     GooseSeparator().padding(.top, 6)
                     Text(model.state.status)
-                        .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                        .font(.system(size: 11)).foregroundStyle(palette.muted)
                         .padding(.top, 9).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1822,14 +2037,14 @@ private struct GooseLevelSlider: View {
             }
             GooseSettingsCard("ПРИВАТНОСТЬ", icon: "hand.raised.fill") {
                 Text("Снимки экрана и исходный OCR-текст обрабатываются только на Mac и не сохраняются. По умолчанию контекстные шутки, советы, мемы и GIF готовятся локально. При отдельном согласии на этот сеанс выбранный контекстный провайдер получает только обобщённые категории и разрешённые теги — не изображение, текст, название окна или приложения, роль и переписку. Если выбран удалённый провайдер ручных бесед, введённый текст, роль и необходимые предыдущие реплики могут отправляться ему после твоего подтверждения. Сохранённые беседы можно удалить. История наблюдений за этот сеанс содержит только общие темы и поисковые запросы, без снимков, названий окон и исходного текста.")
-                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 12)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
                 Button {
                     model.perform { $0.privacy() }
                 } label: {
                     Label("Подробнее о разрешениях", systemImage: "info.circle.fill")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.sage)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.sage)
                         .padding(.vertical, 7)
                 }
                 .buttonStyle(.plain)
@@ -1843,13 +2058,13 @@ private struct GooseLevelSlider: View {
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                 .padding(.top, 4)
             Text("Опиши, кто такой гусь: его роль, способности и то, как он помогает. Это влияет на диалоги и локальные шутки и советы; роль не передаётся провайдеру контекста.")
-                .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 12)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 5).padding(.bottom, 10)
             ZStack(alignment: .topLeading) {
                 TextEditor(text: model.roleBinding)
                     .font(.system(size: 13))
-                    .foregroundStyle(GoosePalette.ink)
+                    .foregroundStyle(palette.ink)
                     .scrollContentBackground(.hidden)
                     .padding(7)
                     .frame(height: 92)
@@ -1857,32 +2072,32 @@ private struct GooseLevelSlider: View {
                 if model.roleDraft.isEmpty {
                     Text("Я специалист по хаосу, я помогу с... ")
                         .font(.system(size: 13))
-                        .foregroundStyle(GoosePalette.muted.opacity(0.75))
+                        .foregroundStyle(palette.muted.opacity(0.75))
                         .padding(.horizontal, 12).padding(.vertical, 14)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
-            .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(GoosePalette.stroke, lineWidth: 1))
+            .background(palette.pale, in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(palette.stroke, lineWidth: 1))
             HStack(spacing: 10) {
                 Text("\(model.roleDraft.count) / 1500")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(GoosePalette.muted)
+                    .foregroundStyle(palette.muted)
                 Spacer()
                 if model.roleDirty {
                     Button("Отменить") { model.discardRoleEdits() }
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(GoosePalette.muted).buttonStyle(.plain)
+                        .foregroundStyle(palette.muted).buttonStyle(.plain)
                 }
                 Button {
                     model.saveRole()
                 } label: {
                     Label("Сохранить", systemImage: "checkmark")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(GoosePalette.selectionInk)
+                        .foregroundStyle(palette.selectionInk)
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(GoosePalette.sage, in: RoundedRectangle(cornerRadius: 9))
+                        .background(palette.sage, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
                 .disabled(!model.roleDirty)
@@ -1891,7 +2106,7 @@ private struct GooseLevelSlider: View {
             .padding(.top, 9)
             Text("Хранится локально. Не указывай пароли и ключи.")
                 .font(.system(size: 10))
-                .foregroundStyle(GoosePalette.muted)
+                .foregroundStyle(palette.muted)
                 .padding(.top, 8).padding(.bottom, 3)
         }
     }
@@ -1902,7 +2117,7 @@ private struct GooseLevelSlider: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .accessibilityLabel(title)
-                .tint(GoosePalette.sage)
+                .tint(palette.sage)
         }
     }
 
@@ -1929,7 +2144,7 @@ private struct GooseLevelSlider: View {
                     Image(systemName: "lock.fill")
                     Text("По характеру · ручная частота: " + Self.frequencyRanges[Self.frequencyIndex(selection.wrappedValue)])
                 }
-                .font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 10, weight: .medium)).foregroundStyle(palette.muted)
                 .padding(.bottom, 10)
             }
         }
@@ -1942,12 +2157,12 @@ private struct GooseLevelSlider: View {
         return VStack(alignment:.leading,spacing:13) {
             GooseSettingsCard("ВРЕМЯ ВМЕСТЕ",icon:"clock.fill") {
                 HStack(alignment:.center,spacing:14) {
-                    Image(systemName:"heart.circle.fill").font(.system(size:43)).foregroundStyle(GoosePalette.sage)
+                    Image(systemName:"heart.circle.fill").font(.system(size:43)).foregroundStyle(palette.sage)
                     VStack(alignment:.leading,spacing:4) {
                         Text(statDuration(stats.runtime)).font(.system(size:29,weight:.heavy,design:.rounded))
-                            .foregroundStyle(GoosePalette.ink)
+                            .foregroundStyle(palette.ink)
                         Text("Гусь запущен, включая время, когда он спрятан.")
-                            .font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                            .font(.system(size:12)).foregroundStyle(palette.muted)
                     }
                     Spacer(minLength:0)
                 }.padding(.vertical,10)
@@ -1961,30 +2176,30 @@ private struct GooseLevelSlider: View {
             GooseSettingsCard("ГАРДЕРОБ",icon:"theatermasks.fill") {
                 HStack(spacing:13) {
                     VStack(alignment:.leading,spacing:5) {
-                        Text("Получено шапок").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                        Text("Получено шапок").font(.system(size:12)).foregroundStyle(palette.muted)
                         Text("\(owned.count) / \(GooseHat.allCases.count-1)")
                             .font(.system(size:26,weight:.heavy,design:.rounded))
                         ProgressView(value:Double(owned.count),total:Double(max(1,GooseHat.allCases.count-1)))
-                            .tint(GoosePalette.sage).frame(maxWidth:220)
+                            .tint(palette.sage).frame(maxWidth:220)
                     }
                     Spacer(minLength:8)
                     if let id=stats.favoriteHatID,let hat=GooseHat(rawValue:id),owned.contains(hat) {
                         shopImage(hat,size:89)
                         VStack(alignment:.leading,spacing:4) {
-                            Text("Любимая шапка").font(.system(size:11)).foregroundStyle(GoosePalette.muted)
+                            Text("Любимая шапка").font(.system(size:11)).foregroundStyle(palette.muted)
                             Text(hat.title).font(.system(size:15,weight:.semibold))
-                            Text(statDuration(stats.hatWear[id] ?? 0)).font(.system(size:12,weight:.medium)).foregroundStyle(GoosePalette.sage)
+                            Text(statDuration(stats.hatWear[id] ?? 0)).font(.system(size:12,weight:.medium)).foregroundStyle(palette.sage)
                         }
                     } else {
-                        Image(systemName:"heart.text.clipboard").font(.system(size:23)).foregroundStyle(GoosePalette.sage)
+                        Image(systemName:"heart.text.clipboard").font(.system(size:23)).foregroundStyle(palette.sage)
                         VStack(alignment:.leading,spacing:3) {
-                            Text("Любимая шапка").font(.system(size:11)).foregroundStyle(GoosePalette.muted)
+                            Text("Любимая шапка").font(.system(size:11)).foregroundStyle(palette.muted)
                             Text("Ещё не выбрана").font(.system(size:14,weight:.semibold))
                         }
                     }
                 }.padding(.vertical,10)
                 Text("Любимая — та, которую гусь носил дольше всего. Примерки не учитываются.")
-                    .font(.system(size:11)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size:11)).foregroundStyle(palette.muted)
             }
             GooseSettingsCard("ПОХОЖДЕНИЯ И ПРОКАЗЫ",icon:"sparkles") {
                 statGrid {
@@ -1998,7 +2213,7 @@ private struct GooseLevelSlider: View {
                     statTile("Танцев с музыкой",statCount(stats.boomboxes),icon:"music.note")
                 }
                 Text("Считаются показанные результаты, а не поставленные в очередь действия.")
-                    .font(.system(size:11)).foregroundStyle(GoosePalette.muted).padding(.top,8)
+                    .font(.system(size:11)).foregroundStyle(palette.muted).padding(.top,8)
             }
             GooseSettingsCard("ГУСИНЫЙ МАРАФОН",icon:"pawprint.fill") {
                 statGrid {
@@ -2008,12 +2223,12 @@ private struct GooseLevelSlider: View {
                     statTile("Проплыто уточкой",statPixels(stats.swimmingDistance),icon:"water.waves")
                 }
                 Text("Расстояния на экране измеряются в логических пикселях macOS. Ручное перемещение и прыжки между мониторами не засчитываются.")
-                    .font(.system(size:11)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true).padding(.top,8)
+                    .font(.system(size:11)).foregroundStyle(palette.muted).fixedSize(horizontal:false,vertical:true).padding(.top,8)
             }
             HStack(alignment:.top,spacing:8) {
-                Image(systemName:"lock.shield.fill").foregroundStyle(GoosePalette.sage)
+                Image(systemName:"lock.shield.fill").foregroundStyle(palette.sage)
                 Text("Статистика хранится только на этом Mac. Счётчики начинают работу с первого запуска новой версии; полученные шапки берутся из твоего гардероба. Содержимое экрана и бесед не сохраняется в статистике.")
-                    .font(.system(size:11)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
+                    .font(.system(size:11)).foregroundStyle(palette.muted).fixedSize(horizontal:false,vertical:true)
             }.padding(.horizontal,8)
         }
     }
@@ -2032,15 +2247,15 @@ private struct GooseLevelSlider: View {
     private func statTile(_ title:String,_ value:String,icon:String)->some View {
         VStack(alignment:.leading,spacing:7) {
             HStack(spacing:6) {
-                Image(systemName:icon).font(.system(size:12,weight:.semibold)).foregroundStyle(GoosePalette.sage)
-                Text(title).font(.system(size:11,weight:.medium)).foregroundStyle(GoosePalette.muted)
+                Image(systemName:icon).font(.system(size:12,weight:.semibold)).foregroundStyle(palette.sage)
+                Text(title).font(.system(size:11,weight:.medium)).foregroundStyle(palette.muted)
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
-            Text(value).font(.system(size:21,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.ink)
+            Text(value).font(.system(size:21,weight:.heavy,design:.rounded)).foregroundStyle(palette.ink)
                 .lineLimit(1).minimumScaleFactor(0.72).monospacedDigit()
         }
         .padding(11).frame(maxWidth:.infinity,alignment:.leading)
-        .background(GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
+        .background(palette.pale,in:RoundedRectangle(cornerRadius:11))
         .accessibilityElement(children:.combine)
     }
     private func statCount(_ value:Int)->String {value.formatted(.number.locale(Locale(identifier:"ru_RU")))}
@@ -2066,7 +2281,7 @@ private struct GooseLevelSlider: View {
                             model.perform { $0.clearActionQueue() }
                         } label: {
                             Label("Очистить", systemImage: "xmark.circle")
-                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.sage)
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.sage)
                         }
                         .buttonStyle(.plain).disabled(model.state.queued.isEmpty)
                     }
@@ -2078,22 +2293,22 @@ private struct GooseLevelSlider: View {
                             GooseSeparator()
                             HStack(alignment: .top, spacing: 10) {
                                 Text("\(index + 1)").font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundStyle(GoosePalette.sage)
+                                    .foregroundStyle(palette.sage)
                                     .frame(width: 27, height: 27)
-                                    .background(GoosePalette.pale, in: Circle())
+                                    .background(palette.pale, in: Circle())
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(entry.title).font(.system(size: 13, weight: .semibold))
                                     if !entry.detail.isEmpty {
-                                        Text(entry.detail).font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                                        Text(entry.detail).font(.system(size: 11)).foregroundStyle(palette.muted)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                                 Spacer(minLength: 0)
                                 Text(entry.isManual ? "Твой запрос" : "Авто")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(entry.isManual ? GoosePalette.orange : GoosePalette.sage)
+                                    .foregroundStyle(entry.isManual ? palette.orange : palette.sage)
                                     .padding(.horizontal, 6).padding(.vertical, 4)
-                                    .background(entry.isManual ? GoosePalette.orangeWash : GoosePalette.pale, in: Capsule())
+                                    .background(entry.isManual ? palette.orangeWash : palette.pale, in: Capsule())
                             }
                             .padding(.vertical, 11)
                         }
@@ -2108,13 +2323,13 @@ private struct GooseLevelSlider: View {
                             model.clearHistory()
                         } label: {
                             Label("Очистить историю", systemImage: "trash")
-                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.orange)
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.orange)
                         }
                         .buttonStyle(.plain).disabled(model.state.history.isEmpty)
                     }
                     .padding(.vertical, 8)
                     Text("На время сеанса. Без снимков, названий окон и исходного текста. Только общие темы, запросы и результаты.")
-                        .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                        .font(.system(size: 11)).foregroundStyle(palette.muted)
                         .padding(.bottom, 8)
                     if model.state.history.isEmpty {
                         emptyLog("book.closed", "История пуста", "Здесь появятся выполненные действия и их контекст.")
@@ -2131,9 +2346,9 @@ private struct GooseLevelSlider: View {
 
     private func emptyLog(_ icon: String, _ title: String, _ detail: String) -> some View {
         VStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 24, weight: .medium)).foregroundStyle(GoosePalette.sage)
+            Image(systemName: icon).font(.system(size: 24, weight: .medium)).foregroundStyle(palette.sage)
             Text(title).font(.system(size: 14, weight: .semibold, design: .rounded))
-            Text(detail).font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+            Text(detail).font(.system(size: 12)).foregroundStyle(palette.muted)
                 .multilineTextAlignment(.center)
         }
         .padding(.vertical, 26).frame(maxWidth: .infinity)
@@ -2154,17 +2369,17 @@ private struct GooseLevelSlider: View {
                     Text(entry.title).font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 10)
                     Text(entry.date, format: .dateTime.day().month().hour().minute().locale(Locale(identifier: "ru_RU")))
-                        .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                        .font(.system(size: 10)).foregroundStyle(palette.muted)
                 }
                 if !entry.result.isEmpty {
                     Text(entry.result).font(.system(size: 11))
-                        .foregroundStyle(GoosePalette.muted).lineLimit(2)
+                        .foregroundStyle(palette.muted).lineLimit(2)
                 }
                 if !entry.context.isEmpty || !entry.searchTerms.isEmpty {
                     let info = [entry.context.isEmpty ? nil : "Контекст: " + entry.context,
                                 entry.searchTerms.isEmpty ? nil : "Поиск: " + entry.searchTerms.joined(separator: ", ")]
                         .compactMap { $0 }.joined(separator: " · ")
-                    Text(info).font(.system(size: 10)).foregroundStyle(GoosePalette.sage)
+                    Text(info).font(.system(size: 10)).foregroundStyle(palette.sage)
                         .lineLimit(1)
                 }
             }
@@ -2176,13 +2391,13 @@ private struct GooseLevelSlider: View {
     private func logField(_ name: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(name.uppercased()).font(.system(size: 10, weight: .semibold))
-                .tracking(0.3).foregroundStyle(GoosePalette.sage)
-            Text(value).font(.system(size: 12)).foregroundStyle(GoosePalette.ink)
+                .tracking(0.3).foregroundStyle(palette.sage)
+            Text(value).font(.system(size: 12)).foregroundStyle(palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+        .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
     }
 
 }
@@ -2196,6 +2411,8 @@ private struct GooseLevelSlider: View {
 }
 
 @MainActor private struct GooseContextProviderSettingsView: View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     let localAvailable: Bool
     let cancelRunningAction: () -> Void
     @ObservedObject private var context = GooseContextProviderStore.shared
@@ -2220,11 +2437,11 @@ private struct GooseLevelSlider: View {
                 if context.selectedID != GooseProviderProfile.apple.id {
                     Label("Только этот сеанс", systemImage: "clock")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(GoosePalette.orange)
+                        .foregroundStyle(palette.orange)
                 }
             }
             Text("Для шуток, советов, поиска мемов и GIF по контексту. Ручные беседы настраиваются отдельно.")
-                .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 12)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Menu {
                 ForEach(providers.profiles) { profile in
@@ -2253,9 +2470,9 @@ private struct GooseLevelSlider: View {
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(GoosePalette.ink)
+                .foregroundStyle(palette.ink)
                 .padding(10)
-                .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
 
             }
             .menuStyle(.borderlessButton)
@@ -2264,16 +2481,16 @@ private struct GooseLevelSlider: View {
             .accessibilityValue(context.selectedProfile.name)
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: context.selectedProfile.kind == .apple ? "lock.shield.fill" : "clock.badge.checkmark")
-                    .foregroundStyle(context.selectedProfile.kind == .apple && !localAvailable ? GoosePalette.orange : GoosePalette.sage)
+                    .foregroundStyle(context.selectedProfile.kind == .apple && !localAvailable ? palette.orange : palette.sage)
                 Text(context.selectedProfile.kind == .apple && !localAvailable
                      ? "Apple Intelligence недоступна. Контекстные действия могут быть ограничены; доступен локальный запасной вариант, если поддерживается."
                      : context.status)
-                    .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 11)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             Text("Внешнему провайдеру передаются только обобщённые категории и теги из разрешённого списка. Снимки, OCR-текст, названия окон и приложений, роль гуся и переписка не передаются. Возможен расход лимита подписки или API. Выбор действует до отключения наблюдения, перезапуска или изменения настроек провайдера.")
-                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 11)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if context.selectedID != GooseProviderProfile.apple.id {
                 Button {
@@ -2283,7 +2500,7 @@ private struct GooseLevelSlider: View {
                 } label: {
                     Label("Вернуть локальную обработку", systemImage: "arrow.uturn.backward")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                 }
                 .buttonStyle(.plain)
                 .disabled(ui.choosing)
@@ -2291,7 +2508,7 @@ private struct GooseLevelSlider: View {
             if let error = ui.error {
                 Label(error, systemImage: "exclamationmark.circle.fill")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(GoosePalette.orange)
+                    .foregroundStyle(palette.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -2735,6 +2952,8 @@ private struct GooseLevelSlider: View {
 }
 
 @MainActor private struct GooseProviderSettingsView: View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     @ObservedObject private var store = GooseProviderStore.shared
     @ObservedObject private var ui = GooseProviderSettingsModel.shared
     let localAvailable: Bool
@@ -2759,7 +2978,7 @@ private struct GooseLevelSlider: View {
                     Text(busyLabel).font(.system(size: 12, weight: .medium))
                     Spacer(minLength: 0)
                 }
-                .padding(12).background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 12))
+                .padding(12).background(palette.pale, in: RoundedRectangle(cornerRadius: 12))
             }
             if let error = ui.error ?? store.lastError {
                 feedback(error, icon: "exclamationmark.circle.fill", isError: true)
@@ -2774,7 +2993,7 @@ private struct GooseLevelSlider: View {
     private var providerList: some View {
         GooseSettingsCard("ПРОВАЙДЕР РУЧНЫХ БЕСЕД", icon: "sparkles") {
             Text("Выбери, кто отвечает в ручном диалоге. Для контекстных действий есть отдельный выбор в области наблюдения.")
-                .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 12)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 6)
             ForEach(store.profiles) { entry in
@@ -2802,18 +3021,18 @@ private struct GooseLevelSlider: View {
                 HStack(spacing: 10) {
                     Image(systemName: providerIcon(entry))
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                         .frame(width: 31, height: 31)
-                        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+                        .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        Text(providerSubtitle(entry)).font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                        Text(providerSubtitle(entry)).font(.system(size: 11)).foregroundStyle(palette.muted)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 3)
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(selected ? GoosePalette.sage : GoosePalette.muted.opacity(0.7))
+                        .foregroundStyle(selected ? palette.sage : palette.muted.opacity(0.7))
                 }
                 .padding(.horizontal, 7).padding(.vertical, 8)
                 .contentShape(Rectangle())
@@ -2826,16 +3045,16 @@ private struct GooseLevelSlider: View {
                 Button { ui.beginEditor(entry) } label: {
                     Image(systemName: "pencil")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                         .frame(width: 30, height: 30)
-                        .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 8))
+                        .background(palette.pale, in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain).disabled(busy)
                 .accessibilityLabel("Изменить " + entry.name)
                 .padding(.trailing, 6)
             }
         }
-        .background(selected ? GoosePalette.lightSage.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+        .background(selected ? palette.lightSage.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private func providerIcon(_ entry: GooseProviderProfile) -> String {
@@ -2862,10 +3081,10 @@ private struct GooseLevelSlider: View {
                 Image(systemName: icon).font(.system(size: 10, weight: .semibold))
                 Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
             }
-            .foregroundStyle(GoosePalette.sage)
+            .foregroundStyle(palette.sage)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
+            .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
         }
         .buttonStyle(.plain).disabled(busy)
     }
@@ -2879,7 +3098,7 @@ private struct GooseLevelSlider: View {
                 statusPill(localAvailable ? "Доступно" : "Недоступно", good: localAvailable)
             }
             Text("Ручные беседы остаются на твоём Mac. Это исходный провайдер; контекст настраивается отдельно.")
-                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 11)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 4)
         }
@@ -2933,18 +3152,18 @@ private struct GooseLevelSlider: View {
             }
             .padding(.vertical, 5)
             Text("Тест ответа отправляет лишь короткую фиксированную команду «OK», не историю, роль или экран; расходует небольшой лимит подписки.")
-                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 10)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             GooseSeparator().padding(.top, 5)
             Button { ui.openUsage() } label: {
                 Label("Использование и лимиты ChatGPT ↗", systemImage: "chart.bar.xaxis")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(GoosePalette.sage)
+                    .foregroundStyle(palette.sage)
                     .padding(.vertical, 8)
             }
             .buttonStyle(.plain)
             Text("Вход выполняется через официальный поток авторизации, если он доступен для приложения. Доступные модели и лимиты зависят от аккаунта; ручные беседы отправляются выбранному провайдеру.")
-                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 10)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 3)
         }
@@ -2957,11 +3176,11 @@ private struct GooseLevelSlider: View {
                 statusPill(ui.testedProfileID == profile.id ? "Проверено" : "Не проверено", good: ui.testedProfileID == profile.id)
             }
             Text(profile.baseURL)
-                .font(.system(size: 11, design: .monospaced)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(palette.muted)
                 .lineLimit(2).textSelection(.enabled)
                 .padding(.bottom, 7)
             Text(store.hasKey(for: profile.id) ? "API-ключ сохранён" : "API-ключ не задан")
-                .font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 10, weight: .medium)).foregroundStyle(palette.muted)
                 .padding(.bottom, 6)
             GooseSeparator()
             modelPicker(profile)
@@ -2974,7 +3193,7 @@ private struct GooseLevelSlider: View {
             Text(profile.isRemote
                  ? "Список моделей загружается после сохранения или выбора сервера, а также по кнопке «Обновить модели». Тестирование отправляет выбранной модели короткую команду «OK»; возможен расход API."
                  : "Список моделей автоматически загружается при сохранении или открытии локального провайдера. Тестирование проверяет список и отправляет выбранной модели только короткую команду «OK».")
-                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 10)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 8)
         }
@@ -2985,7 +3204,7 @@ private struct GooseLevelSlider: View {
             Text("Модель").font(.system(size: 13, weight: .semibold))
             if entry.models.isEmpty {
                 Text(entry.modelID.isEmpty ? "Модель пока не выбрана" : entry.modelID)
-                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 12)).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Picker("Модель", selection: Binding(get: { entry.modelID }, set: { ui.setModel($0, profile: entry) })) {
@@ -3000,12 +3219,12 @@ private struct GooseLevelSlider: View {
             }
             if entry.kind == .compatible,!entry.models.isEmpty,!entry.models.contains(where:{$0.id==entry.modelID}) {
                 Text("Выбранная модель отсутствует в списке сервера.")
-                    .font(.system(size: 11, weight:.medium)).foregroundStyle(GoosePalette.orange)
+                    .font(.system(size: 11, weight:.medium)).foregroundStyle(palette.orange)
                     .fixedSize(horizontal:false,vertical:true)
             }
             if !entry.modelID.isEmpty {
                 Text(entry.modelID)
-                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(GoosePalette.muted)
+                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.muted)
                     .lineLimit(2)
             }
         }
@@ -3018,7 +3237,7 @@ private struct GooseLevelSlider: View {
             editorField("Название", placeholder: "Ollama, LM Studio или другой API", text: $ui.nameDraft)
             editorField("Base URL", placeholder: "http://127.0.0.1:11434/v1", text: $ui.urlDraft)
             Text("Базовый адрес OpenAI-совместимого API, например с окончанием /v1. Не указывай ключ в адресе.")
-                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted).padding(.bottom, 8)
+                .font(.system(size: 10)).foregroundStyle(palette.muted).padding(.bottom, 8)
             if !ui.editorModels.isEmpty {
                 Text("Доступные модели").font(.system(size:12,weight:.semibold))
                 Picker("Модель",selection:$ui.modelDraft) {
@@ -3033,11 +3252,11 @@ private struct GooseLevelSlider: View {
             Text("API-ключ (необязательно)").font(.system(size: 12, weight: .semibold)).padding(.bottom, 4)
             SecureField(ui.editingHasKey ? "Оставь пустым, чтобы сохранить ключ" : "Введите API-ключ", text: $ui.keyDraft)
                 .textFieldStyle(.plain).font(.system(size: 12))
-                .padding(10).background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(GoosePalette.stroke,lineWidth: 1))
+                .padding(10).background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(palette.stroke,lineWidth: 1))
                 .disabled(ui.clearKey)
             Text(ui.editingHasKey ? "Сохранённый ключ скрыт. При изменении адреса старый ключ не будет отправлен новому серверу." : "Ключ хранится отдельно от настроек в локальном файле приложения с ограниченными правами доступа.")
-                .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 10)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(.vertical, 7)
             if ui.editingHasKey {
                 Toggle("Удалить сохранённый ключ",isOn: $ui.clearKey)
@@ -3051,7 +3270,7 @@ private struct GooseLevelSlider: View {
             .padding(.vertical,5)
             .disabled(ui.urlDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             Text("При сохранении будет получен список моделей с указанного сервера. Тестирование дополнительно отправляет фиксированную команду «OK», без истории или содержимого экрана.")
-                .font(.system(size:10)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
+                .font(.system(size:10)).foregroundStyle(palette.muted).fixedSize(horizontal:false,vertical:true)
             HStack(spacing: 7) {
                 actionButton("Сохранить", icon: "checkmark", primary: true) { ui.saveEditor() }
                     .disabled(ui.nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ui.urlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -3060,7 +3279,7 @@ private struct GooseLevelSlider: View {
                 if ui.editingExisting, let entry = ui.editing {
                     Button { ui.remove(entry) } label: {
                         Label("Удалить", systemImage: "trash")
-                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(GoosePalette.orange)
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.orange)
                     }
                     .buttonStyle(.plain).disabled(busy)
                 }
@@ -3076,8 +3295,8 @@ private struct GooseLevelSlider: View {
             TextField(placeholder, text: text)
                 .textFieldStyle(.plain).font(.system(size: 12))
                 .padding(10)
-                .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(GoosePalette.stroke,lineWidth: 1))
+                .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(palette.stroke,lineWidth: 1))
         }
         .padding(.vertical, 6)
     }
@@ -3087,9 +3306,9 @@ private struct GooseLevelSlider: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(primary ? GoosePalette.selectionInk : GoosePalette.sage)
+                .foregroundStyle(primary ? palette.selectionInk : palette.sage)
                 .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(primary ? GoosePalette.sage : GoosePalette.pale, in: RoundedRectangle(cornerRadius: 8))
+                .background(primary ? palette.sage : palette.pale, in: RoundedRectangle(cornerRadius: 8))
                 .lineLimit(1)
         }
         .buttonStyle(.plain).disabled(busy)
@@ -3097,32 +3316,34 @@ private struct GooseLevelSlider: View {
 
     private func statusPill(_ title: String, good: Bool) -> some View {
         HStack(spacing: 5) {
-            Circle().fill(good ? GoosePalette.sage : GoosePalette.orange).frame(width: 7, height: 7)
+            Circle().fill(good ? palette.sage : palette.orange).frame(width: 7, height: 7)
             Text(title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
         }
-        .foregroundStyle(good ? GoosePalette.sage : GoosePalette.orange)
+        .foregroundStyle(good ? palette.sage : palette.orange)
         .padding(.horizontal, 8).padding(.vertical, 5)
-        .background(good ? GoosePalette.pale : GoosePalette.orangeWash, in: Capsule())
+        .background(good ? palette.pale : palette.orangeWash, in: Capsule())
     }
 
     private func feedback(_ message: String, icon: String, isError: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(isError ? GoosePalette.orange : GoosePalette.sage)
-            Text(message).font(.system(size: 12)).foregroundStyle(GoosePalette.ink)
+                .foregroundStyle(isError ? palette.orange : palette.sage)
+            Text(message).font(.system(size: 12)).foregroundStyle(palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isError ? GoosePalette.orangeWash : GoosePalette.pale, in: RoundedRectangle(cornerRadius: 12))
+        .background(isError ? palette.orangeWash : palette.pale, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
 // Continue explicit conversations in place using the exact same chat backend
 // as the desktop bubble. No observation or activity context enters the dialogue.
 @MainActor private struct GooseConversationsView: View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     @ObservedObject var model: GooseSettingsModel
     @ObservedObject private var store: GooseConversationStore
     init(model:GooseSettingsModel) {
@@ -3144,9 +3365,9 @@ private struct GooseLevelSlider: View {
                     Spacer(minLength: 0)
                 }
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(GoosePalette.orange)
+                .foregroundStyle(palette.orange)
                 .padding(12)
-                .background(GoosePalette.orangeWash, in: RoundedRectangle(cornerRadius: 12))
+                .background(palette.orangeWash, in: RoundedRectangle(cornerRadius: 12))
             }
             if let conversation = selected,let chat=model.archiveChat {
                 detail(conversation,chat:chat)
@@ -3165,22 +3386,22 @@ private struct GooseLevelSlider: View {
                 Spacer()
                 Button { confirmClear() } label: {
                     Label("Удалить все", systemImage: "trash")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.orange)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.orange)
                 }
                 .buttonStyle(.plain).disabled(store.conversations.isEmpty)
             }
             .padding(.vertical, 8)
             Text("Сохраняются только сообщения и изображения из диалога с гусём. Данные наблюдения за экраном сюда не попадают.")
-                .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                .font(.system(size: 11)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
             if store.conversations.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 26, weight: .medium)).foregroundStyle(GoosePalette.sage)
+                        .font(.system(size: 26, weight: .medium)).foregroundStyle(palette.sage)
                     Text("Пока нет бесед")
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                     Text("Здесь будут диалоги, которые ты начнёшь с гусём.")
-                        .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
+                        .font(.system(size: 12)).foregroundStyle(palette.muted)
                 }
                 .padding(.vertical, 28).frame(maxWidth: .infinity)
             } else {
@@ -3200,9 +3421,9 @@ private struct GooseLevelSlider: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "bubble.left.fill")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(GoosePalette.sage)
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.sage)
                     .frame(width: 34, height: 34)
-                    .background(GoosePalette.pale, in: RoundedRectangle(cornerRadius: 10))
+                    .background(palette.pale, in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(conversation.title.isEmpty ? "Беседа с гусём" : conversation.title)
@@ -3211,12 +3432,12 @@ private struct GooseLevelSlider: View {
                         dateLabel(conversation.messages.last?.date ?? conversation.createdAt)
                     }
                     Text(conversation.messages.last.map { $0.text.isEmpty && $0.imagePNG != nil ? "Изображение" : $0.text } ?? "Нет сообщений")
-                        .font(.system(size: 11)).foregroundStyle(GoosePalette.muted).lineLimit(2)
+                        .font(.system(size: 11)).foregroundStyle(palette.muted).lineLimit(2)
                     Text("Сообщений: \(conversation.messages.count)")
-                        .font(.system(size: 10, weight: .medium)).foregroundStyle(GoosePalette.sage)
+                        .font(.system(size: 10, weight: .medium)).foregroundStyle(palette.sage)
                 }
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(GoosePalette.muted)
+                    .foregroundStyle(palette.muted)
             }
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3233,14 +3454,14 @@ private struct GooseLevelSlider: View {
                     model.selectedConversationID = nil
                 } label: {
                     Label("Все беседы", systemImage: "chevron.left")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.sage)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.sage)
                 }.buttonStyle(.plain)
                 Spacer()
                 Button {
                     confirmDelete(conversation)
                 } label: {
                     Label("Удалить беседу", systemImage: "trash")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(GoosePalette.orange)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.orange)
                 }.buttonStyle(.plain)
             }
             GooseSettingsCard {
@@ -3250,10 +3471,10 @@ private struct GooseLevelSlider: View {
                 HStack(spacing: 7) {
                     dateLabel(conversation.createdAt)
                     Text("· Сообщений: \(conversation.messages.count)")
-                        .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                        .font(.system(size: 11)).foregroundStyle(palette.muted)
                     Spacer(minLength: 4)
                     Text("История хранится на Mac")
-                        .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                        .font(.system(size: 10)).foregroundStyle(palette.muted)
                         .lineLimit(1)
                         .help("Внешняя модель получает ограниченный контекст беседы после согласия; данные экрана не передаются.")
                 }
@@ -3264,7 +3485,7 @@ private struct GooseLevelSlider: View {
                     LazyVStack(alignment:.leading,spacing:10) {
                         if conversation.messages.isEmpty {
                             Text("В этой беседе нет сообщений.")
-                                .font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                                .font(.system(size:12)).foregroundStyle(palette.muted)
                         }
                         ForEach(conversation.messages) { message in
                             messageBubble(message)
@@ -3293,13 +3514,13 @@ private struct GooseLevelSlider: View {
                 HStack(spacing: 7) {
                     Text(human ? "Ты" : "Гусь")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(GoosePalette.sage)
+                        .foregroundStyle(palette.sage)
                     Spacer(minLength: 12)
                     dateLabel(message.date)
                 }
                 if !message.text.isEmpty {
                     GooseRichChatText(text:message.text,fontSize:13)
-                        .foregroundStyle(GoosePalette.ink)
+                        .foregroundStyle(palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -3309,7 +3530,7 @@ private struct GooseLevelSlider: View {
             }
             .padding(12)
             .frame(maxWidth: 440, alignment: .leading)
-            .background(human ? GoosePalette.lightSage.opacity(0.74) : GoosePalette.card,
+            .background(human ? palette.lightSage.opacity(0.74) : palette.card,
                         in: RoundedRectangle(cornerRadius: 15))
 
             if !human { Spacer(minLength: 24) }
@@ -3341,11 +3562,11 @@ private struct GooseLevelSlider: View {
                         .accessibilityLabel("Сохранить изображение PNG")
                 }
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(GoosePalette.sage)
+                .foregroundStyle(palette.sage)
             } else {
                 Label("Изображение не удалось открыть", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(GoosePalette.orange)
+                    .foregroundStyle(palette.orange)
             }
         }
         .padding(.top, 5)
@@ -3354,7 +3575,7 @@ private struct GooseLevelSlider: View {
 
     private func dateLabel(_ date: Date) -> some View {
         Text(date, format: .dateTime.day().month().hour().minute().locale(Locale(identifier: "ru_RU")))
-            .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+            .font(.system(size: 10)).foregroundStyle(palette.muted)
             .lineLimit(1)
     }
 
@@ -3390,6 +3611,8 @@ private struct GooseLevelSlider: View {
 /// Fixed composer below the scrollable archive. The exact saved ID is retained
 /// by the model, and external-provider consent is requested only on submission.
 @MainActor private struct GooseArchiveComposer:View {
+    @Environment(\.gooseIllustrated) private var illustrated
+    private var palette: GoosePalette { illustrated ? GoosePalette.illustrated : GoosePalette.classic }
     @ObservedObject var chat:GooseChatModel
     let openProviders:()->Void
     @ObservedObject private var providerStore=GooseProviderStore.shared
@@ -3400,26 +3623,26 @@ private struct GooseLevelSlider: View {
         VStack(alignment:.leading,spacing:10) {
             if let notice=chat.notices.last {
                 HStack(alignment:.top,spacing:8) {
-                    Image(systemName:"info.circle").foregroundStyle(GoosePalette.orange)
+                    Image(systemName:"info.circle").foregroundStyle(palette.orange)
                     VStack(alignment:.leading,spacing:5) {
                         Text(notice.text).font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
                         if chat.showProviderSettings {
                             Button("Настройки модели",action:openProviders).buttonStyle(.plain)
-                                .font(.system(size:11,weight:.semibold)).foregroundStyle(GoosePalette.sage)
+                                .font(.system(size:11,weight:.semibold)).foregroundStyle(palette.sage)
                         }
                         if chat.showChatGPTUsage {Button("Открыть ChatGPT"){chat.openChatGPTUsage()}.buttonStyle(.borderless)}
                     }
                     Spacer(minLength:0)
-                }.padding(10).background(GoosePalette.orangeWash,in:RoundedRectangle(cornerRadius:10))
+                }.padding(10).background(palette.orangeWash,in:RoundedRectangle(cornerRadius:10))
             }
             if chat.isDrawing {
                 HStack(spacing:9) {
-                    Image(systemName:"paintpalette").foregroundStyle(GoosePalette.sage)
+                    Image(systemName:"paintpalette").foregroundStyle(palette.sage)
                     Text(chat.imageSheetPresented ? "Создание изображения…" : "Холст готов").font(.system(size:12,weight:.semibold))
                     Spacer()
                     Button(chat.imageSheetPresented ? "Открыть окно" : "Открыть Image Playground"){
                         if chat.imageSheetPresented {chat.focusDrawingWindow()}else{chat.openDrawingSheet()}
-                    }.buttonStyle(.borderedProminent).tint(GoosePalette.sage)
+                    }.buttonStyle(.borderedProminent).tint(palette.sage)
                     Button("Отменить"){chat.cancelTurn()}.buttonStyle(.borderless)
                 }
             } else if chat.sending {
@@ -3443,18 +3666,18 @@ private struct GooseLevelSlider: View {
                         .disabled(chat.sending)
                         .accessibilityLabel("Сообщение гусю")
                     if empty {
-                        Text("Продолжить беседу…").foregroundStyle(GoosePalette.muted)
+                        Text("Продолжить беседу…").foregroundStyle(palette.muted)
                             .font(.system(size:13)).padding(.top,11).padding(.leading,12).allowsHitTesting(false)
                     }
                 }
                 .frame(height:76)
-                .background(GoosePalette.pale,in:RoundedRectangle(cornerRadius:10))
-                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(GoosePalette.stroke,lineWidth:1))
+                .background(palette.pale,in:RoundedRectangle(cornerRadius:10))
+                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(palette.stroke,lineWidth:1))
                 Button {chat.send();focused=true} label:{
                     Image(systemName:"arrow.up").font(.system(size:20,weight:.semibold))
                         .frame(width:42,height:42)
                 }
-                .buttonStyle(.borderedProminent).tint(GoosePalette.sage)
+                .buttonStyle(.borderedProminent).tint(palette.sage)
                 .disabled(empty || chat.sending)
                 .keyboardShortcut(.return,modifiers:[.command])
                 .help("Отправить ⌘↩").accessibilityLabel("Отправить сообщение")
@@ -3464,10 +3687,10 @@ private struct GooseLevelSlider: View {
                 Text(chat.selectedRouteLabel).lineLimit(1).help(chat.selectedRouteLabel)
                 Spacer(minLength:3)
                 Text("⌘↩ отправить").lineLimit(1)
-            }.font(.system(size:10)).foregroundStyle(GoosePalette.muted)
+            }.font(.system(size:10)).foregroundStyle(palette.muted)
         }
         .padding(14)
-        .background(GoosePalette.card,in:RoundedRectangle(cornerRadius:15))
+        .background(palette.card,in:RoundedRectangle(cornerRadius:15))
 
     }
 }
@@ -3654,7 +3877,8 @@ private struct GooseLevelSlider: View {
         model.wardrobeSort = .dateDescending
         guard GooseSettingsModel(app).wardrobeSort == .dateDescending else{return false}
         let component=GooseSettingsView(model:model).wardrobe
-            .padding(20).background(GoosePalette.canvas)
+            .padding(20).background(GoosePalette.classic.canvas)
+            .environment(\.gooseIllustrated,app.settingsIllustrated)
         let view=NSHostingView(rootView:component)
         let size=NSSize(width:820,height:510)
         let window=NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled],backing:.buffered,defer:false)
