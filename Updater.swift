@@ -97,6 +97,167 @@ struct GooseUpdateManifest: Decodable, Sendable {
     }
 }
 
+/// Download fractions use the signed package size. Installation uses completed
+/// checkpoints instead of invented elapsed-time estimates.
+enum GooseUpdateProgress: Equatable, Sendable {
+    case downloading(received: Int64, total: Int64)
+    case verifyingDownload
+    case installing(InstallStep)
+
+    enum InstallStep: Int, CaseIterable, Sendable {
+        case preflight, mount, verifySource, stage, verifyStage, replace, verifyInstalled, restart
+
+        var title: String {
+            switch self {
+            case .preflight: return "Проверяю пакет и место установки"
+            case .mount: return "Открываю образ диска"
+            case .verifySource: return "Проверяю подпись приложения"
+            case .stage: return "Копирую новую версию"
+            case .verifyStage: return "Проверяю новую копию"
+            case .replace: return "Безопасно заменяю приложение"
+            case .verifyInstalled: return "Проверяю установленную версию"
+            case .restart: return "Перезапускаю гуся"
+            }
+        }
+    }
+
+    var fraction: Double? {
+        switch self {
+        case let .downloading(received, total):
+            return total > 0 ? min(1, max(0, Double(received) / Double(total))) : nil
+        case .verifyingDownload: return nil
+        case let .installing(step):
+            // Each bar division represents a finished checkpoint, not work-time.
+            return Double(step.rawValue) / Double(InstallStep.restart.rawValue)
+        }
+    }
+    var title: String {
+        switch self {
+        case .downloading: return "Скачиваю обновление"
+        case .verifyingDownload: return "Проверяю целостность скачанного файла"
+        case let .installing(step): return step.title
+        }
+    }
+    var detail: String {
+        switch self {
+        case let .downloading(received, total):
+            let formatter = ByteCountFormatter()
+            formatter.countStyle = .file
+            formatter.allowedUnits = [.useBytes, .useKB, .useMB]
+            let percent = Int((fraction ?? 0) * 100)
+            return "\(formatter.string(fromByteCount: received)) из \(formatter.string(fromByteCount: total)) · \(percent)%"
+        case .verifyingDownload: return "Проверка SHA-256 перед установкой"
+        case let .installing(step):
+            return "Установка · этап \(step.rawValue + 1) из \(InstallStep.allCases.count)"
+        }
+    }
+    private var order: Int {
+        switch self {
+        case .downloading: return 0
+        case .verifyingDownload: return 1
+        case let .installing(step): return 2 + step.rawValue
+        }
+    }
+    func follows(_ previous: Self) -> Bool {
+        if order != previous.order { return order > previous.order }
+        if case let .downloading(received, total) = self,
+           case let .downloading(oldReceived, oldTotal) = previous {
+            return total == oldTotal && received >= oldReceived
+        }
+        return true
+    }
+}
+
+/// Non-modal native UI stays responsive while the package is read, verified,
+/// mounted and swapped on background work. It is not a cancellable installer:
+/// closing or cancelling in the middle of the atomic swap is not offered.
+@MainActor
+final class GooseUpdateProgressWindow {
+    let panel: NSPanel
+    private let heading = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private let bar = NSProgressIndicator()
+    private let verificationBar = NSProgressIndicator()
+    private(set) var progress: GooseUpdateProgress
+
+    init(version: String, size: Int64) {
+        progress = .downloading(received: 0, total: size)
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 168),
+                        styleMask: [.titled], backing: .buffered, defer: false)
+        panel.title = "Обновление Yet Another Goose"
+        panel.isReleasedWhenClosed = false
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.level = .floating
+        panel.center()
+
+        let root = NSView()
+        panel.contentView = root
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        let versionLabel = NSTextField(labelWithString: "Yet Another Goose " + version)
+        versionLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        heading.font = .systemFont(ofSize: 13, weight: .medium)
+        detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        detail.textColor = .secondaryLabelColor
+        bar.style = .bar
+        bar.minValue = 0
+        bar.maxValue = 1
+        bar.isDisplayedWhenStopped = true
+        bar.isIndeterminate = false
+        verificationBar.style = .bar
+        verificationBar.isIndeterminate = true
+        verificationBar.isHidden = true
+        for view in [icon, versionLabel, heading, bar, verificationBar, detail] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            icon.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
+            icon.widthAnchor.constraint(equalToConstant: 48),
+            icon.heightAnchor.constraint(equalToConstant: 48),
+            versionLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 14),
+            versionLabel.topAnchor.constraint(equalTo: icon.topAnchor, constant: 2),
+            versionLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            heading.leadingAnchor.constraint(equalTo: versionLabel.leadingAnchor),
+            heading.trailingAnchor.constraint(equalTo: versionLabel.trailingAnchor),
+            heading.topAnchor.constraint(equalTo: versionLabel.bottomAnchor, constant: 8),
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            bar.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 20),
+            verificationBar.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            verificationBar.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            verificationBar.topAnchor.constraint(equalTo: bar.topAnchor),
+            verificationBar.heightAnchor.constraint(equalTo: bar.heightAnchor),
+            detail.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            detail.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10)
+        ])
+        update(progress)
+    }
+
+    func show() { panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    func close() { verificationBar.stopAnimation(nil); panel.orderOut(nil) }
+    func update(_ value: GooseUpdateProgress) {
+        guard value.follows(progress) else { return }
+        progress = value
+        heading.stringValue = value.title
+        detail.stringValue = value.detail
+        if let fraction = value.fraction {
+            verificationBar.stopAnimation(nil)
+            verificationBar.isHidden = true
+            bar.isHidden = false
+            bar.doubleValue = fraction
+        } else {
+            bar.isHidden = true
+            verificationBar.isHidden = false
+            verificationBar.startAnimation(nil)
+        }
+        bar.toolTip = value.detail
+    }
+}
+
 private struct GithubGooseRelease: Decodable {
     struct Asset: Decodable {
         let name: String
@@ -205,7 +366,8 @@ private final class GooseReleaseNetwork: @unchecked Sendable {
               manifest.size == package.size else { throw GooseUpdateError.invalidManifest }
         return (version, manifest)
     }
-    func download(_ manifest: GooseUpdateManifest) async throws -> URL {
+    func download(_ manifest: GooseUpdateManifest,
+                  progress: @escaping @MainActor @Sendable (GooseUpdateProgress) -> Void = { _ in }) async throws -> URL {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent("YAG-Update-\(UUID().uuidString)", isDirectory:true)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes:[.posixPermissions:0o700])
@@ -219,6 +381,8 @@ private final class GooseReleaseNetwork: @unchecked Sendable {
             var buffer = Data()
             buffer.reserveCapacity(64*1024)
             var count: Int64 = 0
+            var lastReport = ProcessInfo.processInfo.systemUptime
+            await progress(.downloading(received: 0, total: manifest.size))
             for try await byte in bytes {
                 count += 1
                 guard count <= manifest.size else { throw GooseUpdateError.integrityMismatch }
@@ -226,10 +390,17 @@ private final class GooseReleaseNetwork: @unchecked Sendable {
                 if buffer.count >= 64*1024 {
                     try out.write(contentsOf:buffer)
                     buffer.removeAll(keepingCapacity:true)
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastReport >= 0.1 {
+                        await progress(.downloading(received: count, total: manifest.size))
+                        lastReport = now
+                    }
                 }
             }
+            await progress(.downloading(received: count, total: manifest.size))
             if !buffer.isEmpty { try out.write(contentsOf:buffer) }
             try out.synchronize()
+            await progress(.verifyingDownload)
             try manifest.verifyFile(file)
             return file
         } catch {
@@ -279,7 +450,9 @@ enum GooseUpdateInstaller {
     /// A sibling staging bundle is validated before an atomic Darwin rename/swap.
     /// The existing app is never deleted unless the validated replacement is in place.
     /// No binary from a DMG is executed during installation.
-    static func install(_ dmg:URL, manifest:GooseUpdateManifest, destination:URL, oldVersion:String) throws -> URL {
+    static func install(_ dmg:URL, manifest:GooseUpdateManifest, destination:URL, oldVersion:String,
+                        progress: (GooseUpdateProgress.InstallStep) -> Void = { _ in }) throws -> URL {
+        progress(.preflight)
         let fm=FileManager.default
         let dest=destination.standardizedFileURL
         guard let previousVersion=GooseUpdateVersion(oldVersion),
@@ -293,6 +466,7 @@ enum GooseUpdateInstaller {
             throw GooseUpdateError.installerFailed("Нет доступа на запись в Applications. Открой проверенный DMG для установки вручную.")
         }
         try manifest.verifyFile(dmg)
+        progress(.mount)
         let work=fm.temporaryDirectory.appendingPathComponent("YAG-Mount-\(UUID().uuidString)",isDirectory:true)
         try fm.createDirectory(at:work,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         var mounted=false
@@ -307,19 +481,24 @@ enum GooseUpdateInstaller {
         let source=work.appendingPathComponent("Yet Another Goose.app",isDirectory:true)
         guard source.resolvingSymlinksInPath().deletingLastPathComponent().path == work.resolvingSymlinksInPath().path
         else {throw GooseUpdateError.invalidManifest}
+        progress(.verifySource)
         try verifyBundle(source,version:manifest.version)
         let stage=dest.deletingLastPathComponent().appendingPathComponent(".YAG-update-\(UUID().uuidString).app",isDirectory:true)
         var swapped=false
         defer { if !swapped {try? fm.removeItem(at:stage)} }
+        progress(.stage)
         try run("/usr/bin/ditto",[source.path,stage.path])
+        progress(.verifyStage)
         try verifyBundle(stage,version:manifest.version)
         // Recheck after staging in case another instance updated or moved the application.
         let current=try bundleInfo(dest)
         guard current["CFBundleIdentifier"] as? String == GooseUpdateManifest.bundleID,
               current["CFBundleShortVersionString"] as? String == oldVersion else {throw GooseUpdateError.alteredInstallation}
+        progress(.replace)
         let result=stage.path.withCString { a in dest.path.withCString { b in renamex_np(a,b,UInt32(RENAME_SWAP)) } }
         guard result == 0 else {throw GooseUpdateError.installerFailed("Не удалось безопасно заменить приложение. Можно установить обновление из проверенного DMG.")}
         swapped=true
+        progress(.verifyInstalled)
         do { try verifyBundle(dest,version:manifest.version) }
         catch {
             let rollback=stage.path.withCString { a in dest.path.withCString { b in renamex_np(a,b,UInt32(RENAME_SWAP)) } }
@@ -340,6 +519,12 @@ final class GooseUpdater {
     private var timer: Timer?
     private var checkTask: Task<Void,Never>?
     private var busy=false
+    private var progressWindow: GooseUpdateProgressWindow?
+    private func closeProgress() {
+        progressWindow?.close()
+        progressWindow = nil
+        isPresentingAlert = false
+    }
     private(set) var statusText="Обновления ещё не проверялись"
     var beforeAlert: (() -> Void)?
     var beforeInstall: ((String,URL) -> Void)?
@@ -377,6 +562,7 @@ final class GooseUpdater {
     }
     private func check(manual:Bool){
         if busy {
+            if manual, let progressWindow { progressWindow.show(); return }
             if manual { _=alert("Гусь уже проверяет обновление","Подожди совсем чуть-чуть.") }
             return
         }
@@ -388,7 +574,8 @@ final class GooseUpdater {
         let skip=prefs.string(forKey:"gooseSkippedUpdate")
         checkTask=Task{@MainActor [weak self] in
             guard let self else{return}
-            defer {self.busy=false;self.checkTask=nil}
+            defer {self.closeProgress();self.busy=false;self.checkTask=nil}
+            var acceptedUpdate = false
             do {
                 guard let (version, manifest)=try await self.network.latest(after:current) else{
                     self.statusText="Установлена актуальная версия \(current)"
@@ -408,22 +595,35 @@ final class GooseUpdater {
                     self.statusText="Версия \(version) пропущена";return
                 }
                 guard result == .alertFirstButtonReturn else {return}
+                acceptedUpdate = true
+                self.beforeAlert?()
+                self.isPresentingAlert = true
+                let window = GooseUpdateProgressWindow(version: version.description, size: manifest.size)
+                self.progressWindow = window
+                window.show()
                 self.statusText="Загружаю подписанный пакет…"
-                let dmg=try await self.network.download(manifest)
+                let dmg=try await self.network.download(manifest) { [weak window] update in
+                    window?.update(update)
+                }
                 if Task.isCancelled {try? FileManager.default.removeItem(at:dmg.deletingLastPathComponent());return}
                 let destination=Bundle.main.bundleURL
                 self.statusText="Проверяю установку…"
                 self.isInstalling=true
                 self.beforeInstall?(version.description,destination)
                 do {
-                    let backup=try await Task.detached(priority:.utility){
-                        try GooseUpdateInstaller.install(dmg,manifest:manifest,destination:destination,oldVersion:current.description)
+                    window.update(.installing(.preflight))
+                    let backup=try await Task.detached(priority:.utility){ [window] in
+                        try GooseUpdateInstaller.install(dmg,manifest:manifest,destination:destination,oldVersion:current.description) { step in
+                            DispatchQueue.main.async { [weak window] in window?.update(.installing(step)) }
+                        }
                     }.value
+                    window.update(.installing(.restart))
                     self.statusText="Установлена версия \(version)"
                     self.relaunch(destination:destination,backup:backup,dmg:dmg)
                     self.isInstalling=false
                 } catch {
                     self.isInstalling=false;self.installFailed?()
+                    self.closeProgress()
                     self.statusText="Версия \(version) загружена и проверена"
                     let answer=self.alert("Гусь принёс новый дом",error.localizedDescription+"\n\nПодписанный DMG проверен. Перетащи новую версию в Applications и запусти её.",buttons:["Открыть DMG","Позже"])
                     if answer == .alertFirstButtonReturn {
@@ -433,7 +633,8 @@ final class GooseUpdater {
                 }
             } catch {
                 self.statusText=error.localizedDescription
-                if manual && !Task.isCancelled {_=self.alert("Не удалось обновиться",self.statusText,style:.warning)}
+                self.closeProgress()
+                if (manual || acceptedUpdate) && !Task.isCancelled {_=self.alert("Не удалось обновиться",self.statusText,style:.warning)}
             }
         }
     }
@@ -443,6 +644,7 @@ final class GooseUpdater {
         guard let info=NSDictionary(contentsOf:destination.appendingPathComponent("Contents/Info.plist")) as? [String:Any],
               let binary=info["CFBundleExecutable"] as? String,
               !binary.contains("/") else{
+            closeProgress()
             _=alert("Обновление установлено","Перезапусти гуся вручную.");return
         }
         process.executableURL=destination.appendingPathComponent("Contents/MacOS").appendingPathComponent(binary)
@@ -455,8 +657,12 @@ final class GooseUpdater {
             // scheduling attempt leaves it intact for recovery.
             try? FileManager.default.removeItem(at:backup)
             try? FileManager.default.removeItem(at:dmg.deletingLastPathComponent())
+            // The verified swap and relaunch scheduling have completed. A
+            // termination guard must now permit this intentional relaunch.
+            isInstalling=false
             NSApp.terminate(nil)
         } catch {
+            closeProgress()
             _=alert("Обновление установлено","Не получилось перезапустить автоматически. Закрой гуся и открой обновлённое приложение.")
         }
     }

@@ -4,6 +4,7 @@ import AppKit
 
 @main
 struct UpdaterTests {
+    @MainActor
     static func main() throws {
         var passed=0
         func check(_ condition:@autoclosure ()->Bool,_ message:String) {
@@ -13,6 +14,54 @@ struct UpdaterTests {
         func expectError(_ message:String,_ body:()throws->Void){
             do{try body();fatalError("Expected rejection: "+message)}
             catch{passed+=1}
+        }
+        let start = GooseUpdateProgress.downloading(received: 0, total: 100)
+        let halfway = GooseUpdateProgress.downloading(received: 50, total: 100)
+        let done = GooseUpdateProgress.downloading(received: 100, total: 100)
+        check(start.fraction==0 && halfway.fraction==0.5 && done.fraction==1,"download progress uses signed bytes")
+        check(halfway.detail.contains("50%"),"download shows percentage")
+        check(GooseUpdateProgress.downloading(received: 0, total: 0).fraction==nil,"unknown total is indeterminate")
+        check(halfway.follows(start) && !start.follows(halfway),"download updates cannot regress")
+        check(!GooseUpdateProgress.downloading(received: 90, total: 200).follows(halfway),"download cannot change signed denominator")
+        check(GooseUpdateProgress.verifyingDownload.follows(done) && GooseUpdateProgress.verifyingDownload.fraction==nil,"verification is indeterminate")
+        check(!done.follows(.verifyingDownload),"late download event cannot replace verification")
+        let stages = GooseUpdateProgress.InstallStep.allCases.map(GooseUpdateProgress.installing)
+        check(stages.count==8 && stages.first?.fraction==0 && stages.last?.fraction==1,"installation shows checkpoint completion")
+        check(zip(stages.dropFirst(),stages).allSatisfy{ $0.0.follows($0.1) && !$0.1.follows($0.0) },"installation checkpoints monotonic")
+        check(stages[4].detail.contains("5 из 8"),"installation reports current step")
+        if CommandLine.arguments.contains("--progress-ui") {
+            _ = NSApplication.shared
+            NSApp.appearance = NSAppearance(named: .aqua)
+            let app = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("dist/Yet Another Goose.app")
+            if FileManager.default.fileExists(atPath:app.path) { NSApp.applicationIconImage = NSWorkspace.shared.icon(forFile:app.path) }
+            let panel = GooseUpdateProgressWindow(version:"0.21.0",size:100)
+            panel.update(halfway)
+            check(panel.progress==halfway,"native panel accepts download update")
+            func snapshot(_ name: String) {
+                guard let view = panel.panel.contentView else { return }
+                view.wantsLayer = true
+                view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+                view.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until:Date(timeIntervalSinceNow:0.5))
+                view.displayIfNeeded()
+                guard let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { return }
+                view.cacheDisplay(in:view.bounds,to:bitmap)
+                if let png = bitmap.representation(using:.png,properties:[:]) {
+                    try? png.write(to:URL(fileURLWithPath:"/tmp/goose-updater-\(name).png"))
+                }
+            }
+            snapshot("download")
+            panel.update(.verifyingDownload)
+            panel.update(done)
+            check(panel.progress == .verifyingDownload,"native panel rejects late download update")
+            panel.update(.installing(.stage))
+            check(panel.progress == .installing(.stage),"native panel accepts installer checkpoint")
+            snapshot("install")
+            panel.close()
+            check(!panel.panel.isVisible,"panel closes without installing")
+            print("UPDATER_PROGRESS_UI_OK")
+            print("UPDATER_TESTS_OK: \(passed) checks")
+            return
         }
         let version=GooseUpdateVersion("0.10.0")!
         check(version>GooseUpdateVersion("0.9.0")!,"semver compares numeric components")
@@ -57,7 +106,9 @@ struct UpdaterTests {
         check(GooseUpdateInstaller.allowedDestination(URL(fileURLWithPath:"/Applications/Yet Another Goose.app")),"Applications path")
         check(GooseUpdateInstaller.allowedDestination(URL(fileURLWithPath:"/Users/test/Applications/Goose.app"),home:URL(fileURLWithPath:"/Users/test")),"user Applications path")
         check(!GooseUpdateInstaller.allowedDestination(test.appendingPathComponent("Goose.app")),"non-install directory")
-        expectError("cannot update scratch directory"){_=try GooseUpdateInstaller.install(package,manifest:manifest,destination:test.appendingPathComponent("Goose.app"),oldVersion:"0.9.0")}
+        var failedStages:[GooseUpdateProgress.InstallStep]=[]
+        expectError("cannot update scratch directory"){_=try GooseUpdateInstaller.install(package,manifest:manifest,destination:test.appendingPathComponent("Goose.app"),oldVersion:"0.9.0"){failedStages.append($0)}}
+        check(failedStages == [.preflight],"failed installation never reports false completion")
         // When provided a privately signed test artifact, independently verify
         // the committed production public key against its exact signed bytes.
         if CommandLine.arguments.count==2 || CommandLine.arguments.count==3 {
@@ -83,7 +134,9 @@ struct UpdaterTests {
                     return dict?["CFBundleShortVersionString"] as? String ?? ""
                 }
                 let oldVersion=try version(disposable)
-                let previous=try GooseUpdateInstaller.install(root.appendingPathComponent(m.asset),manifest:m,destination:disposable,oldVersion:oldVersion)
+                var installStages:[GooseUpdateProgress.InstallStep]=[]
+                let previous=try GooseUpdateInstaller.install(root.appendingPathComponent(m.asset),manifest:m,destination:disposable,oldVersion:oldVersion){installStages.append($0)}
+                check(installStages == Array(GooseUpdateProgress.InstallStep.allCases.dropLast()),"verified atomic swap reports real installation checkpoints")
                 defer {try? fm.removeItem(at:previous)}
                 let installedVersion=try version(disposable),backupVersion=try version(previous)
                 check(installedVersion==m.version,"atomic swap installed new app")

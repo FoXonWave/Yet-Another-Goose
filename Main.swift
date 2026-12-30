@@ -1255,7 +1255,12 @@ final class GoosePanel: NSPanel {
         let a=NSAlert();a.messageText="Приватность Yet Another Goose";a.informativeText="Контекст экрана считывается и классифицируется на Mac. По умолчанию контекстные действия локальные. Если отдельно выбрать внешний провайдер контекста, ему будут переданы только заранее разрешённые общие категории и теги, без снимков, исходного OCR, имён приложений, заголовков, роли и диалогов. Выбор действует до паузы или закрытия приложения. Обычная беседа по умолчанию локальная. При отдельном согласии и выборе другого AI-провайдера ему могут передаваться введённые сообщения, роль гуся и ограниченный контекст текущей беседы; снимки и текст экрана не передаются. Ключи провайдеров, которым они нужны, хранятся локально. Выбор внешнего провайдера и согласие можно отозвать в настройках. Интернет также используется для публичных шаблонов Imgflip, GIF GIPHY и обновлений GitHub. Только общие разрешённые слова поиска отправляются к источникам медиа; исходный текст окна и подпись к мему не отправляются. История автоматических действий хранится только в памяти. Явно введённые сообщения в беседе и ответы AI сохраняются на Mac в разделе «Беседы» и могут быть удалены. Снимки не сохраняются; нет аудиозахвата и доступа к буферу обмена. Активное окно или весь активный экран по отдельному согласию; системные и приватные окна исключаются по возможности. Фильтр чувствительных окон не гарантирует идеальную защиту — выключай наблюдение при работе с конфиденциальной информацией. При недоступной модели показывается локальная шаблонная шутка.\n\nApple Intelligence на твоём Mac: "+GooseBrain.availabilityText()+"\nРусская модель: "+(GooseBrain.supportsRussian() ? "поддерживается" : "не поддерживается; при установленном пакете перевода возможен локальный перевод, иначе модель даёт английские реплики. Резервные шутки на русском.")
         a.addButton(withTitle:"Понятно");NSApp.activate(ignoringOtherApps:true);a.runModal()
     }
-    @objc func quit(){pause(reason:"Выход");NSApp.terminate(nil)}
+    @objc func quit(){
+        // An accepted download can be stopped by quitting, but keep the atomic
+        // replacement alive until it finishes or rolls back.
+        if GooseUpdater.shared.isInstalling {GooseUpdater.shared.checkNow();return}
+        pause(reason:"Выход");NSApp.terminate(nil)
+    }
     func applicationWillTerminate(_ n:Notification){contextSelectionWatch?.cancel();GooseContextProviderStore.shared.resetToLocal();GooseUpdater.shared.stop();closeInteractionMenu();closeGooseChat();animation?.invalidate();checkTimer?.invalidate();activeTask?.cancel();memeTask?.cancel();hotkey.unregister();releaseCursor();clearTracks();honkPlayer?.stop();synth.stopSpeaking(at:.immediate)}
 }
 
