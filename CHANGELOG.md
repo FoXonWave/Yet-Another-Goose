@@ -4,6 +4,8 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.21.0 — 2026-12-30
+
 ### Added
 - A seventh plumage option inspired by the Mandarin duck, with curved, layered feathers, detailed plumage and a shorter neck.
 - A configurable white, rounded sticker-style outline around the goose (0–12 px).
