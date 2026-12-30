@@ -399,7 +399,7 @@ struct GooseScaleButtonStyle:ButtonStyle {
 /// fades its bottom edge when there are more navigation items below.
 private struct GooseTopScrollFade:ViewModifier {
     var fadesBottom=false
-    @State private var amounts:CGSize=.zero
+    @State private var amounts: CGSize = .zero
     static let height:CGFloat=22
     static func progress(offset:CGFloat)->CGFloat {max(0,min(1,offset/height))}
     static func edges(offset:CGFloat,topInset:CGFloat,bottomInset:CGFloat,contentHeight:CGFloat,viewportHeight:CGFloat,bottom:Bool)->CGSize {
