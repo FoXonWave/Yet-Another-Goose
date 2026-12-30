@@ -40,6 +40,24 @@ import Metal
         check(Goose3DView.plumageNames.count == 7, "Expected seven stable plumage variants")
         goose.setPlumage(index: 6)
         check(goose.renderingFixture(outline: 6, antialias: 2, resolution: 70) != nil, "Mandarin duck render failed")
+        let sizes=GooseBodyStyle.allCases.filter{!$0.isRubber}
+        check(sizes.count==5 && zip(sizes.dropFirst(),sizes).allSatisfy{$0.0.factor>$0.1.factor},"Five unique ascending sizes")
+        check(sizes.first!.head>sizes.last!.head && sizes.first!.neck<sizes.last!.neck && sizes.last!.torso.z>sizes.first!.torso.z,"Real proportion changes by age and build")
+        for style in GooseBodyStyle.allCases {
+            goose.setBodyStyle(style)
+            check(goose.renderingFixture(outline:3,antialias:2,resolution:70) != nil,"Shape render failed: \(style.title)")
+            check(goose.hasFeet == !style.isRubber && goose.footAnchors.count==(style.isRubber ? 0:2),"Foot visibility must match shape")
+        }
+        goose.setBodyStyle(.rubber);goose.screenHeading=0;goose.phase=0
+        goose.walking=false;goose.honk=0;goose.lookHeading=nil
+        for _ in 0..<150 {goose.syncPose()}
+        let fixed=goose.beakAnchor
+        goose.lookHeading=CGFloat.pi/2;goose.lookElevation=0.35
+        for _ in 0..<60 {goose.syncPose()}
+        check(hypot(goose.beakAnchor.x-fixed.x,goose.beakAnchor.y-fixed.y)<0.2,"Rigid duck bill must not follow cursor independently")
+        goose.walking=true;goose.phase=2;goose.syncPose()
+        check(goose.plantedFeet.allSatisfy{!$0} && goose.footHeadings.isEmpty,"Rubber duck must never stamp footprints")
+        goose.setBodyStyle(.adult);check(goose.hasFeet && goose.footAnchors.count==2,"Restoring goose returns articulated feet")
         print("RENDERING_TESTS_OK: \(checked) checks")
     }
 }

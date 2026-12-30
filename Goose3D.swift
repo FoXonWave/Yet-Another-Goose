@@ -233,6 +233,40 @@ private enum GooseSticker {
 
 }
 
+/// Named size presets carry real morphology, not just panel magnification.
+/// Raw values are stable persisted IDs. The rubber duck is a distinct model.
+enum GooseBodyStyle:Int,CaseIterable {
+    case tiny, young, adult, big, giant, rubber
+    var title:String {
+        switch self {
+        case .tiny:return "Кроха"
+        case .young:return "Птенчик"
+        case .adult:return "Взрослый кряк"
+        case .big:return "Важный гусак"
+        case .giant:return "Крякендель"
+        case .rubber:return "Уточка для ванны"
+        }
+    }
+    var factor:CGFloat { [0.55,0.75,1,1.30,1.60,0.86][rawValue] }
+    var tempo:CGFloat { [1.14,1.07,1,0.94,0.86,1][rawValue] }
+    var torso:SIMD3<Float> {
+        switch self {case .tiny:return SIMD3(0.86,0.90,1.00)
+        case .young:return SIMD3(0.94,0.96,1.03)
+        case .adult,.rubber:return SIMD3(1,1,1)
+        case .big:return SIMD3(1.07,1.07,1.15)
+        case .giant:return SIMD3(1.18,1.12,1.33)}
+    }
+    var neck:Float { [0.68,0.83,1,0.97,0.91,1][rawValue] }
+    var head:Float { [1.28,1.13,1,0.99,0.93,1][rawValue] }
+    var drop:Float { [-0.045,-0.024,0,0.010,-0.020,0][rawValue] }
+    var isRubber:Bool {self == .rubber}
+    static func migrated(_ saved:Int?,legacy:Double)->Self {
+        if let saved,let style=Self(rawValue:saved){return style}
+        guard legacy.isFinite,legacy>0 else{return .adult}
+        return allCases.filter{!$0.isRubber}.min{abs(Double($0.factor)-legacy)<abs(Double($1.factor)-legacy)} ?? .adult
+    }
+}
+
 /// Original native 3D goose. The scene is deliberately small: a hand-shaped
 /// silhouette, a soft shadow, and independently articulated legs and neck.
 /// No image textures, third-party models, or desktop access are needed.
@@ -350,6 +384,16 @@ final class Goose3DView: NSView {
     }
     private var mandarinFeatures:[SCNNode]=[]
     private var currentPlumage=0
+    private(set) var bodyStyle:GooseBodyStyle = .adult
+    private let rubberRoot=SCNNode()
+    var hasFeet:Bool {!bodyStyle.isRubber}
+    func setBodyStyle(_ style:GooseBodyStyle){
+        bodyStyle=style;bodyRig.isHidden=style.isRubber;rubberRoot.isHidden = !style.isRubber
+        for leg in legs {leg.thigh.isHidden=style.isRubber}
+        // Reset the rigid duck's gait immediately and preserve normal skin.
+        if style.isRubber {planted=[false,false];trackingHead=false}
+        syncPose()
+    }
     func setPlumage(index:Int) {
         let i=max(0,min(Self.plumageColors.count-1,index))
         currentPlumage=i
@@ -738,6 +782,33 @@ final class Goose3DView: NSView {
         bodyRig.addChildNode(goose)
     }
 
+    /// A separate moulded rubber duck: one solid, unrigged body/head shell,
+    /// fixed black eyes and a static bill. No legs, jaw or flexible neck.
+    private func makeRubberDuck(){
+        let yellow=Self.material("Rubber duck yellow",0xffd328,roughness:0.24,specular:0.32)
+        yellow.lightingModel = .blinn;yellow.specular.contents=Self.color(0xffef9a);yellow.shininess=0.65
+        let orange=Self.material("Rubber duck bill",0xf58b21,roughness:0.24,specular:0.27)
+        orange.lightingModel = .blinn;orange.specular.contents=Self.color(0xffce79);orange.shininess=0.55
+        let wing=Self.material("Moulded rubber wing",0xf5c32a,roughness:0.28,specular:0.18)
+        wing.lightingModel = .blinn;wing.shininess=0.55
+        let black=Self.material("Painted black eye",0x232323);black.lightingModel = .constant
+        let gleam=Self.material("Painted eye highlight",0xffffff);gleam.lightingModel = .constant
+        let points:[SIMD3<Float>]=[SIMD3(-1.06,0.83,0),SIMD3(-0.84,0.65,0),SIMD3(-0.48,0.52,0),SIMD3(-0.05,0.52,0),SIMD3(0.35,0.62,0),SIMD3(0.55,0.88,0),SIMD3(0.56,1.18,0),SIMD3(0.68,1.43,0),SIMD3(0.88,1.44,0),SIMD3(1.08,1.39,0),SIMD3(1.18,1.32,0)]
+        let radii:[SIMD2<Float>]=[SIMD2(0.01,0.025),SIMD2(0.21,0.27),SIMD2(0.40,0.48),SIMD2(0.43,0.56),SIMD2(0.39,0.49),SIMD2(0.28,0.30),SIMD2(0.25,0.26),SIMD2(0.26,0.28),SIMD2(0.26,0.27),SIMD2(0.15,0.16),SIMD2(0.006,0.018)]
+        let shell=SCNNode(geometry:Self.smoothLoft(points,radii:radii,material:yellow,subdivisions:7))
+        shell.name="Rigid rubber shell";rubberRoot.addChildNode(shell)
+        let beak=SCNNode(geometry:Self.smoothLoft([SIMD3(1.04,1.29,0),SIMD3(1.18,1.23,0),SIMD3(1.36,1.24,0),SIMD3(1.47,1.27,0)],radii:[SIMD2(0.075,0.15),SIMD2(0.070,0.165),SIMD2(0.052,0.125),SIMD2(0.008,0.052)],material:orange,subdivisions:6))
+        beak.name="Fixed rubber bill";rubberRoot.addChildNode(beak)
+        for side:Float in [-1,1] {
+            let eye=ellipsoid("Painted eye",parent:rubberRoot,center:SIMD3(0.98,1.49,side*0.205),size:SIMD3(0.067,0.075,0.025),material:black,segments:20)
+            eye.simdEulerAngles.y=side*0.22
+            ellipsoid("Eye glint",parent:rubberRoot,center:SIMD3(0.99,1.515,side*0.229),size:SIMD3(0.018,0.022,0.007),material:gleam,segments:12)
+            let mould=ellipsoid("Moulded wing",parent:rubberRoot,center:SIMD3(-0.21,0.61,side*0.425),size:SIMD3(0.52,0.19,0.13),material:wing,segments:28)
+            mould.simdEulerAngles.z = -0.11
+        }
+        rubberRoot.name="Rubber duck rigid model";rubberRoot.isHidden=true;yawRoot.addChildNode(rubberRoot)
+    }
+
     private func makeScene() {
         // The panel itself remains transparent; only the bird and its soft
         // contact shadow are drawn.
@@ -758,6 +829,7 @@ final class Goose3DView: NSView {
         bodyRig.name = "BodyRig"
         addShadow()
         makeContinuousBody(material:ivory)
+        makeRubberDuck()
 
         // Tiny dark eyes are placed on the continuous skin's two cheeks.
         for side: Float in [-1, 1] {
@@ -1131,21 +1203,34 @@ final class Goose3DView: NSView {
             shadowLight?.shadowRadius=6.0+liftBlend*2.5
             shadowLight?.shadowColor=NSColor.black.withAlphaComponent((0.095-liftBlend*0.025)*CGFloat(1-0.85*tuck))
         }
+        if bodyStyle.isRubber {
+            // A toy slides/waddles as a solid object. Painted eyes and bill
+            // never blink, turn, bend or open, even while the AI is thinking.
+            let hop=walk*0.065*pow(sin(p),2)
+            rubberRoot.simdPosition=SIMD3(0,hop+dance*0.035*motion.bob-rest*0.025,0)
+            rubberRoot.simdEulerAngles=SIMD3(walk*0.09*sin(p)+dance*0.12*motion.sway,
+                                            0,walk*0.07*sin(p*0.5)+0.05*calling+Float(liftBlend)*0.12*Float(liftTilt)-0.21*dive+0.08*emerge)
+            rubberRoot.simdScale=SIMD3(repeating:1)
+            planted=[false,false]
+            SCNTransaction.commit();renderFrame();return
+        }
         let bodyHeight:Float = bob*(1-tuck)-rest*0.31+rest*0.008*sin(p)+routine.bodyHeight-0.16*dive-0.08*tuck
         let dancingHeight:Float = dance*0.027*motion.bob
         let bodySway:Float = sway*(1-tuck)+dance*0.035*motion.sway
-        bodyRig.simdPosition = SIMD3(0, bodyHeight+dancingHeight, bodySway)
-        bodyRig.simdScale = SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
+        bodyRig.simdPosition = SIMD3(0, bodyHeight+dancingHeight+bodyStyle.drop, bodySway)
+        let torso=bodyStyle.torso
+        bodyRig.simdScale = torso * SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
         bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)+talk*0.018*motion.nod+routine.lean-0.19*dive+0.08*emerge
         bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)+dance*0.065*motion.sway+routine.roll+0.045*scratch
         bodyRig.simdEulerAngles.y = dance*0.075*motion.sway
         neckRig.simdEulerAngles.y=Float(neckTurn)*(1-rest) - rest*0.18
         neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)-dance*0.045*motion.sway
         neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.12*tuck - 0.47*dive - 0.24*peck + 0.18*emerge + routine.neck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
-        let duckNeck:Float=currentPlumage==6 ? 0.84:1
-        neckRig.simdScale = SIMD3(1,duckNeck+0.105*calling-0.10*tuck-rest*0.34+routine.neckReach,1)
+        let duckNeck:Float=(currentPlumage==6 ? 0.84:1)*bodyStyle.neck
+        neckRig.simdScale = SIMD3(1,max(0.22,duckNeck+0.105*calling-0.10*tuck-rest*0.34+routine.neckReach),1)
         headRig.simdPosition=SIMD3(0.30-rest*0.10,0.80-rest*0.09,rest*0.14)
-        headRig.simdScale=SIMD3(1,1/duckNeck,1)
+        let head=bodyStyle.head
+        headRig.simdScale=SIMD3(head/torso.x,head/(torso.y*duckNeck),head/torso.z)
         headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)+routine.headYaw
         headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04-dance*0.060*motion.sway
         let idlePitch:Float = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4)
@@ -1246,20 +1331,22 @@ final class Goose3DView: NSView {
             return false
         }
     }
-    var headAnchor:CGPoint {screenAnchor(headRig,SCNVector3(0.03,0.20,0))}
+    var headAnchor:CGPoint {bodyStyle.isRubber ? screenAnchor(rubberRoot,SCNVector3(0.83,1.63,0)):screenAnchor(headRig,SCNVector3(0.03,0.20,0))}
 
     var beakAnchor: CGPoint {
-        screenAnchor(headRig,SCNVector3(0.44,-0.169,0))
+        bodyStyle.isRubber ? screenAnchor(rubberRoot,SCNVector3(1.47,1.27,0)):screenAnchor(headRig,SCNVector3(0.44,-0.169,0))
     }
 
     var footAnchors: [CGPoint] {
-        legs.map { screenAnchor($0.foot,SCNVector3(0.12,0,0)) }
+        guard hasFeet else{return []}
+        return legs.map { screenAnchor($0.foot,SCNVector3(0.12,0,0)) }
     }
 
     // Toe direction in AppKit local screen coordinates, independent of travel.
     // Backward walk deliberately leaves toes facing the bill.
     var footHeadings: [CGFloat] {
-        legs.map {
+        guard hasFeet else{return []}
+        return legs.map {
             let heel=screenAnchor($0.foot,SCNVector3(0,0,0))
             let toe=screenAnchor($0.foot,SCNVector3(0.22,0,0))
             return atan2(toe.y-heel.y,toe.x-heel.x)

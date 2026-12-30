@@ -34,7 +34,7 @@ import Combine
     var observationPermissionPending: Bool
     var screenPermission: Bool
     var layer: Int
-    var size: Int
+    var bodyStyle: Int
     var textFrequency: Int
     var memeFrequency: Int
     var adviceFrequency: Int
@@ -67,7 +67,7 @@ import Combine
         automaticMemes = app.autoMemesEnabled; automaticGIF = app.autoGIFEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
         observing = app.observing; observationPermissionPending = app.observationPermissionPending
         screenPermission = CGPreflightScreenCaptureAccess()
-        layer = app.layerMode; size = Int((app.sizeFactor * 100).rounded())
+        layer = app.layerMode; bodyStyle = app.bodyStyle.rawValue
         textFrequency = app.textFrequency.rawValue; memeFrequency = app.memeFrequency.rawValue
         adviceFrequency = app.adviceFrequency.rawValue; gifFrequency = app.gifFrequency.rawValue
         effectiveTextFrequency = app.effectiveTextFrequency.rawValue; effectiveMemeFrequency = app.effectiveMemeFrequency.rawValue
@@ -748,6 +748,27 @@ private struct GooseLevelSlider: View {
         Bundle.main.url(forResource:"Plumage-\(index)",withExtension:"png").flatMap{NSImage(contentsOf:$0)}
     }
 
+    private func bodyStyleImage(_ style:GooseBodyStyle)->NSImage? {
+        Bundle.main.url(forResource:"BodyStyle-\(style.rawValue)",withExtension:"png").flatMap{NSImage(contentsOf:$0)}
+    }
+    private func bodyStyleCard(_ style:GooseBodyStyle)->some View {
+        let selected=model.state.bodyStyle==style.rawValue
+        return Button {
+            model.perform{ $0.setBodyStyle(style.rawValue) }
+        } label: {
+            VStack(spacing:6){
+                ZStack(alignment:.bottomTrailing){
+                    if let icon=bodyStyleImage(style){Image(nsImage:icon).resizable().scaledToFit().frame(width:98,height:72)}
+                    else {Text("🪿").font(.system(size:30*style.factor)).frame(width:98,height:72)}
+                    if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:17))}
+                }
+                Text(style.title).font(.system(size:11,weight:selected ? .semibold:.medium)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(GoosePalette.ink)
+            }
+            .frame(maxWidth:.infinity).padding(.vertical,9)
+            .background(selected ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
+            .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? GoosePalette.sage:GoosePalette.stroke,lineWidth:selected ? 1.5:1)}
+        }.buttonStyle(.plain).accessibilityLabel(style.title).accessibilityAddTraits(selected ? [.isSelected]:[])
+    }
     private var appearance: some View {
         VStack(alignment: .leading, spacing: 13) {
             GooseSettingsCard("ОКРАС", icon: "paintpalette.fill") {
@@ -755,6 +776,7 @@ private struct GooseLevelSlider: View {
                 Text("Выбери новый наряд для гуся. Белый — классика.")
                     .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                     .padding(.top, 4).padding(.bottom, 12)
+                if model.state.bodyStyle==GooseBodyStyle.rubber.rawValue {Text("Уточка для ванны имеет собственный жёлтый окрас. Выбор перьев сохранён для обычного гуся.").font(.system(size:12)).foregroundStyle(GoosePalette.muted)}
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 8)], spacing: 8) {
                     ForEach(plumageOptions.indices, id: \.self) { index in
                         let item = plumageOptions[index]
@@ -791,43 +813,38 @@ private struct GooseLevelSlider: View {
                         .accessibilityAddTraits(active ? [.isSelected] : [])
                     }
                 }
-                .padding(.bottom, 6)
+                .padding(.bottom, 6).disabled(model.state.bodyStyle==GooseBodyStyle.rubber.rawValue)
             }
-            GooseSettingsCard("РАЗМЕР", icon: "arrow.up.left.and.arrow.down.right") {
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Размер гуся")
-                            .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        Text("Малыш на рабочем столе или большой гусь?")
-                            .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
-                        GooseChoice(options: [.init(70, "70%"), .init(100, "100%"), .init(130, "130%"), .init(160, "160%")],
-                                    selection: model.pick(\.size) { $0.setSize($1) })
-                            .padding(.top, 6)
+            GooseSettingsCard("РАЗМЕР И ТЕЛОСЛОЖЕНИЕ", icon: "arrow.up.left.and.arrow.down.right") {
+                Text("От маленького утёнка до солидного крякенделя")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("Меняются рост, голова, шея и объём тела, а не только масштаб.")
+                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted).padding(.bottom,8)
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
+                    ForEach(GooseBodyStyle.allCases.filter{!$0.isRubber},id:\.rawValue) { style in
+                        bodyStyleCard(style)
                     }
-                    Spacer(minLength: 0)
-                    Button {
-                        model.perform { $0.settingsQuack() }
-                    } label: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 18).fill(GoosePalette.lightSage)
-                                .frame(width: 100, height: 86)
-                            if let icon = plumageImage(model.state.gooseColorIndex) {
-                                Image(nsImage: icon).resizable().scaledToFit()
-                                    .frame(width: min(94, CGFloat(model.state.size) * 0.62),
-                                           height: min(84, CGFloat(model.state.size) * 0.62))
-                            } else {
-                                Text("🪿").font(.system(size: min(60, CGFloat(model.state.size) * 0.43)))
-                            }
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 18))
-                        .accessibilityHidden(true)
-                        .animation(.spring(response: 0.36, dampingFraction: 0.76), value: model.state.size)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Нажми на гуся — он крякнет")
-                    .accessibilityLabel("Крякнуть гусём")
                 }
-                .padding(.vertical, 6)
+                Divider().padding(.vertical,7)
+                Button {
+                    model.perform { $0.setBodyStyle(GooseBodyStyle.rubber.rawValue) }
+                } label: {
+                    HStack(spacing:14) {
+                        if let image=bodyStyleImage(.rubber) {
+                            Image(nsImage:image).resizable().scaledToFit().frame(width:82,height:64)
+                        } else { Text("🐤").font(.system(size:42)) }
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(GooseBodyStyle.rubber.title).font(.system(size:14,weight:.semibold)).foregroundStyle(GoosePalette.ink)
+                            Text("Пластиковая уточка: без лапок и подвижных суставов.")
+                                .font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                        }
+                        Spacer()
+                        if model.state.bodyStyle==GooseBodyStyle.rubber.rawValue {Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:20))}
+                    }
+                    .padding(10).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(model.state.bodyStyle==GooseBodyStyle.rubber.rawValue ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
+                    .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(model.state.bodyStyle==GooseBodyStyle.rubber.rawValue ? GoosePalette.sage:GoosePalette.stroke,lineWidth:1.5)}
+                }.buttonStyle(.plain).accessibilityLabel(GooseBodyStyle.rubber.title)
             }
             GooseSettingsCard("КАЧЕСТВО РЕНДЕРА", icon: "sparkles") {
                 renderSlider("Белая обводка", value:"\(model.state.gooseOutline) px", range:0...12, step:1,

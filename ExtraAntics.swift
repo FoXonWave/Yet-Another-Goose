@@ -126,7 +126,7 @@ final class DustView:NSView {
         let planted=goose.plantedFeet
         let touchdown=planted.indices.first{ i in planted[i] && (i>=lastFootPlanted.count || !lastFootPlanted[i]) }
         lastFootPlanted=planted
-        guard dragOffset==nil,mudEnabled,goose.walking,goose.burrow<0.1,layerTransition==nil else{return}
+        guard dragOffset==nil,mudEnabled,goose.hasFeet,goose.walking,goose.burrow<0.1,layerTransition==nil else{return}
         let dx=position.x-previous.x,dy=position.y-previous.y,d=hypot(dx,dy)
         guard d>0.1,d<100 else{return}
         let forced=now<=forceMudUntil
@@ -270,7 +270,6 @@ final class GooseFXView:NSView {
     var head=CGPoint.zero,bill=CGPoint.zero
     var honk:CGFloat=0,heart:CGFloat=0,thinking=false,sleeping=false
     var time:CGFloat=0
-    var thinkingStatus=""
     override var isOpaque:Bool{false}
     override func draw(_ dirtyRect:CGRect) {
         if honk>0 {
@@ -330,17 +329,7 @@ final class GooseFXView:NSView {
                 }
                 star.close();rgb(0xffd16a,0.68+0.25*sin(a)).setFill();star.fill()
             }
-            if !thinkingStatus.isEmpty {
-                let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:10,weight:.semibold),.foregroundColor:rgb(0x3e5444)]
-                let textSize=(thinkingStatus as NSString).size(withAttributes:attrs)
-                let w=min(bounds.width-12,textSize.width+16)
-                let rect=CGRect(x:max(6,min(bounds.width-w-6,head.x-w/2)),y:head.y+35,width:w,height:20)
-                NSGraphicsContext.saveGraphicsState()
-                let shadow=NSShadow();shadow.shadowColor=rgb(0x18261d,0.18);shadow.shadowBlurRadius=4;shadow.shadowOffset=CGSize(width:0,height:-1);shadow.set()
-                rgb(0xfff8e8,0.95).setFill();NSBezierPath(roundedRect:rect,xRadius:9,yRadius:9).fill()
-                NSGraphicsContext.restoreGraphicsState()
-                (thinkingStatus as NSString).draw(at:CGPoint(x:rect.midX-textSize.width/2,y:rect.midY-textSize.height/2),withAttributes:attrs)
-            }
+
         }
     }
 }
@@ -378,10 +367,7 @@ final class GooseFXView:NSView {
         let level=NSWindow.Level(rawValue:panel.level.rawValue+2);if fxPanel.level != level{fxPanel.level=level}
         fxView.head=P(110,60);fxView.bill=P(110+bill.x-head.x,60+bill.y-head.y)
         fxView.honk=goose.honk;fxView.heart=CGFloat(max(0,min(1,hearts)));fxView.thinking=think;fxView.sleeping=sleep
-        // No invented percent: the framework doesn't expose fractional progress.
-        if contextThinking && activeTask != nil && !chatInProgress {
-            fxView.thinkingStatus=(thinkingStage.isEmpty ? "Думаю":thinkingStage)+" · "+String(Int(max(0,now-activeStarted)))+" с"
-        }else{fxView.thinkingStatus=""}
+        // Ambient thinking is visual only; the chat owns its textual progress.
         fxView.time=CGFloat(now.truncatingRemainder(dividingBy:1000))
         fxView.needsDisplay=true
         if !fxPanel.isVisible{fxPanel.orderFrontRegardless()}

@@ -209,6 +209,7 @@ final class GoosePanel: NSPanel {
     var gooseRenderResolution=100
     var settingsTheme=0
     var nextIdleRoutine=Double.greatestFiniteMagnitude
+    var wakeIdlePending=false
     var idleRoutineStart:Double=0
     var idleRoutineDuration:Double=4
     var activeIdleRoutine:Int?
@@ -320,6 +321,7 @@ final class GoosePanel: NSPanel {
     var memeFrequency:GooseFrequency = .moderate
     var nextTextAt=0.0
     var walkingSpeed:CGFloat=0
+    var bodyStyle:GooseBodyStyle = .adult
     var sizeFactor:CGFloat=1
     var position=CGPoint.zero, goal=CGPoint.zero
     var lastTime=Date().timeIntervalSinceReferenceDate
@@ -365,7 +367,8 @@ final class GoosePanel: NSPanel {
         gifContentMode=(prefs.object(forKey:"gifContentMode") as? Int ?? memeContentMode)==1 ? 1:2
         adviceContentMode=max(0,min(2,prefs.object(forKey:"adviceContentMode") as? Int ?? 2))
         autoAdviceEnabled=prefs.object(forKey:"autoAdviceEnabled") as? Bool ?? true
-        let s=prefs.double(forKey:"size");sizeFactor=s>0 ? CGFloat(s) : 1
+        bodyStyle=GooseBodyStyle.migrated(prefs.object(forKey:"gooseBodyStyle") as? Int,legacy:prefs.double(forKey:"size"))
+        sizeFactor=bodyStyle.factor
         follow=prefs.bool(forKey:"follow")
         internetMemes=prefs.object(forKey:"internetMemes") as? Bool ?? true
         if prefs.integer(forKey:"behaviorVersion")<3 {
@@ -387,13 +390,14 @@ final class GoosePanel: NSPanel {
         nextNap=scheduleStart+Double.random(in:temperament.sleepInterval)
         nextMove=scheduleStart+Double.random(in:temperament.movementInterval)
         nextMud=scheduleStart+Double.random(in:mudInterval)
-        nextIdleRoutine=scheduleStart+Double.random(in:120...300)
+        nextIdleRoutine=scheduleStart+Double.random(in:Self.idleRoutineInterval(level:activityLevel))
         _=hotkey.register()
         prankEnabled=hotkey.registered && (prefs.object(forKey:"prankEnabled") as? Bool ?? true) && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")})
         if prankEnabled {nextPrank=scheduleStart+Double.random(in:temperament.prankInterval)}
         setupMenu()
         setupWindows()
         goose.setPlumage(index:gooseColorIndex)
+        goose.setBodyStyle(bodyStyle)
         applyGooseRendering()
         contextSelectionWatch=GooseContextProviderStore.shared.$selectedID.dropFirst().removeDuplicates().sink { [weak self] _ in
             self?.cancelContextProviderAction()
@@ -1026,7 +1030,7 @@ final class GoosePanel: NSPanel {
         return rate*CGFloat(dt)
     }
     func advanceGait(distance:CGFloat,dt:Double=1/60,backward:Bool=false) {
-        let delta=Self.cadence(distance:distance,width:144*sizeFactor,dt:dt)
+        let delta=Self.cadence(distance:distance,width:144*sizeFactor/bodyStyle.tempo,dt:dt)
         goose.updateStride(distance:distance,phaseDelta:delta)
         goose.phase += delta*(backward ? -1:1)
     }
@@ -1056,7 +1060,7 @@ final class GoosePanel: NSPanel {
         goose.thinking=(contextThinking || dialogPose == .generating) && !isNapping && dragOffset==nil && journey==nil && pull==nil && chaseAt==nil && !actualUnder
         goose.lookHeading=nil;goose.lookElevation=0
         if isNapping {
-            cancelIdleRoutine();goose.walking=false;goose.phase+=dt*1.7;goose.syncPose()
+            cancelIdleRoutine();goose.walking=false;goose.phase+=dt*1.7*bodyStyle.tempo;goose.syncPose()
             updateTracks(now:now,from:previous);updateFX(now:now);updateDragHit(mouse:mouse);return
         }
         if interactionMenuVisible {
@@ -1082,7 +1086,7 @@ final class GoosePanel: NSPanel {
                 goose.liftLookHeading=liftedDirection
                 goose.dragTilt=max(-0.3,min(0.3,delta.x/100))
                 position=P(position.x+delta.x*0.45,position.y+delta.y*0.45)
-                goal=position;goose.phase+=dt*12;goose.walking=false;goose.lifted=true
+                goal=position;goose.phase+=dt*12*bodyStyle.tempo;goose.walking=false;goose.lifted=true
                 placeGoose();goose.syncPose()
                 if bubble.isVisible{placeBubble()}
                 return
@@ -1090,7 +1094,7 @@ final class GoosePanel: NSPanel {
         }
         if chatInProgress && layerTransition==nil {
             cancelIdleRoutine();goal=position;walkingSpeed=0;goose.walking=false
-            goose.phase+=dt*2.6
+            goose.phase+=dt*2.6*bodyStyle.tempo
             if now>nextBlink{blinkUntil=now+0.13;nextBlink=now+Double.random(in:2...6)}
             goose.blinking=now<blinkUntil
             goose.syncPose()
@@ -1133,7 +1137,7 @@ final class GoosePanel: NSPanel {
             advanceGait(distance:step,dt:dt)
         } else {
             walkingSpeed*=exp(-CGFloat(dt)*9)
-            goose.phase += dt*2
+            goose.phase += dt*2*bodyStyle.tempo
             let head=goose.headAnchor
             let mx=mouse.x-position.x-head.x,my=mouse.y-position.y-head.y
             if hypot(mx,my)<390*sizeFactor {
@@ -1148,6 +1152,9 @@ final class GoosePanel: NSPanel {
         updateTracks(now:now,from:previous)
         if bubble.isVisible{placeBubble()}
     }
+    static func idleRoutineInterval(level:Int)->ClosedRange<Double> {
+        [90.0...180.0,70.0...150.0,45.0...120.0,35.0...100.0,30.0...80.0,25.0...65.0][max(0,min(5,level))]
+    }
     func cancelIdleRoutine(){
         if activeIdleRoutine != nil {activeIdleRoutine=nil;goose.idleRoutine=nil;goose.idleRoutineProgress=0}
     }
@@ -1155,15 +1162,17 @@ final class GoosePanel: NSPanel {
         guard !walking,!actionBusy,!follow,!returningHome,!actualUnder,!goose.thinking,!bubble.isVisible,actionQueue.count==0 else{cancelIdleRoutine();return}
         if let routine=activeIdleRoutine {
             let p=max(0,min(1,(now-idleRoutineStart)/idleRoutineDuration))
-            if p>=1 {cancelIdleRoutine();nextIdleRoutine=now+Double.random(in:140...340)}
+            if p>=1 {cancelIdleRoutine();nextIdleRoutine=now+Double.random(in:Self.idleRoutineInterval(level:activityLevel))}
             else {goose.idleRoutine=routine;goose.idleRoutineProgress=CGFloat(p)}
             return
         }
         guard now>=nextIdleRoutine else{return}
-        let selected:Int = (0...4).filter{$0 != (lastIdleRoutine ?? -1)}.randomElement() ?? 0
-        idleRoutineStart=now;idleRoutineDuration=[4.5,3.4,4.2,3.3,3.8][selected]
+        let candidates=wakeIdlePending ? [1,1,1,3,4]:Array(0...4)
+        let selected=candidates.filter{$0 != (lastIdleRoutine ?? -1)}.randomElement() ?? 1
+        wakeIdlePending=false
+        idleRoutineStart=now;idleRoutineDuration=[4.5,3.4,4.2,3.3,3.8][selected]/Double(bodyStyle.tempo)
         activeIdleRoutine=selected;lastIdleRoutine=selected
-        nextMove=max(nextMove,now+idleRoutineDuration+1.5);nextIdleRoutine=now+idleRoutineDuration+Double.random(in:140...340)
+        nextMove=max(nextMove,now+idleRoutineDuration+1.5);nextIdleRoutine=now+idleRoutineDuration+Double.random(in:Self.idleRoutineInterval(level:activityLevel))
         goose.idleRoutine=selected;goose.idleRoutineProgress=0
     }
     func placeGoose(){
@@ -1188,7 +1197,9 @@ final class GoosePanel: NSPanel {
         guard isNapping else{return}
         let now=Date().timeIntervalSinceReferenceDate
         sleepUntil=0;goose.sleeping=false;nextNap=now+Double.random(in:temperament.sleepInterval)
-        nextHonk=now+20;nextMove=now+1;nextPrank=max(nextPrank,now+20)
+        let wakeDelay=Double.random(in:1.25...3.0)
+        wakeIdlePending=true;nextIdleRoutine=now+wakeDelay
+        nextHonk=now+20;nextMove=now+wakeDelay+1;nextPrank=max(nextPrank,now+20)
         nextTextAt=max(nextTextAt,now+4);nextAutoMeme=max(nextAutoMeme,now+6);nextGIFAt=max(nextGIFAt,now+7);nextAdviceAt=max(nextAdviceAt,now+8)
     }
     @objc func toggleNap(){
@@ -1259,9 +1270,14 @@ final class GoosePanel: NSPanel {
     @objc func toggleSpicy(){spicy.toggle();prefs.set(spicy,forKey:"spicy")}
     @objc func setTextFrequency(_ s:NSMenuItem){if let f=GooseFrequency(rawValue:s.tag){textFrequency=f;prefs.set(f.rawValue,forKey:"textFrequency");nextTextAt=effectiveTextFrequency.next(after:Date().timeIntervalSinceReferenceDate)}}
     @objc func setMemeFrequency(_ s:NSMenuItem){if let f=GooseFrequency(rawValue:s.tag){memeFrequency=f;prefs.set(f.rawValue,forKey:"memeFrequency");scheduleAutoMeme(now:Date().timeIntervalSinceReferenceDate)}}
-    @objc func setSize(_ s:NSMenuItem){
-        cancelDelivery();releaseCursor()
-        sizeFactor=CGFloat(s.tag)/100;prefs.set(Double(sizeFactor),forKey:"size")
+    func setBodyStyle(_ raw:Int){
+        guard let style=GooseBodyStyle(rawValue:raw) else{return}
+        if panel != nil {cancelDelivery();releaseCursor();cancelIdleRoutine();clearTracks()}
+        bodyStyle=style;sizeFactor=style.factor
+        prefs.set(style.rawValue,forKey:"gooseBodyStyle");prefs.set(Double(sizeFactor),forKey:"size")
+        goose.setBodyStyle(style)
+        // Settings fixtures do not create a desktop panel.
+        guard panel != nil else{return}
         panel.setContentSize(NSSize(width:petSize.width+windowPad*2,height:petSize.height+windowPad*2))
         goose.setFrameSize(petSize);goose.setFrameOrigin(P(windowPad,windowPad))
         panel.setFrameOrigin(P(position.x-windowPad,position.y-windowPad))
@@ -1334,11 +1350,12 @@ final class GoosePanel: NSPanel {
             fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.v19-fixture")
             fixture.setSoundVolume(0.75);fixture.setHonkVolume(0.4);fixture.setSpeechVolume(0.25)
             fixture.setGooseColor(6);fixture.setSettingsTheme(2)
+            fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
             fixture.setGooseOutline(6);fixture.setGooseAntialias(0);fixture.setGooseRenderResolution(70)
             fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
             let saved=fixture.prefs
-            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
-            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil}
+            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil}
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
                 return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1
@@ -2098,6 +2115,7 @@ final class GoosePanel: NSPanel {
             ensure(GooseApp.clampSoundVolume(-1)==0 && GooseApp.clampSoundVolume(2)==1 && GooseApp.clampSoundVolume(0.42)==0.42 && GooseApp.clampSoundVolume(.nan)==1,"safe master sound volume bounds")
             ensure((0...5).map{GooseApp.migratedPlumageIndex($0,version:1)} == [0,1,2,3,5,0] && (0...5).map{GooseApp.migratedPlumageIndex($0,version:2)} == Array(0...5),"old black preserved and removed blue returns to white")
             ensure(GooseApp.migratedPlumageIndex(6,version:2)==6,"new Mandarin duck keeps independent palette index")
+            ensure(GooseBodyStyle.migrated(nil,legacy:0.70) == .young && GooseBodyStyle.migrated(nil,legacy:1) == .adult && GooseBodyStyle.migrated(nil,legacy:1.6) == .giant && GooseBodyStyle.migrated(5,legacy:1) == .rubber,"size migration preserves approximate scale and rigid toy selection")
             ensure(GooseApp.clampedOutline(-2)==0 && GooseApp.clampedOutline(40)==12,"outline clamps to 0–12 px")
             ensure(GooseApp.clampedAntialias(-1)==0 && GooseApp.clampedAntialias(12)==2,"antialias clamps to available levels")
             ensure(GooseApp.clampedRenderResolution(1)==50 && GooseApp.clampedRenderResolution(150)==100,"render resolution clamps to supported interval")
@@ -2105,7 +2123,9 @@ final class GoosePanel: NSPanel {
             ensure(mallardHead.y>mallardHead.x*2 && mallardRing.x>0.9 && mallardRing.y>0.9 && mallardBody.x>0.5,"mallard green head, white ring and gray-brown body")
             let canadaNeck=Goose3DView.plumageRGB(index:4,spine:8,side:0.5),canadaCheek=Goose3DView.plumageRGB(index:4,spine:11.23,side:0.45)
             ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==7,"Canada goose black neck and white cheeks")
-            ensure(GooseIdleMotion.fixtureChecks(),"five bounded rare idle bone animations")
+            ensure(GooseIdleMotion.fixtureChecks(),"five bounded idle bone animations")
+            ensure(GooseBodyStyle.tiny.tempo>1 && GooseBodyStyle.giant.tempo<1 && GooseBodyStyle.adult.tempo==1,"small and large geese have distinct animation tempos")
+            ensure(GooseApp.idleRoutineInterval(level:2)==45...120 && GooseApp.idleRoutineInterval(level:0).lowerBound>GooseApp.idleRoutineInterval(level:5).lowerBound,"idle routine frequency varies with temperament")
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")
             ensure(GooseConversationStore.fixtureChecks(),"legacy archive and image attachment roundtrip")
