@@ -378,6 +378,57 @@ struct GoosePalette {
         selectionInk: adaptive(0xFFF9E4, 0x25321A)
     )
 }
+/// Custom controls respond with a small springless press-scale. Unlike
+/// PlainButtonStyle, pressed content never becomes translucent. Disabled
+/// controls retain a separate, steady appearance.
+struct GooseScaleButtonStyle:ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    init() {}
+    static func scale(pressed:Bool,reduceMotion:Bool)->CGFloat {
+        pressed && !reduceMotion ? 0.96:1
+    }
+    func makeBody(configuration:Configuration)->some View {
+        configuration.label
+            .opacity(enabled ? 1:0.45)
+            .scaleEffect(Self.scale(pressed:configuration.isPressed,reduceMotion:reducedMotion))
+            .animation(reducedMotion ? nil:.easeOut(duration:0.12),value:configuration.isPressed)
+    }
+}
+/// The document fades only at its top; the narrow sidebar additionally
+/// fades its bottom edge when there are more navigation items below.
+private struct GooseTopScrollFade:ViewModifier {
+    var fadesBottom=false
+    @State private var amounts:CGSize=.zero
+    static let height:CGFloat=22
+    static func progress(offset:CGFloat)->CGFloat {max(0,min(1,offset/height))}
+    static func edges(offset:CGFloat,topInset:CGFloat,bottomInset:CGFloat,contentHeight:CGFloat,viewportHeight:CGFloat,bottom:Bool)->CGSize {
+        CGSize(width:progress(offset:offset+topInset),
+               height:bottom ? progress(offset:contentHeight+bottomInset-offset-viewportHeight):0)
+    }
+    func body(content:Content)->some View {
+        content
+            .onScrollGeometryChange(for:CGSize.self) {geometry in
+                Self.edges(offset:geometry.contentOffset.y,topInset:geometry.contentInsets.top,
+                    bottomInset:geometry.contentInsets.bottom,contentHeight:geometry.contentSize.height,
+                    viewportHeight:geometry.containerSize.height,bottom:fadesBottom)
+            } action:{_,new in amounts=new}
+            .mask {
+                VStack(spacing:0) {
+                    LinearGradient(colors:[.black.opacity(1-amounts.width),.black],startPoint:.top,endPoint:.bottom)
+                        .frame(height:Self.height)
+                    Rectangle().fill(.black)
+                    if fadesBottom {
+                        LinearGradient(colors:[.black,.black.opacity(1-amounts.height)],startPoint:.top,endPoint:.bottom)
+                            .frame(height:Self.height)
+                    }
+                }
+            }
+    }
+}
+private enum GooseSettingsLayout {
+    static let contentInset:CGFloat=27
+}
 private struct GooseIllustratedKey: EnvironmentKey {
     static let defaultValue=false
 }
@@ -801,7 +852,7 @@ private struct GooseChoice: View {
                     .padding(.horizontal, 5)
                     .background(active ? palette.sage : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 .accessibilityAddTraits(active ? [.isSelected] : [])
             }
         }
@@ -850,7 +901,7 @@ private struct GooseLevelSlider: View {
                             .padding(.vertical, 3)
                             .background(selected == index ? palette.lightSage : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GooseScaleButtonStyle())
                     .accessibilityAddTraits(selected == index ? [.isSelected] : [])
                 }
             }
@@ -876,7 +927,7 @@ private struct GooseLevelSlider: View {
                     header
                     if tab == .conversations,model.selectedConversationID != nil {
                         GooseConversationsView(model:model)
-                            .padding(.horizontal,27).padding(.top,6).padding(.bottom,20)
+                            .padding(.horizontal,GooseSettingsLayout.contentInset).padding(.top,6).padding(.bottom,20)
                             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
                     } else {
                     ScrollViewReader { proxy in
@@ -897,9 +948,10 @@ private struct GooseLevelSlider: View {
                                 case .about: about
                                 }
                             }
-                            .padding(.horizontal, 27).padding(.top, 6).padding(.bottom, 24)
+                            .padding(.horizontal, GooseSettingsLayout.contentInset).padding(.top, 6).padding(.bottom, 24)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
+                        .modifier(GooseTopScrollFade())
                         .id(tab.rawValue + (tab == .conversations ? (model.selectedConversationID?.uuidString ?? "list") : ""))
                         .scrollIndicators(.visible)
                         .task(id: model.observationNavigationRequest) {
@@ -973,7 +1025,7 @@ private struct GooseLevelSlider: View {
                     .contentShape(Circle())
                     .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 .help("Нажми на гуся — он крякнет")
                 .accessibilityLabel("Крякнуть гусём")
                 Text("Yet Another Goose")
@@ -1006,7 +1058,7 @@ private struct GooseLevelSlider: View {
                 .background(palette.coinWash,in:RoundedRectangle(cornerRadius:11))
                 .overlay{if illustrated {RoundedRectangle(cornerRadius:11).strokeBorder(palette.coinStroke,lineWidth:1)}}
 
-            }.buttonStyle(.plain)
+            }.buttonStyle(GooseScaleButtonStyle())
              .accessibilityLabel("Баланс: \(model.state.coinBalance) QuackCoin")
              .accessibilityHint("Открыть магазин")
             }
@@ -1045,11 +1097,12 @@ private struct GooseLevelSlider: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(GooseScaleButtonStyle())
                         .accessibilityAddTraits(tab == item ? [.isSelected] : [])
                     }
                 }
             }
+            .modifier(GooseTopScrollFade(fadesBottom:true))
             .scrollBounceBehavior(.basedOnSize)
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
@@ -1075,7 +1128,7 @@ private struct GooseLevelSlider: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 Text("Версия "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"))
                     .font(.system(size:10,weight:.medium))
                     .foregroundStyle(palette.muted)
@@ -1097,7 +1150,7 @@ private struct GooseLevelSlider: View {
             if illustrated {GoosePaper(color:palette.sidebar,radius:18,stitched:true)}
             else {UnevenRoundedRectangle(topLeadingRadius:0,bottomLeadingRadius:0,bottomTrailingRadius:21,topTrailingRadius:21).fill(palette.sidebar)}
         }
-        .padding(.leading,illustrated ? 10:0)
+        .padding(.leading,illustrated ? GooseSettingsLayout.contentInset:0)
         // The real settings window uses a transparent full-size title bar.
         // Leave the native traffic lights in the canvas, above the green panel.
         .padding(.top,30)
@@ -1124,33 +1177,62 @@ private struct GooseLevelSlider: View {
         }
     }
 
-    @ViewBuilder private var about: some View {
-        GooseSettingsCard("АВТОР", icon: "person.crop.circle") {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Vlad Gorokhov · FoXonWave")
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                Text("Я разрабатываю приложения для Mac и смартфонов, проектирую интерфейсы и экспериментирую с языковыми моделями. В свободное время играю в JRPG.")
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 16) {
-                    Link("foxonwave.dev", destination: URL(string: "https://foxonwave.dev/")!)
-                    Link("GitHub", destination: URL(string: "https://github.com/FoXonWave")!)
-                    Link("Telegram", destination: URL(string: "https://t.me/foxonwave")!)
-                    Link("X", destination: URL(string: "https://x.com/foxonwave")!)
+    private func resourceLink(_ title:String,detail:String,icon:String,url:String,primary:Bool=false)->some View {
+        Link(destination:URL(string:url)!) {
+            HStack(spacing:11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius:10).fill(primary ? palette.lightSage : palette.coinWash)
+                    if illustrated {GooseStoryIcon(symbol:icon,size:22)}
+                    else {Image(systemName:icon).font(.system(size:20,weight:.semibold)).foregroundStyle(palette.sage)}
+                }.frame(width:44,height:44)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(title).font(.system(size:13,weight:.semibold)).foregroundStyle(palette.ink).lineLimit(1)
+                    Text(detail).font(.system(size:11,weight:.medium)).foregroundStyle(palette.muted)
+                        .lineLimit(1).minimumScaleFactor(0.8)
                 }
-                .foregroundStyle(palette.sage)
+                Spacer(minLength:2)
+                Image(systemName:"arrow.up.right").font(.system(size:10,weight:.semibold))
+                    .foregroundStyle(palette.sage)
             }
+            .padding(10).frame(maxWidth:.infinity,alignment:.leading)
+            .background(primary ? palette.lightSage.opacity(0.40):palette.pale,in:RoundedRectangle(cornerRadius:12))
+            .overlay {if illustrated {RoundedRectangle(cornerRadius:12).strokeBorder(palette.stroke.opacity(0.66),lineWidth:0.8)}}
+            .contentShape(RoundedRectangle(cornerRadius:12))
         }
-        GooseSettingsCard("ПОДДЕРЖКА", icon: "heart") {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Спасибо, что поселили гуся на своём Mac! Если он поднимает вам настроение, вы можете поддержать разработку или предложить идею на GitHub.")
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 16) {
-                    Link("Поддержать проект", destination: URL(string: "https://foxonwave.dev/#support")!)
-                        .buttonStyle(.bordered)
-                    Link("Предложить идею", destination: URL(string: "https://github.com/FoXonWave/Yet-Another-Goose/issues")!)
-                        .foregroundStyle(palette.sage)
+        .buttonStyle(GooseScaleButtonStyle())
+        .accessibilityLabel(title+", "+detail)
+        .accessibilityHint("Открыть в браузере")
+    }
+
+    @ViewBuilder private var about: some View {
+        GooseSettingsCard("АВТОР", icon:"person.crop.circle") {
+            VStack(alignment:.leading,spacing:12) {
+                Text("Vlad Gorokhov · FoXonWave")
+                    .font(.system(size:21,weight:.semibold,design:illustrated ? .serif:.rounded))
+                    .foregroundStyle(palette.ink)
+                Text("Больше десяти лет профессионально занимаюсь разработкой программного обеспечения. В свободное время создаю небольшие проекты из любопытства и ради удовольствия. Хочется, чтобы они приносили радость не только мне, но и другим. Yet Another Goose — один из таких проектов.")
+                    .font(.system(size:13)).foregroundStyle(palette.ink)
+                    .lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+                GooseSeparator()
+                Text("Где меня найти").font(.system(size:13,weight:.semibold)).foregroundStyle(palette.muted)
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:180),spacing:10)],spacing:10) {
+                    resourceLink("Личный сайт",detail:"foxonwave.dev",icon:"globe",url:"https://foxonwave.dev/")
+                    resourceLink("GitHub",detail:"FoXonWave · проекты",icon:"chevron.left.forwardslash.chevron.right",url:"https://github.com/FoXonWave")
+                    resourceLink("Telegram",detail:"@foxonwave",icon:"paperplane.fill",url:"https://t.me/foxonwave")
+                    resourceLink("X",detail:"@foxonwave",icon:"at",url:"https://x.com/foxonwave")
                 }
-            }
+            }.padding(.vertical,4)
+        }
+        GooseSettingsCard("ПОДДЕРЖКА",icon:"heart") {
+            VStack(alignment:.leading,spacing:12) {
+                Text("Спасибо, что поселили гуся на своём Mac! Если он поднимает вам настроение, вы можете поддержать разработку или предложить идею на GitHub.")
+                    .font(.system(size:13)).foregroundStyle(palette.ink)
+                    .fixedSize(horizontal:false,vertical:true)
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:200),spacing:10)],spacing:10) {
+                    resourceLink("Поддержать проект",detail:"foxonwave.dev",icon:"heart.fill",url:"https://foxonwave.dev/#support",primary:true)
+                    resourceLink("Предложить идею",detail:"GitHub Issues",icon:"lightbulb.fill",url:"https://github.com/FoXonWave/Yet-Another-Goose/issues")
+                }
+            }.padding(.vertical,4)
         }
     }
 
@@ -1186,7 +1268,7 @@ private struct GooseLevelSlider: View {
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(palette.lightSage.opacity(0.72), in: RoundedRectangle(cornerRadius: 7))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GooseScaleButtonStyle())
             .accessibilityHint("Открыть список действий")
             Spacer(minLength: 5)
             Button {
@@ -1201,7 +1283,7 @@ private struct GooseLevelSlider: View {
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(palette.orangeWash, in: RoundedRectangle(cornerRadius: 7))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GooseScaleButtonStyle())
             .accessibilityLabel("Выйти из приложения")
             .accessibilityHint("Полностью закрыть гуся")
         }
@@ -1284,7 +1366,7 @@ private struct GooseLevelSlider: View {
                         .frame(maxWidth:.infinity).padding(.vertical,10)
                         .background(active ? palette.lightSage:palette.pale,in:RoundedRectangle(cornerRadius:11))
                         .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:active ? 1.5:(illustrated ? 0.8:0))}
-                    }.buttonStyle(.plain).accessibilityLabel(pattern.title).accessibilityAddTraits(active ? [.isSelected]:[])
+                    }.buttonStyle(GooseScaleButtonStyle()).accessibilityLabel(pattern.title).accessibilityAddTraits(active ? [.isSelected]:[])
                 }
             }
             if let pattern=RubberPattern(rawValue:model.state.rubberPattern),pattern.colorCount>0 {
@@ -1335,7 +1417,7 @@ private struct GooseLevelSlider: View {
             .frame(maxWidth:.infinity).padding(.vertical,illustrated ? 7:9)
             .background(selected ? palette.lightSage:palette.pale,in:RoundedRectangle(cornerRadius:11))
             .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:selected ? 1.5:(illustrated ? 0.8:0))}
-        }.buttonStyle(.plain).accessibilityLabel(style.title).accessibilityAddTraits(selected ? [.isSelected]:[])
+        }.buttonStyle(GooseScaleButtonStyle()).accessibilityLabel(style.title).accessibilityAddTraits(selected ? [.isSelected]:[])
     }
     @ViewBuilder private func coinIcon(size:CGFloat)->some View {
         if let url=Bundle.main.url(forResource:"QuackCoin",withExtension:"png"),let art=NSImage(contentsOf:url) {
@@ -1413,7 +1495,7 @@ private struct GooseLevelSlider: View {
                     Label("В магазин",systemImage:"bag.fill").font(.system(size:12,weight:.semibold))
                         .foregroundStyle(palette.selectionInk).padding(.horizontal,12).padding(.vertical,9)
                         .background(palette.sage,in:RoundedRectangle(cornerRadius:9))
-                }.buttonStyle(.plain)
+                }.buttonStyle(GooseScaleButtonStyle())
             }.padding(.vertical,5)
             trialNotice
             HStack(spacing:8) {
@@ -1448,7 +1530,7 @@ private struct GooseLevelSlider: View {
                         .frame(maxWidth:.infinity).padding(.vertical,7)
                         .background(rarityBackground(hat,active:active),in:RoundedRectangle(cornerRadius:11))
                         .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(rarityBorder(hat,active:active),lineWidth:active ? 2:1)}
-                    }.buttonStyle(.plain).accessibilityAddTraits(active ? [.isSelected]:[])
+                    }.buttonStyle(GooseScaleButtonStyle()).accessibilityAddTraits(active ? [.isSelected]:[])
                 }
             }.padding(.top,7)
         }
@@ -1521,7 +1603,7 @@ private struct GooseLevelSlider: View {
                 }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
                     .background(palette.card,in:RoundedRectangle(cornerRadius:16))
                     .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(palette.coinStroke,lineWidth:1.5)}
-            }.buttonStyle(.plain).accessibilityLabel("Открыть кряк-автомат")
+            }.buttonStyle(GooseScaleButtonStyle()).accessibilityLabel("Открыть кряк-автомат")
             }
             trialNotice
             GooseSettingsCard("ШАПКИ",icon:"theatermasks.fill") {
@@ -1657,13 +1739,13 @@ private struct GooseLevelSlider: View {
                 .foregroundStyle(primary ? palette.selectionInk:palette.sage)
                 .background(primary ? palette.sage:palette.card,in:RoundedRectangle(cornerRadius:7))
 
-        }.buttonStyle(.plain)
+        }.buttonStyle(GooseScaleButtonStyle())
     }
     @ViewBuilder private func appearanceColorChoices(rubber:Bool)->some View {
         Text(rubber ? "Выбери цвет своей уточки. Жёлтый — классика.":"Выбери новый наряд для гуся. Белый — классика.")
             .font(.system(size: 12)).foregroundStyle(palette.muted)
             .padding(.top, 4).padding(.bottom, illustrated ? 7:12)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: illustrated && !rubber ? 92:98), spacing: 8)], spacing: 8) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: illustrated && !rubber ? 102:98), spacing: 8)], spacing: 8) {
             ForEach(plumageOptions.indices, id: \.self) { index in
                 let item = plumageOptions[index]
                 let custom=rubber && index==Goose3DView.rubberColors.count
@@ -1703,7 +1785,7 @@ private struct GooseLevelSlider: View {
                     .overlay { RoundedRectangle(cornerRadius: 11)
                         .strokeBorder(active ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:active ? 1.5:(illustrated ? 0.8:0)) }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 .accessibilityLabel(item.name)
                 .accessibilityAddTraits(active ? [.isSelected] : [])
             }
@@ -1745,7 +1827,7 @@ private struct GooseLevelSlider: View {
                         .font(.system(size: 15, weight: .semibold))
                     Text("Меняются рост, голова, шея и объём тела, а не только масштаб.")
                         .font(.system(size: 12)).foregroundStyle(palette.muted).padding(.bottom,8)
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:illustrated ? 90:110),spacing:8)],spacing:8) {
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:illustrated ? 88:110),spacing:8)],spacing:8) {
                         ForEach(GooseBodyStyle.livingPresets,id:\.rawValue) { style in
                             bodyStyleCard(style)
                         }
@@ -1785,7 +1867,7 @@ private struct GooseLevelSlider: View {
             .padding(9).frame(maxWidth:.infinity,alignment:.leading)
             .background(selected ? palette.lightSage:palette.pale,in:RoundedRectangle(cornerRadius:11))
             .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? palette.sage:(illustrated ? palette.stroke.opacity(0.75):Color.clear),lineWidth:selected ? 1.5:(illustrated ? 0.8:0))}
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? [.isSelected]:[])
+        }.buttonStyle(GooseScaleButtonStyle()).accessibilityAddTraits(selected ? [.isSelected]:[])
     }
 
     private var rubberSizeSlider:some View {
@@ -2180,7 +2262,7 @@ private struct GooseLevelSlider: View {
                             .foregroundStyle(palette.orange)
                             .padding(.bottom, 10)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GooseScaleButtonStyle())
                 } else {
                     toggle("Наблюдение", "Обычный запуск — вручную. После встроенного обновления прежний режим восстановится, если macOS сохранила доступ.", model.toggle(\.observing) { $0.toggleObserve() })
                 }
@@ -2203,7 +2285,7 @@ private struct GooseLevelSlider: View {
                     .foregroundStyle(palette.sage)
                     .padding(.vertical, 8)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 if !model.state.status.isEmpty {
                     GooseSeparator().padding(.top, 6)
                     Text(model.state.status)
@@ -2225,7 +2307,7 @@ private struct GooseLevelSlider: View {
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.sage)
                         .padding(.vertical, 7)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
             }
         }
     }
@@ -2266,7 +2348,7 @@ private struct GooseLevelSlider: View {
                 if model.roleDirty {
                     Button("Отменить") { model.discardRoleEdits() }
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.muted).buttonStyle(.plain)
+                        .foregroundStyle(palette.muted).buttonStyle(GooseScaleButtonStyle())
                 }
                 Button {
                     model.saveRole()
@@ -2277,7 +2359,7 @@ private struct GooseLevelSlider: View {
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(palette.sage, in: RoundedRectangle(cornerRadius: 9))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 .disabled(!model.roleDirty)
                 .opacity(model.roleDirty ? 1 : 0.44)
             }
@@ -2461,7 +2543,7 @@ private struct GooseLevelSlider: View {
                             Label("Очистить", systemImage: "xmark.circle")
                                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.sage)
                         }
-                        .buttonStyle(.plain).disabled(model.state.queued.isEmpty)
+                        .buttonStyle(GooseScaleButtonStyle()).disabled(model.state.queued.isEmpty)
                     }
                     .padding(.vertical, 8)
                     if model.state.queued.isEmpty {
@@ -2503,7 +2585,7 @@ private struct GooseLevelSlider: View {
                             Label("Очистить историю", systemImage: "trash")
                                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.orange)
                         }
-                        .buttonStyle(.plain).disabled(model.state.history.isEmpty)
+                        .buttonStyle(GooseScaleButtonStyle()).disabled(model.state.history.isEmpty)
                     }
                     .padding(.vertical, 8)
                     Text("На время сеанса. Без снимков, названий окон и исходного текста. Только общие темы, запросы и результаты.")
@@ -2680,7 +2762,7 @@ private struct GooseLevelSlider: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.sage)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 .disabled(ui.choosing)
             }
             if let error = ui.error {
@@ -3215,7 +3297,7 @@ private struct GooseLevelSlider: View {
                 .padding(.horizontal, 7).padding(.vertical, 8)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GooseScaleButtonStyle())
             .accessibilityAddTraits(selected ? [.isSelected] : [])
             .accessibilityHint("Выбрать провайдера ручных бесед")
             .disabled(busy)
@@ -3227,7 +3309,7 @@ private struct GooseLevelSlider: View {
                         .frame(width: 30, height: 30)
                         .background(palette.pale, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain).disabled(busy)
+                .buttonStyle(GooseScaleButtonStyle()).disabled(busy)
                 .accessibilityLabel("Изменить " + entry.name)
                 .padding(.trailing, 6)
             }
@@ -3264,7 +3346,7 @@ private struct GooseLevelSlider: View {
             .frame(maxWidth: .infinity)
             .background(palette.pale, in: RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain).disabled(busy)
+        .buttonStyle(GooseScaleButtonStyle()).disabled(busy)
     }
 
     private var localCard: some View {
@@ -3339,7 +3421,7 @@ private struct GooseLevelSlider: View {
                     .foregroundStyle(palette.sage)
                     .padding(.vertical, 8)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GooseScaleButtonStyle())
             Text("Вход выполняется через официальный поток авторизации, если он доступен для приложения. Доступные модели и лимиты зависят от аккаунта; ручные беседы отправляются выбранному провайдеру.")
                 .font(.system(size: 10)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3459,7 +3541,7 @@ private struct GooseLevelSlider: View {
                         Label("Удалить", systemImage: "trash")
                             .font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.orange)
                     }
-                    .buttonStyle(.plain).disabled(busy)
+                    .buttonStyle(GooseScaleButtonStyle()).disabled(busy)
                 }
             }
             .padding(.vertical, 6)
@@ -3489,7 +3571,7 @@ private struct GooseLevelSlider: View {
                 .background(primary ? palette.sage : palette.pale, in: RoundedRectangle(cornerRadius: 8))
                 .lineLimit(1)
         }
-        .buttonStyle(.plain).disabled(busy)
+        .buttonStyle(GooseScaleButtonStyle()).disabled(busy)
     }
 
     private func statusPill(_ title: String, good: Bool) -> some View {
@@ -3566,7 +3648,7 @@ private struct GooseLevelSlider: View {
                     Label("Удалить все", systemImage: "trash")
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.orange)
                 }
-                .buttonStyle(.plain).disabled(store.conversations.isEmpty)
+                .buttonStyle(GooseScaleButtonStyle()).disabled(store.conversations.isEmpty)
             }
             .padding(.vertical, 8)
             Text("Сохраняются только сообщения и изображения из диалога с гусём. Данные наблюдения за экраном сюда не попадают.")
@@ -3621,7 +3703,7 @@ private struct GooseLevelSlider: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GooseScaleButtonStyle())
         .accessibilityHint("Открыть сохранённую беседу")
     }
 
@@ -3633,14 +3715,14 @@ private struct GooseLevelSlider: View {
                 } label: {
                     Label("Все беседы", systemImage: "chevron.left")
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.sage)
-                }.buttonStyle(.plain)
+                }.buttonStyle(GooseScaleButtonStyle())
                 Spacer()
                 Button {
                     confirmDelete(conversation)
                 } label: {
                     Label("Удалить беседу", systemImage: "trash")
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.orange)
-                }.buttonStyle(.plain)
+                }.buttonStyle(GooseScaleButtonStyle())
             }
             GooseSettingsCard {
                 Text(conversation.title.isEmpty ? "Беседа с гусём" : conversation.title)
@@ -3673,6 +3755,7 @@ private struct GooseLevelSlider: View {
                     .padding(.horizontal,4).padding(.vertical,4)
                     .frame(maxWidth:.infinity,alignment:.leading)
                 }
+                .modifier(GooseTopScrollFade())
                 .scrollIndicators(.visible)
                 .frame(maxHeight:.infinity)
                 .onAppear{proxy.scrollTo("archive-chat-bottom",anchor:.bottom)}
@@ -3727,16 +3810,16 @@ private struct GooseLevelSlider: View {
                         .frame(maxWidth: 345, maxHeight: 220, alignment: .leading)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GooseScaleButtonStyle())
                 .accessibilityLabel("Открыть прикреплённое изображение")
                 HStack(spacing: 14) {
                     Button { GooseChatImage.open(data) } label: {
                         Label("Открыть", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(GooseScaleButtonStyle())
                         .accessibilityLabel("Открыть изображение")
                     Button { GooseChatImage.save(data) } label: {
                         Label("Сохранить PNG", systemImage: "square.and.arrow.down")
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(GooseScaleButtonStyle())
                         .accessibilityLabel("Сохранить изображение PNG")
                 }
                 .font(.system(size: 11, weight: .semibold))
@@ -3805,7 +3888,7 @@ private struct GooseLevelSlider: View {
                     VStack(alignment:.leading,spacing:5) {
                         Text(notice.text).font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
                         if chat.showProviderSettings {
-                            Button("Настройки модели",action:openProviders).buttonStyle(.plain)
+                            Button("Настройки модели",action:openProviders).buttonStyle(GooseScaleButtonStyle())
                                 .font(.system(size:11,weight:.semibold)).foregroundStyle(palette.sage)
                         }
                         if chat.showChatGPTUsage {Button("Открыть ChatGPT"){chat.openChatGPTUsage()}.buttonStyle(.borderless)}
@@ -4109,6 +4192,52 @@ private struct GooseLevelSlider: View {
     }
     /// Same real settings view for both skins, including compact geometry.
     /// The switch uses the production binding and must preserve every other setting.
+    static func renderPolish(app:GooseApp)->Bool {
+        guard GooseTopScrollFade.progress(offset:-5)==0,GooseTopScrollFade.progress(offset:0)==0,
+              GooseTopScrollFade.progress(offset:11)==0.5,GooseTopScrollFade.progress(offset:40)==1,
+              GooseTopScrollFade.edges(offset:0,topInset:0,bottomInset:0,contentHeight:500,viewportHeight:300,bottom:true)==CGSize(width:0,height:1),
+              GooseTopScrollFade.edges(offset:200,topInset:0,bottomInset:0,contentHeight:500,viewportHeight:300,bottom:true)==CGSize(width:1,height:0),
+              GooseTopScrollFade.edges(offset:100,topInset:0,bottomInset:0,contentHeight:500,viewportHeight:300,bottom:false)==CGSize(width:1,height:0),
+              GooseTopScrollFade.edges(offset:0,topInset:0,bottomInset:0,contentHeight:200,viewportHeight:300,bottom:true)==CGSize.zero,
+              GooseScaleButtonStyle.scale(pressed:true,reduceMotion:false)<1,
+              GooseScaleButtonStyle.scale(pressed:false,reduceMotion:false)==1,
+              GooseScaleButtonStyle.scale(pressed:true,reduceMotion:true)==1 else{return false}
+        let skin=app.settingsIllustrated,theme=app.settingsTheme
+        defer{app.setSettingsIllustrated(skin);app.settingsTheme=theme}
+        app.setSettingsIllustrated(true);app.settingsTheme=1
+        let model=GooseSettingsModel(app);model.tab = .general
+        let w=GooseSettingsController.makeWindow(model:model,frame:NSRect(x:0,y:0,width:1100,height:850))
+        defer{w.close()}
+        guard let content=w.contentView,let frame=content.superview else{return false}
+        frame.layoutSubtreeIfNeeded();frame.displayIfNeeded()
+        func findScrolls(_ view:NSView)->[NSScrollView] {
+            (view as? NSScrollView).map{[$0]} ?? view.subviews.flatMap(findScrolls)
+        }
+        let candidates=findScrolls(content)
+        guard let scroll=candidates.max(by:{$0.frame.width < $1.frame.width}),
+              scroll.frame.width>300,let doc=scroll.documentView,
+              doc.bounds.height>scroll.contentView.bounds.height+100 else {
+            print("POLISH_SCROLL_MISSING: \(candidates.map{ $0.frame.size })")
+            return false
+        }
+        let clip=scroll.contentView,oldOrigin=clip.bounds.origin
+        let positive=doc.isFlipped ? CGFloat(155):CGFloat(-155)
+        clip.scroll(to:CGPoint(x:oldOrigin.x,y:oldOrigin.y+positive))
+        scroll.reflectScrolledClipView(clip)
+        RunLoop.main.run(until:Date().addingTimeInterval(0.25))
+        frame.layoutSubtreeIfNeeded();frame.displayIfNeeded()
+        let traveled=abs(clip.bounds.origin.y-oldOrigin.y)
+        guard traveled>100,let bitmap=frame.bitmapImageRepForCachingDisplay(in:frame.bounds) else {
+            print("POLISH_SCROLL_FAILED: traveled=\(traveled)")
+            return false
+        }
+        frame.cacheDisplay(in:frame.bounds,to:bitmap)
+        guard let png=bitmap.representation(using:.png,properties:[:]),png.count>5000,
+              (try? png.write(to:URL(fileURLWithPath:"/tmp/goose-polish-scrolled.png"))) != nil else{return false}
+        print("SETTINGS_POLISH_OK: native scroll=\(traveled) pt, scale and fade verified")
+        return true
+    }
+
     static func renderWindowChrome(app:GooseApp)->Bool {
         let original=app.settingsIllustrated,originalTheme=app.settingsTheme
         defer {app.setSettingsIllustrated(original);app.settingsTheme=originalTheme}

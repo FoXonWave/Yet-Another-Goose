@@ -292,7 +292,7 @@ private struct GooseRadialView: View {
                         Text("Ещё ···").font(.system(size:12,weight:.medium,design:.rounded))
                             .foregroundStyle(ink).padding(.horizontal,15).padding(.vertical,7)
                             .background(cream,in:Capsule())
-                    }.buttonStyle(.plain).position(x:center.x,y:center.y+87)
+                    }.buttonStyle(GooseScaleButtonStyle()).position(x:center.x,y:center.y+87)
                 }
             } else {
                 ForEach(Array(subItems.enumerated()),id:\.offset) { index,entry in
@@ -336,7 +336,7 @@ private struct GooseRadialView: View {
                     .contentShape(Circle())
             }
         }
-        .buttonStyle(.plain).help(page == .main ? "Закрыть":"Назад")
+        .buttonStyle(GooseScaleButtonStyle()).help(page == .main ? "Закрыть":"Назад")
         .accessibilityLabel(page == .main ? "Закрыть меню":"Назад в меню")
     }
     private func capsule(_ item:RadialItem,width:CGFloat?=nil,height:CGFloat?=nil)->some View {
@@ -388,9 +388,8 @@ private struct GooseRadialPill: View {
                 .contentShape(Capsule())
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GooseScaleButtonStyle())
         .disabled(!item.enabled)
-        .opacity(item.enabled ? 1:0.45)
         .scaleEffect(hovered && item.enabled ? 1.035:1)
         .animation(.easeOut(duration:0.12),value:hovered)
         .onHover {hover.hovered=$0}
