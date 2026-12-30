@@ -12,8 +12,8 @@ A little chaos, a lot of personality. Yet Another Goose is an interactive 3D des
 
 - **A living desktop companion.** A fully rigged 3D goose walks, runs, looks at your cursor, sleeps, dances and leaves fading footprints. It can wander above or below windows, and you can pick it up and move it.
 - **A little mischief.** The goose honks, steals your cursor and occasionally races off-screen to bring back a meme, GIF, joke or piece of advice. Its discoveries appear in movable native macOS windows.
-- **Chat and create.** Double-click to start a conversation, ask follow-up questions or request a drawing through Apple's Image Playground. Saved conversations include formatted code blocks, copy controls and Markdown previews.
-- **Give it a personality.** Customize activity, sass, attentiveness, content frequency, plumage, size and sound. Choose from seven plumage options, including mallard, Canada goose and Mandarin duck patterns, and light, dark or system appearance. Tune the white sticker outline, antialiasing and rendering resolution independently of the goose’s on-screen size.
+- **Chat and create.** Double-click to start a conversation, ask follow-up questions or request a drawing through Apple's Image Playground. Saved conversations can be continued directly in Settings and include formatted code blocks, copy controls and Markdown previews.
+- **Give it a personality.** Customize activity, sass, attentiveness, content frequency, plumage, size and sound. Choose from seven plumage options, including mallard, Canada goose and Mandarin duck patterns, and light, dark or system appearance. Pick from five named body sizes and proportions or a rigid rubber duck. Tune the rounded white sticker outline, antialiasing and rendering resolution independently of its on-screen size.
 - **Context-aware fun.** Optionally let the goose look at your active window or screen for relevant jokes, memes, GIFs and advice. Without permission, it still entertains you with random antics.
 
 ## Install

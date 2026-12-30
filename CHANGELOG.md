@@ -5,14 +5,18 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 ## Unreleased
 
 ### Added
-- A seventh plumage option inspired by the Mandarin duck, with distinctive model details.
-- A configurable white, sticker-style outline around the goose (0–12 px).
+- A seventh plumage option inspired by the Mandarin duck, with curved, layered feathers, detailed plumage and a shorter neck.
+- A configurable white, rounded sticker-style outline around the goose (0–12 px).
+- Five named size and body proportion presets, from a tiny duckling to a plump goose, with size-specific animation tempo, plus a separate rigid rubber duck.
+- Continue saved chats directly from the conversation history in Settings, with a shared, consent-aware provider flow.
 - Adjustable rendering antialiasing and percentage-based render resolution.
 - Visible download and installation progress during an approved update.
 - An About section and menu action with links to the author, website, support and project issues.
 - A clickable FoXonWave credit in Settings.
 
 ### Changed
+- Ambient thinking is animation-only; textual progress appears in chat.
+- Idle animations happen more often and include a short post-nap wake-up routine.
 - The README now focuses on installation, features, controls and privacy in English.
 - Release documentation and the changelog are maintained in English.
 - The author's name uses its Latin spelling, Vlad Gorokhov.
