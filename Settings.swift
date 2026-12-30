@@ -552,9 +552,17 @@ private struct GooseRibbon: View {
 private struct GooseSprig:View {
     var flipped=false
     var variant:Int=0
+    // Fresh arrangement on each launch, stable for every card during the
+    // session (a settings timer tick never rerolls the ornament).
+    private static let decorationSeed=UInt64.random(in:1...UInt64.max)
     static func variant(for title:String)->Int {
-        let hash=title.utf8.reduce(UInt64(2166136261)){($0 ^ UInt64($1)) &* 16777619}
-        return Int((hash ^ (hash >> 32)) % 6)
+        let hash=title.utf8.reduce(decorationSeed){($0 ^ UInt64($1)) &* 16777619}
+        return Int((hash ^ (hash >> 32)) % 5)
+    }
+    static func variantFixture()->Bool {
+        let names=(0..<100).map{"section-\($0)"}
+        let first=names.map(variant(for:))
+        return first==names.map(variant(for:)) && Set(first)==Set(0..<5)
     }
     var body:some View {
         Canvas {ctx,size in
@@ -604,7 +612,7 @@ private struct GooseSprig:View {
             let green=Color(red:0.58,green:0.66,blue:0.28)
             let olive=Color(red:0.67,green:0.67,blue:0.30)
             let unit=min(w,h)
-            switch variant%6 {
+            switch variant%5 {
             case 1:
                 branch(point(0.10,0.83),point(0.77,0.18),point(0.58,0.76),count:4,spread:unit*0.22,leafTint:olive)
                 flower(point(0.47,0.28),unit*0.10,Color(red:0.92,green:0.68,blue:0.46))
@@ -622,9 +630,6 @@ private struct GooseSprig:View {
             case 4:
                 branch(point(0.12,0.83),point(0.82,0.24),point(0.50,0.76),count:8,spread:unit*0.18,leafTint:green)
                 flower(point(0.45,0.26),unit*0.07,Color(red:0.95,green:0.83,blue:0.40))
-            case 5:
-                branch(point(0.10,0.80),point(0.85,0.20),point(0.53,0.84),count:5,spread:unit*0.28,leafTint:olive)
-                flower(point(0.65,0.40),unit*0.12,Color(red:0.91,green:0.58,blue:0.44))
             default:
                 branch(point(0.10,0.85),point(0.80,0.17),point(0.56,0.77),count:6,spread:unit*0.28,leafTint:green)
             }
@@ -4086,6 +4091,7 @@ private struct GooseLevelSlider: View {
     /// Same real settings view for both skins, including compact geometry.
     /// The switch uses the production binding and must preserve every other setting.
     static func renderStyleVariants(app:GooseApp)->Bool {
+        guard GooseSprig.variantFixture() else{return false}
         let original=app.settingsIllustrated,theme=app.settingsTheme
         defer{app.setSettingsIllustrated(original);app.settingsTheme=theme}
         let model=GooseSettingsModel(app)
