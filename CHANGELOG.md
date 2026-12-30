@@ -1,0 +1,99 @@
+# Changelog
+
+Notable changes to Yet Another Goose. Upcoming changes are listed under **Unreleased** until a release is published.
+
+## Unreleased
+
+### Added
+- A seventh plumage option inspired by the Mandarin duck, with distinctive model details.
+- A configurable white, sticker-style outline around the goose (0–12 px).
+- Adjustable rendering antialiasing and percentage-based render resolution.
+- Visible download and installation progress during an approved update.
+- An About section and menu action with links to the author, website, support and project issues.
+- A clickable FoXonWave credit in Settings.
+
+### Changed
+- The README now focuses on installation, features, controls and privacy in English.
+- Release documentation and the changelog are maintained in English.
+- The author's name uses its Latin spelling, Vlad Gorokhov.
+
+## 0.20.0
+
+- Refined the six plumage options: white, light gray, yellow, mallard, Canada goose and black with white eyes.
+- Added bone-bound patterned plumage, distinct bill and foot materials, and actual model thumbnails.
+- Added a one-time, short-lived continuation of explicitly enabled local observation after an accepted in-app update, subject to macOS permission verification. Ordinary launches still leave observation off.
+- Added optional Developer ID Application signing for builds. Ad-hoc signing may invalidate Screen Recording permission between versions.
+
+## 0.19.0
+
+- Replaced the goose's calls with four variations of the owner-provided sound recording; separated master, honk and speech volume.
+- Added the Appearance section, six colors, size, footprints and system/light/dark themes.
+- Added five rare skeletal idle animations: breakdance, stretch, waltz, hops and preening.
+- Improved burrowing and emergence animations.
+- Added separate content priorities for jokes, memes, GIFs and advice in personality-driven mode; manual frequency settings remain independent.
+- Updated the greeting and introduced occasional settings tips.
+
+## 0.18.0
+
+- Improved local contextual recognition using Vision image classification and OCR together, including cats, dogs, birds, rabbits, wild animals, astronomy, cars, sports and gardening.
+- Grounded jokes, tips and media in the recognized subject, with topical text fallback instead of unrelated images.
+- Kept external searches limited to approved general terms.
+
+## 0.17.0
+
+- Opened Image Playground in a standalone, cancellable native window, with system appearance and available external styles managed by Apple.
+- Added two CC0 goose recordings (superseded in 0.19.0).
+- Added automatic model discovery, model selection and explicit connection tests for Ollama, LM Studio and compatible servers.
+- Added code syntax highlighting, copying and Markdown preview/source toggles in chat and conversation history.
+
+## 0.16.0
+
+- Refined dialogue bubbles with two dots pointing toward the beak and enlarged the Settings window.
+- Improved ChatGPT streaming-response compatibility and privacy-safe error diagnostics.
+- Added permission continuation after a required initial Screen Recording restart.
+- Added a separately consented choice of contextual AI provider, limited to approved topic labels and tags. Default context recognition and generation remain local.
+
+## 0.15.0
+
+- Added ChatGPT subscription sign-in using the official OAuth flow, plus Ollama, LM Studio and OpenAI-compatible providers for explicitly initiated conversations.
+- Added provider configuration, model selection, and local credential storage; manual remote conversations require a provider-specific choice.
+- Improved active-window observation by ignoring the goose's own windows.
+- Added content priority selection, separated Personality and Sound settings, volume control and a random-only advice option.
+
+## 0.14.0
+
+- Removed Apple Private Cloud Compute and obsolete cloud model preferences; retained Apple Intelligence on-device processing, Image Playground, personas and saved conversations.
+
+## 0.13.0
+
+- Clarified that the persona field describes the goose, not its owner.
+- Simplified conversation bubbles and added idle dance, thinking and talking animations.
+- Added a compact drawing canvas leading to the official Image Playground interface.
+- Reorganized Settings and added observation status indicators and creator credit.
+
+## 0.12.0
+
+- Added model routing and Apple Intelligence mode settings (cloud mode later removed in 0.14.0).
+- Added Image Playground conversation attachments and saved images.
+- Displayed actual processing stages and elapsed time.
+- Added a Settings action to quit the app.
+
+## 0.11.0
+
+- Added anchored conversations above the goose and local, deletable conversation history.
+- Added configurable activity and attentiveness levels.
+- Added separate timers and enable/disable controls for jokes, memes, GIFs and advice.
+
+## 0.10.0
+
+- Added six frequency levels and six sass levels.
+- Added separate random, contextual and mixed sources for automatic content and privacy-limited search history.
+- Added the radial right-click menu, double-click conversation and configurable persona.
+- Added signed GitHub release updates, skip-version controls and a verified DMG fallback.
+- Improved neck articulation, sleep pose and backward-walking footprints.
+
+## Earlier prototypes
+
+- **0.9:** Named the app Yet Another Goose, added a DMG installer, settings, priority-based action queue, consent for full-screen observation and diverse trending GIFs.
+- **0.8:** Added a real animated-model shadow, expanded gaze range, smoother cursor pursuit, contextual GIF action and 30-second to 5-minute naps.
+- **0.7:** Added skeletal body, neck and head animation, articulated legs, distance-based footsteps and independent head movement when lifted.
