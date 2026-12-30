@@ -18,10 +18,28 @@ enum GooseHat: Int, CaseIterable {
     var mountHeight:Float {
         switch self {
         case .halo:return 0.15
+        case .teemo,.wizard,.witch,.cowboy,.sombrero,.kasa,.pirate:return 0.135
+        case .bunnyEars:return 0.125
         case .tfScout,.tfEngineer,.tfMedic,.tfSniper,.aviator,.headphones,.tfDemoman:return 0.125
         case .tfPyro,.tfSpy,.knight:return 0.115
-        case .devil,.goat,.catEars,.bunnyEars,.flowers:return 0.135
+        case .devil,.goat,.catEars,.flowers:return 0.135
         default:return 0.118
+        }
+    }
+    /// Each silhouette has its own wearable scale; avoid forcing the
+    /// catalogue to a common hat size, while the bone still scales with age.
+    var mountScale:SIMD3<Float> {
+        switch self {
+        case .teemo:return SIMD3(1.27,1.27,1.24)
+        case .wizard:return SIMD3(1.25,1.30,1.25)
+        case .witch:return SIMD3(1.20,1.18,1.20)
+        case .bunnyEars:return SIMD3(1.02,1.32,1.05)
+        case .catEars:return SIMD3(1.0,1.08,1.0)
+        case .pirate,.cowboy,.sombrero,.kasa:return SIMD3(1.10,1.06,1.10)
+        case .crown,.graduate,.ufo,.trafficCone:return SIMD3(repeating:1.10)
+        case .halo:return SIMD3(repeating:0.98)
+        case .devil,.flowers:return SIMD3(repeating:0.95)
+        default:return SIMD3(repeating:1)
         }
     }
     static func make(_ hat:GooseHat)->SCNNode? {
@@ -134,15 +152,39 @@ enum GooseHat: Int, CaseIterable {
                 for j in 1...2 {let n=ring(ridges,p[j],j==1 ? 0.058:0.042,0.008);n.simdOrientation=simd_quatf(from:SIMD3(0,1,0),to:simd_normalize(p[j+1]-p[j-1]))}
             }
         case .teemo:
-            let fur=mat(0xd4b68c),lens=mat(0xd94d42),leather=mat(0x6d4337)
-            sphere(green,SIMD3(-0.025,0.055,0),SIMD3(0.193,0.142,0.171))
-            disk(green,SIMD3(0.055,0.02,0),0.19,0.045,SIMD2(1.27,1))
+            // Scout's oversized olive helmet: rolled contrast piping, a
+            // leather goggle strap, raised scarlet lenses, and a blue plume.
+            let fur=mat(0xd4b68c),innerFur=mat(0xb88b5a),lens=mat(0xdf4d4b),rim=mat(0x9b392e),leather=mat(0x694934)
+            let olive=mat(0x5c843f),darkOlive=mat(0x334e2b),trim=mat(0x9b9d55),brass=mat(0xe4b35b)
+            let plume=mat(0x337ca8),plumeLight=mat(0x72bacf)
+            sphere(olive,SIMD3(-0.027,0.065,0),SIMD3(0.204,0.151,0.182))
+            let brim=sphere(darkOlive,SIMD3(0.074,0.018,0),SIMD3(0.235,0.033,0.195));brim.simdEulerAngles.z = -0.045
+            let topBrim=sphere(olive,SIMD3(0.077,0.027,0),SIMD3(0.225,0.025,0.187));topBrim.simdEulerAngles.z = -0.045
+            let welt=ring(trim,SIMD3(-0.025,0.038,0),0.183,0.008);welt.simdScale=SIMD3(1.08,1,0.99)
+            let strap=ring(leather,SIMD3(-0.027,0.092,0),0.178,0.017);strap.simdScale=SIMD3(1.09,0.75,0.99)
             for z:Float in [-1,1] {
-                sphere(fur,SIMD3(-0.055,0.173,0.15*z),SIMD3(0.050,0.085,0.050))
-                sphere(leather,SIMD3(0.13,0.095,0.081*z),SIMD3(0.046,0.060,0.066))
-                sphere(lens,SIMD3(0.168,0.097,0.081*z),SIMD3(0.018,0.042,0.050))
-                frontJewel(white,SIMD3(0.183,0.113,0.061*z),0.012)
+                let ear=sphere(fur,SIMD3(-0.068,0.172,0.164*z),SIMD3(0.064,0.095,0.060));ear.simdEulerAngles.x=z*0.24
+                let inset=sphere(innerFur,SIMD3(-0.026,0.178,0.171*z),SIMD3(0.017,0.059,0.043));inset.simdEulerAngles.x=z*0.24
+                sphere(leather,SIMD3(0.139,0.103,0.088*z),SIMD3(0.057,0.065,0.071))
+                let bezel=ring(brass,SIMD3(0.181,0.106,0.088*z),0.052,0.010)
+                bezel.simdEulerAngles.z = -.pi/2;bezel.simdScale=SIMD3(1.02,1,1.11)
+                let redRim=ring(rim,SIMD3(0.189,0.106,0.088*z),0.045,0.0065)
+                redRim.simdEulerAngles.z = -.pi/2;redRim.simdScale=SIMD3(1.02,1,1.10)
+                sphere(lens,SIMD3(0.185,0.106,0.088*z),SIMD3(0.025,0.044,0.049))
+                frontJewel(mat(0xffddd0),SIMD3(0.208,0.124,0.072*z),0.013)
+                frontJewel(mat(0xffa3a0),SIMD3(0.204,0.095,0.104*z),0.007)
+                let buckle=box(brass,SIMD3(-0.068,0.091,0.190*z),SIMD3(0.049,0.033,0.012),0.005)
+                buckle.simdEulerAngles.x=z*0.10
             }
+            tube(leather,[SIMD3(0.170,0.11,-0.038),SIMD3(0.187,0.121,0),SIMD3(0.170,0.11,0.038)],[0.015,0.018,0.015],0.78)
+            // Feather curves backward with a pale rachis and layered barbs.
+            tube(plume,[SIMD3(-0.065,0.160,0.025),SIMD3(-0.117,0.224,0.024),SIMD3(-0.183,0.302,0.024),SIMD3(-0.253,0.371,0.020)],[0.019,0.052,0.044,0.002],0.34)
+            tube(plumeLight,[SIMD3(-0.067,0.157,0.035),SIMD3(-0.120,0.226,0.042),SIMD3(-0.184,0.301,0.040),SIMD3(-0.249,0.368,0.023)],[0.005,0.0045,0.0035,0.0015])
+            for j in 0..<3 {
+                let t=Float(j)
+                tube(plumeLight,[SIMD3(-0.115-t*0.037,0.226+t*0.042,0.041),SIMD3(-0.150-t*0.035,0.220+t*0.042,0.038)],[0.0035,0.0014])
+            }
+            sphere(brass,SIMD3(-0.065,0.168,0.024),SIMD3(0.030,0.024,0.023))
         case .wizard:
             disk(blue,SIMD3(0,0.01,0),0.235,0.035)
             tube(blue,[SIMD3(0,0.03,0),SIMD3(-0.02,0.14,0),SIMD3(-0.075,0.265,0.02),SIMD3(-0.12,0.40,0.04)],[0.163,0.115,0.065,0.003])
@@ -360,14 +402,16 @@ enum GooseHat: Int, CaseIterable {
             for z:Float in [-1,1] {sphere(pad,SIMD3(0,-0.05,0.171*z),SIMD3(0.066,0.083,0.037));sphere(accent,SIMD3(0,-0.05,0.198*z),SIMD3(0.052,0.065,0.017))}
         case .catEars:
             let pink=mat(0xf0a8c0)
-            band(black,0.016,0.164,0.025)
+            // Separate ears with no headband or circular base.
             for z:Float in [-1,1] {let ear=cone(black,SIMD3(-0.03,0.132,0.128*z),0.088,0.002,0.222);ear.simdScale=SIMD3(0.76,1,1.1);ear.simdEulerAngles.x=z*0.20
                 let inset=cone(pink,SIMD3(0.013,0.137,0.129*z),0.059,0.001,0.145);inset.simdScale=SIMD3(0.15,1,1)}
         case .bunnyEars:
             let pink=mat(0xf4aac7)
-            band(white,0.025,0.169,0.044)
-            for z:Float in [-1,1] {let ear=sphere(white,SIMD3(-0.035,0.213,0.10*z),SIMD3(0.048,0.203,0.066));ear.simdEulerAngles.x=z*0.16
-                let inside=sphere(pink,SIMD3(0.007,0.214,0.118*z),SIMD3(0.010,0.151,0.043));inside.simdEulerAngles.x=z*0.16}
+            // Two ears only, rooted independently in the head. No disk.
+            for z:Float in [-1,1] {
+                let ear=sphere(white,SIMD3(-0.025,0.191,0.080*z),SIMD3(0.049,0.211,0.064));ear.simdEulerAngles.x = -z*0.16
+                let inside=sphere(pink,SIMD3(0.017,0.202,0.087*z),SIMD3(0.011,0.163,0.042));inside.simdEulerAngles.x = -z*0.16
+            }
         case .foxHood:
             let orange=mat(0xdf782d),cream=mat(0xffe8c4),nose=mat(0x2c292e)
             sphere(orange,SIMD3(-0.02,0.046,0),SIMD3(0.19,0.14,0.18))
@@ -505,11 +549,43 @@ enum GooseHatMeshLibrary {
             material.diffuse.contents=NSColor(srgbRed:CGFloat((hex>>16)&255)/255,green:CGFloat((hex>>8)&255)/255,blue:CGFloat(hex&255)/255,alpha:1)
             material.lightingModel = .lambert;material.isDoubleSided=true
             if hat == .halo {material.emission.contents=NSColor(srgbRed:0.19,green:0.12,blue:0.02,alpha:1)}
-            geometry.firstMaterial=material;root.addChildNode(SCNNode(geometry:geometry))
+            geometry.firstMaterial=material;let group=SCNNode(geometry:geometry);group.name=String(format:"c%06x",hex);root.addChildNode(group)
         }
         guard cursor==data.count else{return nil}
         cache.setObject(root,forKey:key,cost:data.count)
         return root.clone()
+    }
+    /// Directional features must face +X (the bill), and the Santa tail
+    /// must extend backward. This catches OBJ import axis regressions.
+    static func directionalFixtureChecks()->Bool {
+        func bounds(_ hat:GooseHat,_ hex:Int)->(SCNVector3,SCNVector3)? {
+            make(hat)?.childNodes.first(where:{$0.name==String(format:"c%06x",hex)})?.boundingBox
+        }
+        let forward:[(GooseHat,Int)]=[(.teemo,0xdf4d4b),(.frog,0xfffde9),(.aviator,0x58798e),(.foxHood,0x2c292e),(.witch,0xf4bd43),(.police,0xf4bd43)]
+        for (hat,color) in forward {
+            guard let b=bounds(hat,color),b.0.x>0.025 else{return false}
+        }
+        guard let backwards=bounds(.santa,0xe34742),abs(backwards.0.x)>backwards.1.x+0.025 else{return false}
+        guard let ears=make(.bunnyEars),ears.childNodes.count==2,
+              let white=bounds(.bunnyEars,0xfff8e8),white.1.y>0.38 else{return false}
+        // The central strip below either pair of ears stays empty; a band
+        // bridging the left and right roots would fail this regression.
+        for pair in [GooseHat.bunnyEars,.catEars] {
+            guard let node=make(pair) else{return false}
+            for group in node.childNodes {
+                guard let source=group.geometry?.sources(for:.vertex).first else{return false}
+                let clear=source.data.withUnsafeBytes { raw in
+                    (0..<source.vectorCount).allSatisfy { i in
+                        let base=source.dataOffset+i*source.dataStride
+                        let y=raw.loadUnaligned(fromByteOffset:base+4,as:Float.self)
+                        let z=raw.loadUnaligned(fromByteOffset:base+8,as:Float.self)
+                        return !(y<0.045 && abs(z)<0.012)
+                    }
+                }
+                guard clear else{return false}
+            }
+        }
+        return GooseHat.wizard.mountScale.y>1.2 && GooseHat.teemo.mountScale.x>1.2 && GooseHat.bunnyEars.mountScale.y>1.2 && GooseHat.trafficCone.mountScale.y>1.05
     }
     static func catalogueFixtureChecks()->Bool {
         GooseHat.allCases.filter{$0 != .none}.allSatisfy { hat in

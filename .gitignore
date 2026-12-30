@@ -7,3 +7,6 @@
 *.mobileprovision
 .env*
 /Resources/Goose-reference.png
+
+__pycache__/
+*.pyc

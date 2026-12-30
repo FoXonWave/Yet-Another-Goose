@@ -457,11 +457,11 @@ final class Goose3DView: NSView {
         let parent=bodyStyle.isRubber ? rubberRoot:headRig
         if hatNode.parent !== parent {hatNode.removeFromParentNode();parent.addChildNode(hatNode)}
         if bodyStyle.isRubber {
-            hatNode.simdPosition=SIMD3(0.80,1.60+(selectedHat.mountHeight-0.118)*1.45,0);hatNode.simdScale=SIMD3(repeating:1.45)
+            hatNode.simdPosition=SIMD3(0.80,1.60+(selectedHat.mountHeight-0.118)*1.45,0);hatNode.simdScale=selectedHat.mountScale*1.45
         }else{
             // The actual articulated head bone already compensates for the
             // different juvenile/adult head proportions and the Mandarin crest.
-            hatNode.simdPosition=SIMD3(0.015,selectedHat.mountHeight+(currentPlumage==6 ? 0.025:0),0);hatNode.simdScale=SIMD3(repeating:1)
+            hatNode.simdPosition=SIMD3(0.015,selectedHat.mountHeight+(currentPlumage==6 ? 0.025:0),0);hatNode.simdScale=selectedHat.mountScale
         }
     }
     var hasHat:Bool {hatNode != nil}

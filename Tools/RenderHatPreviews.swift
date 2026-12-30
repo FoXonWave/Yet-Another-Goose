@@ -15,7 +15,8 @@ import Metal
             guard let t=image.tiffRepresentation,let b=NSBitmapImageRep(data:t),let png=b.representation(using:.png,properties:[:]) else{fatalError(name)}
             try png.write(to:out.appendingPathComponent(name+".png"))
         }
-        for h in GooseHat.allCases {
+        let selected=Set(CommandLine.arguments.dropFirst(2).compactMap(Int.init))
+        for h in GooseHat.allCases where selected.isEmpty || selected.contains(h.rawValue) {
             g.setHat(h)
             for _ in 0..<85 {g.syncPose()}
             guard let (image,_,_,_)=g.renderingFixture(outline:0,antialias:2,resolution:150,backing:2),

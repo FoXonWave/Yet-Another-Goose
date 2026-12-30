@@ -20,9 +20,9 @@
     "objects": 12
   },
   "5": {
-    "triangles": 12772,
-    "bytes": 319304,
-    "objects": 33
+    "triangles": 37584,
+    "bytes": 931184,
+    "objects": 54
   },
   "6": {
     "triangles": 3218,
@@ -40,13 +40,13 @@
     "objects": 28
   },
   "9": {
-    "triangles": 15500,
-    "bytes": 392816,
-    "objects": 37
+    "triangles": 15512,
+    "bytes": 393536,
+    "objects": 38
   },
   "10": {
     "triangles": 5614,
-    "bytes": 150092,
+    "bytes": 150044,
     "objects": 29
   },
   "11": {
@@ -56,17 +56,17 @@
   },
   "12": {
     "triangles": 5044,
-    "bytes": 133484,
+    "bytes": 133460,
     "objects": 26
   },
   "13": {
     "triangles": 5966,
-    "bytes": 153956,
+    "bytes": 153980,
     "objects": 27
   },
   "14": {
     "triangles": 5220,
-    "bytes": 147632,
+    "bytes": 147704,
     "objects": 46
   },
   "15": {
@@ -75,13 +75,13 @@
     "objects": 24
   },
   "16": {
-    "triangles": 11696,
-    "bytes": 289796,
-    "objects": 28
+    "triangles": 5904,
+    "bytes": 180368,
+    "objects": 38
   },
   "17": {
     "triangles": 9976,
-    "bytes": 247964,
+    "bytes": 248036,
     "objects": 19
   },
   "18": {
@@ -91,7 +91,7 @@
   },
   "19": {
     "triangles": 5548,
-    "bytes": 142544,
+    "bytes": 142688,
     "objects": 22
   },
   "20": {
@@ -101,7 +101,7 @@
   },
   "21": {
     "triangles": 10456,
-    "bytes": 263924,
+    "bytes": 263972,
     "objects": 30
   },
   "22": {
@@ -110,13 +110,13 @@
     "objects": 32
   },
   "23": {
-    "triangles": 6280,
-    "bytes": 157508,
-    "objects": 19
+    "triangles": 5808,
+    "bytes": 185252,
+    "objects": 10
   },
   "24": {
     "triangles": 9496,
-    "bytes": 244184,
+    "bytes": 244232,
     "objects": 30
   },
   "25": {
@@ -136,7 +136,7 @@
   },
   "28": {
     "triangles": 5978,
-    "bytes": 154328,
+    "bytes": 154304,
     "objects": 28
   },
   "29": {
@@ -146,7 +146,7 @@
   },
   "30": {
     "triangles": 8380,
-    "bytes": 215492,
+    "bytes": 215540,
     "objects": 31
   },
   "31": {
@@ -155,23 +155,23 @@
     "objects": 31
   },
   "32": {
-    "triangles": 6800,
-    "bytes": 174524,
+    "triangles": 6832,
+    "bytes": 175292,
     "objects": 27
   },
   "33": {
-    "triangles": 12368,
-    "bytes": 313388,
-    "objects": 34
+    "triangles": 6864,
+    "bytes": 191204,
+    "objects": 56
   },
   "34": {
-    "triangles": 5332,
-    "bytes": 134372,
-    "objects": 20
+    "triangles": 4036,
+    "bytes": 109796,
+    "objects": 25
   },
   "35": {
     "triangles": 7168,
-    "bytes": 178388,
+    "bytes": 178340,
     "objects": 18
   },
   "36": {
@@ -180,19 +180,19 @@
     "objects": 29
   },
   "37": {
-    "triangles": 7620,
-    "bytes": 209672,
-    "objects": 9
+    "triangles": 7556,
+    "bytes": 216908,
+    "objects": 25
   },
   "38": {
-    "triangles": 2052,
-    "bytes": 61340,
-    "objects": 16
+    "triangles": 1136,
+    "bytes": 31964,
+    "objects": 6
   },
   "39": {
-    "triangles": 6420,
-    "bytes": 165068,
-    "objects": 22
+    "triangles": 4416,
+    "bytes": 108032,
+    "objects": 4
   },
   "40": {
     "triangles": 7444,
@@ -220,9 +220,9 @@
     "objects": 30
   },
   "45": {
-    "triangles": 17256,
-    "bytes": 446408,
-    "objects": 40
+    "triangles": 19676,
+    "bytes": 523016,
+    "objects": 45
   },
   "46": {
     "triangles": 25192,
@@ -230,18 +230,18 @@
     "objects": 39
   },
   "47": {
-    "triangles": 7444,
-    "bytes": 195644,
-    "objects": 27
+    "triangles": 14952,
+    "bytes": 416924,
+    "objects": 21
   },
   "48": {
     "triangles": 4202,
-    "bytes": 106016,
+    "bytes": 105968,
     "objects": 17
   },
   "49": {
     "triangles": 5054,
-    "bytes": 134648,
+    "bytes": 134624,
     "objects": 27
   },
   "50": {
@@ -255,13 +255,13 @@
     "objects": 42
   },
   "52": {
-    "triangles": 20384,
-    "bytes": 510428,
-    "objects": 40
+    "triangles": 12870,
+    "bytes": 332168,
+    "objects": 64
   },
   "53": {
-    "triangles": 25944,
-    "bytes": 637988,
-    "objects": 32
+    "triangles": 11486,
+    "bytes": 334040,
+    "objects": 50
   }
 }

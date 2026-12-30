@@ -9,6 +9,9 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from pathlib import Path
 from collections import defaultdict
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from HatRemodelsA import remodel_a
+from HatRemodelsB import remodel_b
 
 src,out,blend=map(Path,sys.argv[sys.argv.index("--")+1:sys.argv.index("--")+4])
 out.mkdir(parents=True,exist_ok=True)
@@ -167,12 +170,26 @@ def rivets(tree,z,material,n=8):
         p=radial(tree,TAU*i/n,z,.0015)
         if p is not None:sphere("Small flush rivet",p,.0075,material)
 def refine(i,original):
+    if i in (45,47,52,53):
+        for ob in original:bpy.data.objects.remove(ob,do_unlink=True)
+        assert remodel_a(i,mesh_obj,clean_mesh,sphere,curve,torus,mat)
+        return
+    if i in (16,23,33,34,37,38):
+        for ob in original:bpy.data.objects.remove(ob,do_unlink=True)
+        assert remodel_b(i,mesh_obj,clean_mesh,sphere,curve,torus,mat)
+        return
     if i==8:
         for ob in original:bpy.data.objects.remove(ob,do_unlink=True)
         crown();return
     for ob in original:
         if ob.type=='MESH':clean_mesh(ob)
+    # OBJ has already been converted into Blender's +Y forward / +Z
+    # up local convention by our exporter. Do not apply a second 180° turn.
     tree=surface_bvh(original)
+    if i==39:
+        # Bunny model is two soft ears only, with their inner pink inserts.
+        # No circumferential seam, base disk, or ring is added.
+        return
     if i==1:
         # Scalloped plush cuff and tufted pom, rather than bare cylinders.
         for k in range(22):
@@ -226,10 +243,6 @@ def refine(i,original):
     if i==37:
         for sign in (-1,1):
             torus("Ear cup trim",(0,-.205*sign,-.05),.050,.004,mat(0xd7c1ff),normal=(0,sign,0))
-    if i==39:
-        for sign in (-1,1):
-            p=above(tree,-.04,.12*sign,.002)
-            if p is not None:sphere("Soft ear tip",p,.008,mat(0xfff8e8))
     if i==43:
         for sign in (-1,1):curve("Tassel frays",[(.19,.19*sign,.015),(.186,.188*sign,-.008),(.192,.19*sign,-.027)],.003,mat(0xf6d071))
     if i==52:
@@ -286,7 +299,7 @@ wanted=set(map(int,sys.argv[sys.argv.index("--")+4:])) if len(sys.argv)>sys.argv
 manifest={}
 for i in sorted(wanted):
     existing=set(bpy.context.scene.objects)
-    bpy.ops.wm.obj_import(filepath=str(src/f'Hat-{i}.obj'),forward_axis='NEGATIVE_Y',up_axis='Z')
+    bpy.ops.wm.obj_import(filepath=str(src/f'Hat-{i}.obj'),forward_axis='Y',up_axis='Z')
     original=list(set(bpy.context.scene.objects)-existing)
     bpy.context.view_layer.update()
     refine(i,original)

@@ -2352,6 +2352,7 @@ final class GoosePanel: NSPanel {
             ensure(GooseGachaRock.fixtureChecks(),"gacha base-anchored rocking projection")
             if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil || Bundle.main.url(forResource:"Hat-1",withExtension:"hat",subdirectory:"Hats3D") != nil {
                 ensure(GooseHatMeshLibrary.catalogueFixtureChecks(),"all 53 Blender meshes decode and preserve crown-relative bounds")
+                ensure(GooseHatMeshLibrary.directionalFixtureChecks(),"forward-facing goggles, eyes and badges, backward Santa tail, platform-free tall bunny ears")
             }
             ensure(GooseWallet.gachaFixtureChecks(),"gacha exact rarity odds, no duplicates, atomic debit, persistent last reward, exhausted pool")
             ensure(GooseWallet.fixtureChecks(),"quackcoins, persistent ownership, idempotent purchases and passive time")

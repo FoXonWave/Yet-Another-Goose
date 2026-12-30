@@ -14,6 +14,9 @@ import Metal
             guard condition() else { fatalError(message) }
             checked += 1
         }
+        if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil {
+            check(GooseHatMeshLibrary.directionalFixtureChecks(),"Blender directional features face bill; independent bunny ears")
+        }
         goose.setPlumage(index: 5)
         for aa in 0...2 {
             for percent in [50, 70, 100, 120, 150] {
