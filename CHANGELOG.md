@@ -4,6 +4,8 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.23.4 — 2026-12-30
+
 - Replace press dimming on custom buttons with a subtle scale animation, align the settings sidebar with the content margin, and softly fade scrolling content only at the top edge, with two-sided fades for an overflowing sidebar.
 - Rewrite the author introduction and replace plain resource links with accessible, responsive link cards.
 
