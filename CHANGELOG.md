@@ -4,6 +4,8 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.23.3 — 2026-12-30
+
 - Blend the native macOS titlebar with the selected settings theme while keeping the standard window controls.
 - Extend the illustrated interface to the right-click interaction menu with raised ribbons, enamel-style icons, the same light/dark palette, and compact-screen scaling.
 
