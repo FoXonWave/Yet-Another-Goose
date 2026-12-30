@@ -28,6 +28,13 @@ struct GooseUpdateVersion: Comparable, CustomStringConvertible, Sendable {
     }
 }
 
+enum GooseUpdateCheckPolicy {
+    static let interval:TimeInterval=60*60
+    static func isSkipped(_ version:GooseUpdateVersion,stored:String?)->Bool {
+        stored.flatMap{GooseUpdateVersion($0,allowTag:true)} == version
+    }
+}
+
 enum GooseUpdateError: LocalizedError {
     case badResponse, tooLarge, invalidRelease, invalidSignature, invalidManifest
     case integrityMismatch, unsupportedInstallLocation, alteredInstallation, installerFailed(String)
@@ -329,13 +336,19 @@ private final class GooseReleaseNetwork: @unchecked Sendable {
         Self.repositoryURL.appendingPathComponent("releases/download")
             .appendingPathComponent(tag).appendingPathComponent(name)
     }
+    enum Lookup:Sendable {
+        case upToDate
+        case skipped(GooseUpdateVersion)
+        case available(GooseUpdateVersion,GooseUpdateManifest)
+    }
     /// A latest release can be absent (empty repository). Never fall back to an unsigned download.
-    func latest(after current: GooseUpdateVersion) async throws -> (GooseUpdateVersion, GooseUpdateManifest)? {
+    /// A skipped version is not an update candidate and its assets need not be fetched.
+    func latest(after current: GooseUpdateVersion,skipping:String?) async throws -> Lookup {
         let endpoint = URL(string: "https://api.github.com/repos/FoXonWave/Yet-Another-Goose/releases/latest")!
         let (releaseBytes, rawResponse) = try await session.bytes(for: request(endpoint))
         guard let response = rawResponse as? HTTPURLResponse, GooseReleaseRedirects.allowed(response.url)
         else { throw GooseUpdateError.badResponse }
-        if response.statusCode == 404 { return nil }
+        if response.statusCode == 404 { return .upToDate }
         guard response.statusCode == 200, response.expectedContentLength <= 256*1024 else { throw GooseUpdateError.badResponse }
         var body=Data()
         for try await byte in releaseBytes {
@@ -346,7 +359,8 @@ private final class GooseReleaseNetwork: @unchecked Sendable {
         guard !release.draft, !release.prerelease,
               let version = GooseUpdateVersion(release.tag_name, allowTag: true),
               release.tag_name == "v" + version.description else { throw GooseUpdateError.invalidRelease }
-        guard version > current else { return nil }
+        guard version > current else { return .upToDate }
+        if GooseUpdateCheckPolicy.isSkipped(version,stored:skipping) {return .skipped(version)}
         let manifestName = "update-manifest.json"
         let signatureName = "update-manifest.sig"
         let packageName = GooseUpdateManifest.assetName(for: version)
@@ -364,7 +378,7 @@ private final class GooseReleaseNetwork: @unchecked Sendable {
         guard Int64(manifestData.count) == manifestAsset.size,
               Int64(signatureData.count) == signatureAsset.size,
               manifest.size == package.size else { throw GooseUpdateError.invalidManifest }
-        return (version, manifest)
+        return .available(version, manifest)
     }
     func download(_ manifest: GooseUpdateManifest,
                   progress: @escaping @MainActor @Sendable (GooseUpdateProgress) -> Void = { _ in }) async throws -> URL {
@@ -536,12 +550,14 @@ final class GooseUpdater {
     /// Call once from the app delegate. No download/installation happens without a user's click.
     func start() {
         guard timer == nil else {return}
-        let every=12.0*60*60
+        let every=GooseUpdateCheckPolicy.interval
         timer=Timer.scheduledTimer(withTimeInterval:every,repeats:true){ [weak self] _ in
             Task{@MainActor in self?.check(manual:false)}
         }
+        timer?.tolerance=60
         Task{@MainActor [weak self] in
             try? await Task.sleep(for:.seconds(15))
+            guard self?.timer != nil else{return}
             self?.check(manual:false)
         }
     }
@@ -577,18 +593,22 @@ final class GooseUpdater {
             defer {self.closeProgress();self.busy=false;self.checkTask=nil}
             var acceptedUpdate = false
             do {
-                guard let (version, manifest)=try await self.network.latest(after:current) else{
+                let lookup=try await self.network.latest(after:current,skipping:skip)
+                if Task.isCancelled {return}
+                let version:GooseUpdateVersion,manifest:GooseUpdateManifest
+                switch lookup {
+                case .upToDate:
                     self.statusText="Установлена актуальная версия \(current)"
                     if manual {_=self.alert("Гусь в порядке!",self.statusText)}
                     return
-                }
-                if Task.isCancelled {return}
-                if !manual && skip==version.description {
-                    self.statusText="Версия \(version) пропущена";return
+                case .skipped(let skipped):
+                    self.statusText="Версия \(skipped) пропущена"
+                    return
+                case .available(let v,let m):
+                    version=v;manifest=m
                 }
                 self.statusText="Доступна версия \(version)"
-                let skippedNote = skip==version.description ? "\n\nТы ранее пропустил эту версию." : ""
-                let result=self.alert("Га-га! Есть обновление","Yet Another Goose \(version) готов к установке. Сейчас у тебя \(current). Загрузить подписанный пакет и установить?"+skippedNote,
+                let result=self.alert("Га-га! Есть обновление","Yet Another Goose \(version) готов к установке. Сейчас у тебя \(current). Загрузить подписанный пакет и установить?",
                                       buttons:["Улучшить гуся","Позже","Пропустить версию"])
                 if result == .alertThirdButtonReturn {
                     self.prefs.set(version.description,forKey:"gooseSkippedUpdate")

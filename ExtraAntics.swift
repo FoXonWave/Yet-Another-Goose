@@ -81,6 +81,77 @@ final class FootprintView:NSView {
 }
 struct MudTrack {let panel:GoosePanel;let born:Double;let lifespan:Double}
 
+/// A bounded, time-based water wake in global screen coordinates. The wake
+/// stays behind the toy when it turns and dissipates independently of mud.
+struct GooseWakeTrail {
+    struct Ripple {
+        let point:CGPoint
+        let heading:CGFloat
+        let born:Double
+        let scale:CGFloat
+        func progress(at now:Double)->CGFloat {CGFloat(max(0,min(1,(now-born)/GooseWakeTrail.lifetime)))}
+    }
+    static let lifetime=1.45
+    private(set) var ripples=[Ripple]()
+    private var travelled:CGFloat=0
+    mutating func reset(){ripples.removeAll();travelled=0}
+    mutating func advance(now:Double,anchor:CGPoint,delta:CGPoint,scale:CGFloat,swimming:Bool) {
+        ripples.removeAll{now-$0.born>=Self.lifetime}
+        let d=hypot(delta.x,delta.y)
+        if !swimming {travelled=0;return}
+        if d>100 {reset();return}
+        guard d>0.05 else{return}
+        travelled+=d
+        let spacing=max(10,18*scale)
+        guard travelled>=spacing else{return}
+        travelled=travelled.truncatingRemainder(dividingBy:spacing)
+        let heading=atan2(delta.y,delta.x)
+        let behind=max(6,15*scale)
+        ripples.append(Ripple(point:P(anchor.x-cos(heading)*behind,anchor.y-sin(heading)*behind),heading:heading,born:now,scale:scale))
+        if ripples.count>16 {ripples.removeFirst(ripples.count-16)}
+    }
+    static func fixtureChecks()->Bool {
+        var trail=Self()
+        for i in 0..<100 {
+            trail.advance(now:Double(i)*0.02,anchor:P(CGFloat(i)*3,100),delta:P(3,0),scale:1,swimming:true)
+        }
+        guard let first=trail.ripples.first,let last=trail.ripples.last,trail.ripples.count<=16,
+              first.born<last.born,last.heading==0,last.point.x<297,first.progress(at:2)>last.progress(at:2) else{return false}
+        trail.advance(now:4,anchor:P(300,100),delta:.zero,scale:1,swimming:false)
+        guard trail.ripples.isEmpty else{return false}
+        trail.advance(now:5,anchor:P(100,100),delta:P(20,0),scale:1,swimming:true)
+        trail.advance(now:5.1,anchor:P(500,100),delta:P(400,0),scale:1,swimming:true)
+        return trail.ripples.isEmpty
+    }
+}
+final class GooseWakeView:NSView {
+    var ripples=[GooseWakeTrail.Ripple]()
+    var origin:CGPoint = .zero
+    var now=0.0
+    override var isOpaque:Bool{false}
+    override func draw(_ dirtyRect:CGRect) {
+        for r in ripples {
+            let t=r.progress(at:now),alpha=min(1,t*9+0.22)*pow(1-t,1.4)
+            guard alpha>0.01 else{continue}
+            let width=(13+15*t)*r.scale,depth=(5+8*t)*r.scale
+            NSGraphicsContext.saveGraphicsState()
+            let transform=NSAffineTransform()
+            transform.translateX(by:r.point.x-origin.x,yBy:r.point.y-origin.y)
+            transform.rotate(byRadians:r.heading)
+            transform.concat()
+            // Curved V-like water ripples, expanding gently outwards.
+            let arc=NSBezierPath();arc.move(to:P(depth*0.45,-width))
+            arc.curve(to:P(-depth,0),controlPoint1:P(-depth*0.30,-width*0.72),controlPoint2:P(-depth,-width*0.35))
+            arc.curve(to:P(depth*0.45,width),controlPoint1:P(-depth,width*0.35),controlPoint2:P(-depth*0.30,width*0.72))
+            arc.lineCapStyle = .round
+            rgb(0x57b8e3,0.33*alpha).setStroke();arc.lineWidth=max(1.8,2.7*r.scale);arc.stroke()
+            rgb(0xd9f8ff,0.68*alpha).setStroke();arc.lineWidth=max(0.75,1.15*r.scale);arc.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+}
+
+
 final class DustView:NSView {
     var progress:CGFloat=0
     var emerging=false
@@ -111,8 +182,37 @@ final class DustView:NSView {
     func clearTracks() {
         tracks.forEach{$0.panel.orderOut(nil)}
         tracks.removeAll()
+        clearWaterWake()
         dustPanel?.orderOut(nil)
         muddySteps=0;distanceSinceTrack=0;lastFootPlanted=[false,false]
+    }
+    func clearWaterWake(){
+        wakeTrail.reset();wakePanel?.orderOut(nil);wakeView.ripples=[]
+    }
+    func updateWaterWake(now:Double,from previous:CGPoint) {
+        guard bodyStyle.isRubber,!hidden,let panel else{if !wakeTrail.ripples.isEmpty{clearWaterWake()};return}
+        if layerTransition != nil || goose.burrow>0.1 || dragOffset != nil || !panel.isVisible {clearWaterWake();return}
+        let delta=P(position.x-previous.x,position.y-previous.y)
+        let water=goose.waterAnchor
+        wakeTrail.advance(now:now,anchor:P(position.x+water.x,position.y+water.y),delta:delta,scale:sizeFactor,swimming:goose.walking && !isNapping && !goose.lifted)
+        guard !wakeTrail.ripples.isEmpty else{wakePanel?.orderOut(nil);return}
+        // A single bounded, click-through panel instead of a window per wave.
+        // It follows only the short wake, never captures desktop contents.
+        let bounds=wakeTrail.ripples.reduce(CGRect.null){rect,r in
+            let pad=36*r.scale
+            return rect.union(CGRect(x:r.point.x-pad,y:r.point.y-pad,width:pad*2,height:pad*2))
+        }.integral
+        if wakePanel==nil {
+            let created=makePanel(rect:bounds);created.contentView=wakeView;wakePanel=created
+        }
+        guard let wakePanel else{return}
+        let level=NSWindow.Level(rawValue:panel.level.rawValue-1)
+        if wakePanel.level != level{wakePanel.level=level}
+        if wakePanel.frame != bounds {wakePanel.setFrame(bounds,display:false)}
+        wakeView.frame=CGRect(origin:.zero,size:bounds.size)
+        wakeView.origin=bounds.origin;wakeView.ripples=wakeTrail.ripples;wakeView.now=now
+        wakeView.needsDisplay=true
+        if !wakePanel.isVisible {wakePanel.orderFrontRegardless()}
     }
     func updateTracks(now:Double,from previous:CGPoint) {
         if now>=nextTrackFade {nextTrackFade=now+0.075; tracks.removeAll { t in
@@ -421,7 +521,7 @@ final class GooseFXView:NSView {
         reactionUntil=now+5
         switch GooseGesture.reaction(roll:Double.random(in:0..<1),prank:prankEnabled && hotkey.registered && now>=nextPrank,grabChance:temperament.grabChance) {
         case .grab:
-            chaseMoving=true;chaseAt=now;manualPrank=false;applyLayer(forceFront:true)
+            chaseMoving=true;chaseAt=now;manualPrank=false;cursorRewardManual=false;applyLayer(forceFront:true)
         case .flee:
             let dx=center.x-mouse.x,dy=center.y-mouse.y,len=max(8,hypot(dx,dy))
             let frame=screenFor(center)

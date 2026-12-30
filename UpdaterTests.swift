@@ -63,6 +63,10 @@ struct UpdaterTests {
             print("UPDATER_TESTS_OK: \(passed) checks")
             return
         }
+        check(GooseUpdateCheckPolicy.interval==3600,"hourly background polling")
+        check(GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.1")!,stored:"0.21.1"),"skip version suppresses exact candidate")
+        check(!GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.2")!,stored:"0.21.1"),"next version remains eligible")
+        check(!GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.1")!,stored:nil),"no skip by default")
         let version=GooseUpdateVersion("0.10.0")!
         check(version>GooseUpdateVersion("0.9.0")!,"semver compares numeric components")
         check(GooseUpdateVersion("v0.10.0",allowTag:true)==version,"canonical GitHub tag")

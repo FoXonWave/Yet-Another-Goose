@@ -193,6 +193,9 @@ final class GoosePanel: NSPanel {
     var dustPanel:GoosePanel!
     let dustView=DustView()
     var tracks:[MudTrack]=[]
+    var wakeTrail=GooseWakeTrail()
+    var wakePanel:GoosePanel?
+    let wakeView=GooseWakeView()
     var mudEnabled=true
     var nextMud=Date().timeIntervalSinceReferenceDate+Double.random(in:10...30)
     var muddySteps=0
@@ -216,6 +219,8 @@ final class GoosePanel: NSPanel {
     var coinRewardAt:Double=0
     var cursorCoinAwarded=false
     private var pendingBubbleCoinReward=false
+    private var pendingBubbleCoinManual=false
+    var cursorRewardManual=false
     private var lastCoinTick:Double?
     private var economyRuntimeEnabled:Bool {!CommandLine.arguments.contains(where:{$0.hasPrefix("--")})}
     var gooseOutline=0
@@ -757,18 +762,18 @@ final class GoosePanel: NSPanel {
         if let last=lastCoinTick {coinWallet.advance(seconds:max(0,now-last))}
         lastCoinTick=now
     }
-    func awardQuackCoins(_ points:Int){
-        guard economyRuntimeEnabled,points==5 || points==30 else{return}
-        let earned=coinWallet.earn(points)
+    func awardQuackCoins(_ points:Int,manual:Bool){
+        guard economyRuntimeEnabled else{return}
+        let earned=coinWallet.reward(points,manual:manual)
         if earned>0 {coinRewardAmount=earned;coinRewardAt=Date().timeIntervalSinceReferenceDate}
     }
     private func deliverBubbleCoinIfVisible(){
         guard pendingBubbleCoinReward,bubble?.isVisible==true,bubbleUntil>Date().timeIntervalSinceReferenceDate else{return}
-        pendingBubbleCoinReward=false;awardQuackCoins(5)
+        pendingBubbleCoinReward=false;awardQuackCoins(5,manual:pendingBubbleCoinManual)
     }
     static func clampedOutline(_ value:Int)->Int {max(0,min(12,value))}
     static func clampedAntialias(_ value:Int)->Int {max(0,min(2,value))}
-    static func clampedRenderResolution(_ value:Int)->Int {max(50,min(100,value))}
+    static func clampedRenderResolution(_ value:Int)->Int {max(50,min(150,value))}
     private func applyGooseRendering(){
         goose.configureRendering(outline:gooseOutline,antialias:gooseAntialias,resolution:gooseRenderResolution)
     }
@@ -823,22 +828,22 @@ final class GoosePanel: NSPanel {
             case .contextMeme: requestRemark(forceMeme:true,manual:e.manual,repeatContext:true)
             case .contextGIF: requestRemark(forceMeme:true,manual:e.manual,repeatContext:true,preferGIF:true)
             case .tip: requestRemark(forceMeme:false,manual:e.manual,tip:true,repeatContext:true)
-            case .randomTip: freeBanter(tip:true)
+            case .randomTip: freeBanter(tip:true,manual:e.manual)
             case .joke:
                 if e.manual && !SystemLanguageModel.default.isAvailable {
                     recordResult("AI недоступна · локальная шутка")
                     let r=randomRemark()
-                    showLocal(GooseRemark(text:"Apple Intelligence недоступна. "+r.text,meme:false,source:"AI недоступна"),duration:20,rewardContent:true)
-                }else{freeBanter()}
-            case .randomMeme: randomInternetMeme()
-            case .trendingGIF: randomGIF()
-            case .note: randomNote()
+                    showLocal(GooseRemark(text:"Apple Intelligence недоступна. "+r.text,meme:false,source:"AI недоступна"),duration:20,rewardContent:true,manual:e.manual)
+                }else{freeBanter(manual:e.manual)}
+            case .randomMeme: randomInternetMeme(manual:e.manual)
+            case .trendingGIF: randomGIF(manual:e.manual)
+            case .note: randomNote(manual:e.manual)
             case .honk: triggerHonk(now:now,force:e.manual);recordResult("Га-га!")
             case .steal:
                 guard prankEnabled,hotkey.registered else{recordResult("Захват выключен");continue}
                 // Let the mouse leave the menu or its current click. Queue
                 // stays blocked until the chase ends or the attempt expires.
-                manualPrank=true;manualPrankExpires=now+8
+                manualPrank=true;manualPrankExpires=now+8;cursorRewardManual=e.manual
                 nextPrank=now+(e.manual ? 1.5:0)
                 applyLayer(forceFront:true)
             case .nap:
@@ -852,7 +857,7 @@ final class GoosePanel: NSPanel {
             return
         }
     }
-    func freeBanter(tip:Bool=false) {
+    func freeBanter(tip:Bool=false,manual:Bool=false) {
         guard !hidden,!isNapping,journey==nil,activeTask==nil else{return}
         lastRemarkTime=Date().timeIntervalSinceReferenceDate
         if tip && Double.random(in:0..<1)<0.21 {
@@ -867,12 +872,12 @@ final class GoosePanel: NSPanel {
             let index=Array(tips.indices).filter{$0 != lastSettingsTip}.randomElement() ?? 0
             lastSettingsTip=index
             let r=GooseRemark(text:tips[index],meme:false,source:"Совет по настройкам")
-            recordResult(r.source);show(r,rewardContent:true);return
+            recordResult(r.source);show(r,rewardContent:true,manual:manual);return
         }
         guard SystemLanguageModel.default.isAvailable else {
             let r=tip ? GooseRemark(text:"Совет гуся: сделай короткий перерыв, расправь крылья и вернись к одному конкретному делу.",meme:false,source:"Локальный совет") : randomRemark()
             recordResult(r.source)
-            show(r,rewardContent:true);return
+            show(r,rewardContent:true,manual:manual);return
         }
         let nonce=generation
         activeStarted=Date().timeIntervalSinceReferenceDate
@@ -888,7 +893,7 @@ final class GoosePanel: NSPanel {
             self.memeCategory="general computer use"
             let fresh=tip || r.source.contains("Apple Intelligence") ? r:self.randomRemark()
             self.recordResult(fresh.source)
-            self.show(GooseRemark(text:fresh.text,meme:false,source:fresh.source),rewardContent:true)
+            self.show(GooseRemark(text:fresh.text,meme:false,source:fresh.source),rewardContent:true,manual:manual)
         }
     }
     func demo(forceMeme:Bool){
@@ -1004,8 +1009,8 @@ final class GoosePanel: NSPanel {
                         self.memeCategory=r.category
                         self.recordResult(r.source,context:r.contextSummary)
                         let matched=GooseRemark(text:r.text,meme:forceMeme,source:r.source,contextSummary:r.contextSummary,searchTerms:r.searchTerms,category:r.category)
-                        if preferGIF {self.beginDelivery(matched,category:self.memeCategory,preferGIF:true)}
-                        else {self.show(matched,rewardContent:true)}
+                        if preferGIF {self.beginDelivery(matched,category:self.memeCategory,preferGIF:true,manual:manual)}
+                        else {self.show(matched,rewardContent:true,manual:manual)}
                     } else {self.recordResult("Окно сменилось · результат пропущен")}
                 }
             }
@@ -1014,20 +1019,20 @@ final class GoosePanel: NSPanel {
 
         }
     }
-    func show(_ r:GooseRemark,duration:Double=20,rewardContent:Bool=false) {
+    func show(_ r:GooseRemark,duration:Double=20,rewardContent:Bool=false,manual:Bool=false) {
         if hidden{return}
-        if r.meme {beginDelivery(r,category:r.category,withNote:!internetMemes,rewardContent:rewardContent);return}
+        if r.meme {beginDelivery(r,category:r.category,withNote:!internetMemes,rewardContent:rewardContent,manual:manual);return}
         // Most actual jokes arrive as persistent native notes. Status and
         // permission messages remain immediate balloons.
         let joke=r.source.contains("Apple Intelligence") || r.source.contains("Внешний контекст") || r.source=="Свободная реплика" || r.source=="Локальная шутка"
         if joke && Double.random(in:0..<1)<0.80 && journey==nil {
-            beginDelivery(r,category:"general computer use",withNote:true,rewardContent:rewardContent);return
+            beginDelivery(r,category:"general computer use",withNote:true,rewardContent:rewardContent,manual:manual);return
         }
-        showLocal(r,duration:duration,rewardContent:rewardContent)
+        showLocal(r,duration:duration,rewardContent:rewardContent,manual:manual)
     }
-    func showLocal(_ r:GooseRemark,duration:Double=20,rewardContent:Bool=false) {
+    func showLocal(_ r:GooseRemark,duration:Double=20,rewardContent:Bool=false,manual:Bool=false) {
         if hidden{return}
-        pendingBubbleCoinReward=rewardContent
+        pendingBubbleCoinReward=rewardContent;pendingBubbleCoinManual=manual
         // All speech, including offline fallback memes, is an unlabeled balloon.
         speechView.text=r.text
         let size=SpeechBubbleView.sizeFor(r.text)
@@ -1099,9 +1104,9 @@ final class GoosePanel: NSPanel {
     @objc func toggleAutoMemes(){
         autoMemesEnabled.toggle();prefs.set(autoMemesEnabled,forKey:"autoMemesEnabled");scheduleAutoMeme(now:Date().timeIntervalSinceReferenceDate)
     }
-    @objc func randomNote(){
+    func randomNote(manual:Bool=true){
         guard !hidden,!isNapping,journey==nil,activeTask==nil else{return}
-        beginDelivery(randomRemark(),category:"general computer use",withNote:true)
+        beginDelivery(randomRemark(),category:"general computer use",withNote:true,manual:manual)
     }
     func tick() {
         if hidden{return}
@@ -1111,6 +1116,7 @@ final class GoosePanel: NSPanel {
         if isNapping && now>=sleepUntil {wakeNap()}
         let mouse=NSEvent.mouseLocation
         let previous=position
+        defer {updateWaterWake(now:now,from:previous)}
         if now>bubbleUntil {pendingBubbleCoinReward=false;if bubble.isVisible{bubble.orderOut(nil)}}
         deliverBubbleCoinIfVisible()
         updateHonk(now:now)
@@ -1375,6 +1381,37 @@ final class GoosePanel: NSPanel {
             // Same location only: tests Quartz availability without moving the user's cursor.
             let success=CGEvent(source:nil).map{ CGWarpMouseCursorPosition($0.location) == .success } ?? false
             try? ("CURSOR_API_"+(success ? "OK" : "UNAVAILABLE")).write(to:URL(fileURLWithPath:"/tmp/context-goose-cursor-api-result.txt"),atomically:true,encoding:.utf8)
+            return
+        }
+        if CommandLine.arguments.contains("--probe-water-wake") {
+            app.setActivationPolicy(.accessory)
+            let size=CGSize(width:600,height:260)
+            let window=NSWindow(contentRect:CGRect(origin:P(100,100),size:size),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+            window.title="Rubber duck swim fixture"
+            let root=NSView(frame:CGRect(origin:.zero,size:size));root.wantsLayer=true;root.layer?.backgroundColor=rgb(0x39424e).cgColor
+            window.contentView=root
+            let wake=GooseWakeView(frame:root.bounds);root.addSubview(wake)
+            let duck=Goose3DView(frame:CGRect(x:0,y:45,width:194,height:156));duck.setBodyStyle(.rubber);duck.configureRendering(outline:3,antialias:2,resolution:130);root.addSubview(duck)
+            window.orderFrontRegardless()
+            print("GOOSE_WAKE_WINDOW_ID: \(window.windowNumber)");fflush(stdout)
+            var trail=GooseWakeTrail(),last=CGPoint.zero,frames=0
+            let start=ProcessInfo.processInfo.systemUptime
+            let timer=Timer.scheduledTimer(withTimeInterval:1.0/60,repeats:true){_ in
+                MainActor.assumeIsolated {
+                    let elapsed=ProcessInfo.processInfo.systemUptime-start
+                    let cycle=elapsed.truncatingRemainder(dividingBy:5.5)
+                    let current=P(15+CGFloat(min(4.2,cycle))*88,45+12*sin(CGFloat(cycle)*1.1))
+                    let moving=cycle<4.2
+                    let delta=P(current.x-last.x,current.y-last.y)
+                    duck.setFrameOrigin(current);duck.walking=moving;duck.screenHeading=atan2(delta.y,max(0.01,delta.x));duck.phase+=moving ? 0.19:0.035;duck.syncPose()
+                    let anchor=duck.waterAnchor
+                    trail.advance(now:elapsed,anchor:P(current.x+anchor.x,current.y+anchor.y),delta:delta,scale:0.86,swimming:moving)
+                    wake.ripples=trail.ripples;wake.now=elapsed;wake.needsDisplay=true
+                    last=current;frames+=1
+                    if frames>900 || !window.isVisible{app.stop(nil)}
+                }
+            }
+            app.run();timer.invalidate();window.orderOut(nil)
             return
         }
         if CommandLine.arguments.contains("--probe-3d") {
@@ -2186,11 +2223,13 @@ final class GoosePanel: NSPanel {
             ensure(GooseBodyStyle.migrated(nil,legacy:0.70) == .young && GooseBodyStyle.migrated(nil,legacy:1) == .adult && GooseBodyStyle.migrated(nil,legacy:1.6) == .giant && GooseBodyStyle.migrated(5,legacy:1) == .rubber,"size migration preserves approximate scale and rigid toy selection")
             ensure(GooseApp.clampedOutline(-2)==0 && GooseApp.clampedOutline(40)==12,"outline clamps to 0–12 px")
             ensure(GooseApp.clampedAntialias(-1)==0 && GooseApp.clampedAntialias(12)==2,"antialias clamps to available levels")
-            ensure(GooseApp.clampedRenderResolution(1)==50 && GooseApp.clampedRenderResolution(150)==100,"render resolution clamps to supported interval")
+            ensure(GooseApp.clampedRenderResolution(1)==50 && GooseApp.clampedRenderResolution(150)==150 && GooseApp.clampedRenderResolution(300)==150,"render resolution clamps to supported interval")
             let mallardHead=Goose3DView.plumageRGB(index:3,spine:11,side:0.5),mallardRing=Goose3DView.plumageRGB(index:3,spine:8.86,side:0.5),mallardBody=Goose3DView.plumageRGB(index:3,spine:3,side:0.5)
             ensure(mallardHead.y>mallardHead.x*2 && mallardRing.x>0.9 && mallardRing.y>0.9 && mallardBody.x>0.5,"mallard green head, white ring and gray-brown body")
             let canadaNeck=Goose3DView.plumageRGB(index:4,spine:8,side:0.5),canadaCheek=Goose3DView.plumageRGB(index:4,spine:11.23,side:0.45)
             ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==7,"Canada goose black neck and white cheeks")
+            ensure(GooseWakeTrail.fixtureChecks(),"rubber duck directional bounded wake, fade and teleport reset")
+            ensure(GooseUpdateCheckPolicy.interval==3600 && GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.1")!,stored:"0.21.1") && !GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.2")!,stored:"0.21.1"),"hourly update polling and exact skip-version policy")
             ensure(GooseIdleMotion.fixtureChecks(),"five bounded idle bone animations")
             ensure(GooseWallet.fixtureChecks(),"quackcoins, persistent ownership, idempotent purchases and passive time")
             ensure(GooseBodyStyle.tiny.tempo>1 && GooseBodyStyle.giant.tempo<1 && GooseBodyStyle.adult.tempo==1,"small and large geese have distinct animation tempos")

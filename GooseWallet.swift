@@ -14,6 +14,8 @@ extension GooseHat {
         var owned:[Int]=[GooseHat.none.rawValue,GooseHat.santa.rawValue]
         var equipped=GooseHat.none.rawValue
         var remainder:Double=0
+        // Optional for backwards decoding of v0.21.0 wallet snapshots.
+        var rewardThirds:Int?=nil
     }
     static let key="gooseQuackCoinWalletV1"
     private let prefs:UserDefaults
@@ -29,6 +31,7 @@ extension GooseHat {
             clean.owned=Array(Set(clean.owned.filter{GooseHat(rawValue:$0) != nil} + [GooseHat.none.rawValue,GooseHat.santa.rawValue])).sorted()
             if !clean.owned.contains(clean.equipped){clean.equipped=GooseHat.none.rawValue}
             clean.remainder=clean.remainder.isFinite ? max(0,min(59.999,clean.remainder)):0
+            clean.rewardThirds=max(0,min(2,clean.rewardThirds ?? 0))
             state=clean
         } else {
             // Earlier development versions stored an outfit but no purchases.
@@ -54,6 +57,17 @@ extension GooseHat {
         let credited=min(Self.balanceLimit-state.balance,amount)
         guard credited>0 else{return 0}
         state.balance+=credited;flush();return credited
+    }
+    /// User-commanded antics earn exactly one third over time; preserve
+    /// fractional thirds without changing existing integer prices/balances.
+    @discardableResult func reward(_ base:Int,manual:Bool)->Int {
+        guard base==5 || base==15 else{return 0}
+        if !manual{return earn(base)}
+        let total=base+(state.rewardThirds ?? 0)
+        state.rewardThirds=total%3
+        let earned=earn(total/3)
+        if earned==0{flush()}
+        return earned
     }
     @discardableResult func advance(seconds:Double)->Int {
         guard seconds.isFinite,seconds>0 else{return 0}
@@ -97,6 +111,11 @@ extension GooseHat {
               restored.advance(seconds:30)==1,restored.remainderSeconds==0,restored.equip(.santa),restored.earn(-2)==0,
               !restored.purchase(.crown) else{return false}
         let final=GooseWallet(prefs:prefs)
-        return final.balance==wallet.balance+1 && final.owns(.beret) && final.owns(.santa) && final.equipped == .santa
+        guard final.balance==wallet.balance+1 && final.owns(.beret) && final.owns(.santa) && final.equipped == .santa else{return false}
+        let baseline=final.balance
+        guard final.reward(15,manual:false)==15,final.reward(15,manual:true)==5,
+              final.reward(5,manual:false)==5,final.reward(5,manual:true)==1 else{return false}
+        let resumed=GooseWallet(prefs:prefs)
+        return resumed.reward(5,manual:true)==2 && resumed.reward(5,manual:true)==2 && resumed.balance==baseline+30
     }
 }

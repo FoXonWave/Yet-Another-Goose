@@ -6,6 +6,7 @@ import Metal
 @main struct RenderingTests {
     @MainActor static func main() {
         _ = NSApplication.shared
+        if CommandLine.arguments.contains("--live-window") { liveWindow();return }
         let goose = Goose3DView(frame: CGRect(x: 0, y: 0, width: 194, height: 156))
         guard let gpu = MTLCreateSystemDefaultDevice() else { fatalError("A Metal device is required") }
         var checked = 0
@@ -15,7 +16,7 @@ import Metal
         }
         goose.setPlumage(index: 5)
         for aa in 0...2 {
-            for percent in [50, 70, 100] {
+            for percent in [50, 70, 100, 120, 150] {
                 guard let (image, width, height, samples) = goose.renderingFixture(outline: 6, antialias: aa, resolution: percent) else {
                     fatalError("Metal render failed at \(percent)% / MSAA \(aa)")
                 }
@@ -78,5 +79,35 @@ import Metal
         }
         goose.setHat(.none);check(!goose.hasHat && goose.hatMountValid,"Removing hat leaves no model node")
         print("RENDERING_TESTS_OK: \(checked) checks")
+    }
+    /// Live CAMetalLayer regression: unlike texture readback, this exercises
+    /// the actual AppKit compositor. Run with --live-window and inspect only
+    /// the fixture window (or screencapture -l with the printed window ID).
+    @MainActor static func liveWindow() {
+        let app=NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let window=NSWindow(contentRect:CGRect(x:80,y:80,width:800,height:260),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        window.title="Goose live render orientation fixture"
+        window.backgroundColor=NSColor(srgbRed:0.24,green:0.27,blue:0.31,alpha:1)
+        let root=NSView(frame:CGRect(x:0,y:0,width:800,height:260));root.wantsLayer=true;window.contentView=root
+        var birds=[Goose3DView]()
+        for (i,pair) in [(0,100),(6,100),(0,70),(6,150)].enumerated() {
+            let bird=Goose3DView(frame:CGRect(x:CGFloat(i)*200+3,y:30,width:194,height:156))
+            bird.setPlumage(index:6);root.addSubview(bird);bird.configureRendering(outline:pair.0,antialias:1,resolution:pair.1)
+            let label=NSTextField(labelWithString:"\(pair.0)px / \(pair.1)%")
+            label.frame=CGRect(x:CGFloat(i)*200+25,y:202,width:160,height:20);label.alignment = .center;label.textColor = .white;root.addSubview(label)
+            birds.append(bird)
+        }
+        window.orderFrontRegardless()
+        print("GOOSE_LIVE_WINDOW_ID: \(window.windowNumber)");fflush(stdout)
+        var ticks=0
+        let timer=Timer.scheduledTimer(withTimeInterval:0.05,repeats:true){_ in
+            MainActor.assumeIsolated {
+                birds.forEach{$0.syncPose()}
+                ticks+=1
+                if ticks>300 || !window.isVisible {app.stop(nil)}
+            }
+        }
+        app.run();timer.invalidate();window.orderOut(nil)
     }
 }

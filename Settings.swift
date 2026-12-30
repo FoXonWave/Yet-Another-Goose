@@ -626,6 +626,10 @@ private struct GooseLevelSlider: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                Text("Версия "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"))
+                    .font(.system(size:10,weight:.medium))
+                    .foregroundStyle(GoosePalette.muted)
+                    .monospacedDigit()
                 HStack(spacing: 3) {
                     Text("Crafted by")
                         .foregroundStyle(GoosePalette.muted)
@@ -918,10 +922,12 @@ private struct GooseLevelSlider: View {
             Divider().overlay(GoosePalette.coinStroke)
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:92),spacing:8),count:3),spacing:8) {
                 earningCard("+1 / мин","Пока гусь открыт",icon:"clock")
-                earningCard("+30","Кража курсора",icon:"cursorarrow")
+                earningCard("+15","Кража курсора",icon:"cursorarrow")
                 earningCard("+5","Показ контента",icon:"sparkles")
                     .help("Мем, GIF, шутка, совет или заметка")
             }
+            Text("По твоей команде — треть награды. Дробный остаток копится.")
+                .font(.system(size:11)).fixedSize(horizontal:false,vertical:true)
             }
             .foregroundStyle(GoosePalette.coinInk)
              .padding(18).frame(maxWidth:.infinity,alignment:.leading)
@@ -1121,9 +1127,9 @@ private struct GooseLevelSlider: View {
                 renderSlider("Сглаживание", value:["Выкл.","2× MSAA","4× MSAA"][model.state.gooseAntialias], range:0...2, step:1,
                              current:model.state.gooseAntialias){ value in model.perform{$0.setGooseAntialias(value)} }
                 Divider().padding(.vertical,6)
-                renderSlider("Разрешение модели",value:"\(model.state.gooseRenderResolution)%",range:50...100,step:10,
+                renderSlider("Разрешение модели",value:"\(model.state.gooseRenderResolution)%",range:50...150,step:10,
                              current:model.state.gooseRenderResolution){value in model.perform{$0.setGooseRenderResolution(value)}}
-                Text("Меньшее разрешение и сглаживание снижают нагрузку на графику; размер гуся не изменяется.")
+                Text("Ниже 100% — меньше нагрузка, выше 100% — более чёткая картинка. Размер гуся не изменяется.")
                     .font(.system(size:11)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
             }
             GooseSettingsCard("ГРЯЗНЫЕ СЛЕДЫ", icon: "pawprint.fill") {

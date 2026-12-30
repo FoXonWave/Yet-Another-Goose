@@ -150,8 +150,7 @@ private enum GooseSticker {
     }
 }
 
-/// Render to a texture with a genuinely reduced pixel count, then composite
-/// and upscale on the GPU. The window, hit testing and animation keep their
+/// Render at the selected pixel density, then composite and resample on the GPU. The window, hit testing and animation keep their
 /// original point dimensions. No CPU readback, screenshot or per-frame allocation.
 @MainActor private final class GooseMetalSurface:NSView {
     let gpu:MTLDevice
@@ -181,7 +180,11 @@ private enum GooseSticker {
         metal.contentsScale=backing;metal.drawableSize=CGSize(width:outW,height:outH)
         guard let drawable=metal.nextDrawable(),let command=queue.makeCommandBuffer(),
               let result=renderSource(outline:outline,antialias:antialias,resolution:resolution,backing:backing,outW:outW,outH:outH,command:command) else{flight.signal();return}
-        ci.render(result,to:drawable.texture,commandBuffer:command,bounds:CGRect(x:0,y:0,width:outW,height:outH),colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+        // The on-screen AppKit CAMetalLayer presents rows in the opposite
+        // vertical direction from the offscreen texture/CGImage fixture.
+        // Convert only at presentation; never invert the world or anchors.
+        let presented=result.transformed(by:CGAffineTransform(a:1,b:0,c:0,d:-1,tx:0,ty:CGFloat(outH)))
+        ci.render(presented,to:drawable.texture,commandBuffer:command,bounds:CGRect(x:0,y:0,width:outW,height:outH),colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
         let signal=flight
         command.addCompletedHandler{_ in signal.signal()}
         command.present(drawable);command.commit()
@@ -488,9 +491,9 @@ final class Goose3DView: NSView {
     private(set) var renderAntialias=1
     private(set) var renderResolution=100
     func configureRendering(outline:Int,antialias:Int,resolution:Int) {
-        stickerOutline=max(0,min(12,outline));renderAntialias=max(0,min(2,antialias));renderResolution=max(50,min(100,resolution))
+        stickerOutline=max(0,min(12,outline));renderAntialias=max(0,min(2,antialias));renderResolution=max(50,min(150,resolution))
         rendererView.antialiasingMode=[SCNAntialiasingMode.none,.multisampling2X,.multisampling4X][renderAntialias]
-        let custom=stickerOutline>0 || renderResolution<100
+        let custom=stickerOutline>0 || renderResolution != 100
         if custom && metalSurface==nil {
             if let surface=GooseMetalSurface(scene:world,camera:cameraNode,frame:bounds) {
                 surface.autoresizingMask=[.width,.height];surface.renderer.delegate=rendererView.delegate;addSubview(surface);metalSurface=surface
@@ -1251,12 +1254,13 @@ final class Goose3DView: NSView {
             shadowLight?.shadowColor=NSColor.black.withAlphaComponent((0.095-liftBlend*0.025)*CGFloat(1-0.85*tuck))
         }
         if bodyStyle.isRubber {
-            // A toy slides/waddles as a solid object. Painted eyes and bill
-            // never blink, turn, bend or open, even while the AI is thinking.
-            let hop=walk*0.065*pow(sin(p),2)
-            rubberRoot.simdPosition=SIMD3(0,hop+dance*0.035*motion.bob-rest*0.025,0)
-            rubberRoot.simdEulerAngles=SIMD3(walk*0.09*sin(p)+dance*0.12*motion.sway,
-                                            0,walk*0.07*sin(p*0.5)+0.05*calling+Float(liftBlend)*0.12*Float(liftTilt)-0.21*dive+0.08*emerge)
+            // A floating toy gently pitches and rolls on water rather than
+            // stepping or jumping. The head, eyes and bill remain rigid.
+            let swim=p*0.26
+            let buoyancy=(0.007+walk*0.019)*sin(swim)
+            rubberRoot.simdPosition=SIMD3(0,buoyancy+dance*0.035*motion.bob-rest*0.025,0)
+            rubberRoot.simdEulerAngles=SIMD3((0.025+walk*0.055)*sin(swim*0.83)+dance*0.12*motion.sway,
+                                            0,walk*0.045*cos(swim)-0.022*walk+0.05*calling+Float(liftBlend)*0.12*Float(liftTilt)-0.21*dive+0.08*emerge)
             rubberRoot.simdScale=SIMD3(repeating:1)
             planted=[false,false]
             groundBackspin(roll)
@@ -1406,6 +1410,7 @@ final class Goose3DView: NSView {
             return false
         }
     }
+    var waterAnchor:CGPoint {screenAnchor(rubberRoot,SCNVector3(0,0.10,0))}
     var headAnchor:CGPoint {bodyStyle.isRubber ? screenAnchor(rubberRoot,SCNVector3(0.83,1.63,0)):screenAnchor(headRig,SCNVector3(0.03,0.20,0))}
 
     var beakAnchor: CGPoint {
@@ -1438,7 +1443,7 @@ final class Goose3DView: NSView {
     /// Offscreen scene-only snapshot. Does not take a screen capture or read
     /// any desktop content, and therefore needs no permissions.
     func previewImage(size: CGSize = CGSize(width: 720, height: 580)) -> NSImage? {
-        if (stickerOutline>0 || renderResolution<100),bounds.height>0,abs(size.width/size.height-bounds.width/bounds.height)<0.01,
+        if (stickerOutline>0 || renderResolution != 100),bounds.height>0,abs(size.width/size.height-bounds.width/bounds.height)<0.01,
            let (image,_,_,_)=renderingFixture(outline:stickerOutline,antialias:renderAntialias,resolution:renderResolution,backing:size.height/bounds.height) {
             return image
         }
