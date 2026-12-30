@@ -377,6 +377,7 @@ final class GoosePanel: NSPanel {
     var gooseAntialias=1
     var gooseRenderResolution=100
     var settingsTheme=0
+    var settingsIllustrated=true
     var nextIdleRoutine=Double.greatestFiniteMagnitude
     var wakeIdlePending=false
     var idleRoutineStart:Double=0
@@ -544,6 +545,7 @@ final class GoosePanel: NSPanel {
         gooseAntialias=Self.clampedAntialias(prefs.object(forKey:"gooseAntialias") as? Int ?? 1)
         gooseRenderResolution=Self.clampedRenderResolution(prefs.object(forKey:"gooseRenderResolution") as? Int ?? 100)
         settingsTheme=max(0,min(2,prefs.integer(forKey:"settingsTheme")))
+        settingsIllustrated=prefs.object(forKey:"settingsIllustrated") as? Bool ?? true
         sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
         GooseAIBackend.migratePreferences(prefs)
         gooseRole=String((prefs.string(forKey:"gooseRole") ?? "").prefix(1500))
@@ -1000,6 +1002,7 @@ final class GoosePanel: NSPanel {
     func setGooseRenderResolution(_ value:Int){
         gooseRenderResolution=Self.clampedRenderResolution(value);prefs.set(gooseRenderResolution,forKey:"gooseRenderResolution");applyGooseRendering()
     }
+    func setSettingsIllustrated(_ illustrated:Bool){settingsIllustrated=illustrated;prefs.set(illustrated,forKey:"settingsIllustrated")}
     func setSettingsTheme(_ theme:Int){settingsTheme=max(0,min(2,theme));prefs.set(settingsTheme,forKey:"settingsTheme")}
     @objc func setFrequencyMode(_ sender:NSMenuItem){
         frequencyMode=sender.tag==1 ? 1:0;prefs.set(frequencyMode,forKey:"frequencyMode")
