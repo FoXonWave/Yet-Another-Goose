@@ -12,6 +12,11 @@ from collections import defaultdict
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from HatRemodelsA import remodel_a
 from HatRemodelsB import remodel_b
+from HatRemodelsC import remodel_c, enlarge_c
+try:
+    from HatRemodelsD import remodel_d
+except ImportError:
+    remodel_d = None
 
 src,out,blend=map(Path,sys.argv[sys.argv.index("--")+1:sys.argv.index("--")+4])
 out.mkdir(parents=True,exist_ok=True)
@@ -170,6 +175,14 @@ def rivets(tree,z,material,n=8):
         p=radial(tree,TAU*i/n,z,.0015)
         if p is not None:sphere("Small flush rivet",p,.0075,material)
 def refine(i,original):
+    if i in (34,54):
+        for ob in original:bpy.data.objects.remove(ob,do_unlink=True)
+        assert remodel_c(i,mesh_obj,clean_mesh,sphere,curve,torus,mat)
+        return
+    if i in (10,13,14,15) and remodel_d is not None:
+        for ob in original:bpy.data.objects.remove(ob,do_unlink=True)
+        assert remodel_d(i,mesh_obj,clean_mesh,sphere,curve,torus,mat)
+        return
     if i in (45,47,52,53):
         for ob in original:bpy.data.objects.remove(ob,do_unlink=True)
         assert remodel_a(i,mesh_obj,clean_mesh,sphere,curve,torus,mat)
@@ -294,17 +307,20 @@ def export_hat(i,objects):
     count=sum(len(v[1])//3 for v in groups.values())
     return count, path.stat().st_size
 
-ids=[int(p.stem.split('-')[-1]) for p in src.glob('Hat-*.obj')]
+ids=sorted(set(int(p.stem.split('-')[-1]) for p in src.glob('Hat-*.obj')) | {54})
 wanted=set(map(int,sys.argv[sys.argv.index("--")+4:])) if len(sys.argv)>sys.argv.index("--")+4 else set(ids)
 manifest={}
 for i in sorted(wanted):
     existing=set(bpy.context.scene.objects)
-    bpy.ops.wm.obj_import(filepath=str(src/f'Hat-{i}.obj'),forward_axis='Y',up_axis='Z')
+    if (src/f'Hat-{i}.obj').exists():
+        bpy.ops.wm.obj_import(filepath=str(src/f'Hat-{i}.obj'),forward_axis='Y',up_axis='Z')
     original=list(set(bpy.context.scene.objects)-existing)
     bpy.context.view_layer.update()
     refine(i,original)
     bpy.context.view_layer.update()
     current=[o for o in bpy.context.scene.objects if o not in existing]
+    enlarge_c(i,current,sphere,mat)
+    bpy.context.view_layer.update()
     count,size=export_hat(i,current)
     # Organize editable Blender source in separate collections, arranged as
     # a catalogue only after exporting unchanged crown-relative coordinates.

@@ -23,8 +23,13 @@ import Metal
                   let rep=NSBitmapImageRep(data:image.tiffRepresentation!) else{fatalError(h.title)}
             var minX=rep.pixelsWide,minY=rep.pixelsHigh,maxX=0,maxY=0
             for y in 0..<rep.pixelsHigh{for x in 0..<rep.pixelsWide{
-                if (rep.colorAt(x:x,y:y)?.alphaComponent ?? 0)>0.24{minX=min(minX,x);minY=min(minY,y);maxX=max(maxX,x);maxY=max(maxY,y)}
+                if (rep.colorAt(x:x,y:y)?.alphaComponent ?? 0)>0.006{minX=min(minX,x);minY=min(minY,y);maxX=max(maxX,x);maxY=max(maxY,y)}
             }}
+            // Use the faintest visible shadow in the bounds, then preserve a
+            // transparent skirt so neither soft shadow nor tall hat is cut.
+            let pad=12
+            minX=max(0,minX-pad);minY=max(0,minY-pad)
+            maxX=min(rep.pixelsWide-1,maxX+pad);maxY=min(rep.pixelsHigh-1,maxY+pad)
             guard let cut=rep.cgImage?.cropping(to:CGRect(x:minX,y:minY,width:maxX-minX+1,height:maxY-minY+1)) else{fatalError(h.title)}
             let canvas=NSImage(size:CGSize(width:280,height:220),flipped:false){_ in
                 let f=min(252/CGFloat(cut.width),194/CGFloat(cut.height));let w=CGFloat(cut.width)*f,h=CGFloat(cut.height)*f

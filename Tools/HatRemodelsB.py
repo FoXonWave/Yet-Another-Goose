@@ -99,26 +99,49 @@ def remodel_b(i,mesh_obj,clean_mesh,sphere,curve,torus,mat):
         return True
 
     if i==23:
-        # Larger (0.49 high vs original ~.42); hollow moulded traffic cone,
-        # real square rounded weighted rubber foot, tapered open tip/rim.
-        orange=mat(0xf57c26);darkOrange=mat(0xca4d19);rubber=mat(0x393b3c);rubberEdge=mat(0x585b59);reflector=mat(0xfff8e2);reflectorEdge=mat(0xe7e6dc)
-        # rounded square footprint generated from superellipse rings.
-        verts=[];faces=[];n=64
-        for radius,z in ((.225,-.023),(.245,-.012),(.245,.018),(.231,.034),(.201,.043),(.187,.023),(.169,-.015)):
+        # The foot, bevel, round shoulder and hollow cone are one continuous
+        # injection-moulded shell. The cross-section changes from rounded
+        # square to circle gradually, eliminating the previous annular gap.
+        orange=mat(0xf57c26);darkOrange=mat(0xca4d19);rubberEdge=mat(0xde5d17);reflector=mat(0xfff8e2)
+        # radius, elevation, superellipse exponent (0.40 square, 1 round).
+        # Outer profile up to open tip, then inner wall back to underside.
+        profile=[
+            (.225,-.023,.40),(.238,-.021,.40),(.245,-.012,.40),(.245,.018,.40),
+            (.240,.026,.40),(.231,.034,.40),(.222,.038,.54),(.209,.041,.73),
+            (.196,.050,.92),(.187,.061,1.0),(.181,.070,1.0),
+            (.165,.095,1.0),(.143,.165,1.0),(.108,.264,1.0),
+            (.068,.367,1.0),(.031,.461,1.0),(.025,.475,1.0),
+            (.019,.478,1.0),(.013,.475,1.0),(.012,.459,1.0),
+            (.055,.365,1.0),(.095,.262,1.0),(.132,.160,1.0),
+            (.155,.091,1.0),(.168,.043,1.0),(.172,.005,1.0),
+            (.174,-.016,1.0),(.179,-.023,1.0)
+        ]
+        n=96;verts=[];faces=[]
+        for radius,z,exponent in profile:
             for j in range(n):
-                a=TAU*j/n;c=math.cos(a);s=math.sin(a)
-                verts.append((radius*math.copysign(abs(c)**.40,c),radius*math.copysign(abs(s)**.40,s),z))
-        for k in range(7):
+                a=TAU*j/n;c=math.cos(a);ss=math.sin(a)
+                verts.append((radius*math.copysign(abs(c)**exponent,c),radius*math.copysign(abs(ss)**exponent,ss),z))
+        for k in range(len(profile)):
             for j in range(n):
-                q=(j+1)%n;l=(k+1)%7
+                q=(j+1)%n;l=(k+1)%len(profile)
                 faces.append((k*n+j,k*n+q,l*n+q,l*n+j))
-        mesh("Hollow square rubber ballast",verts,faces,rubber)
-        spin("Open safety cone body",[(.187,.026),(.183,.052),(.165,.095),(.143,.165),(.108,.264),(.068,.367),(.031,.461),(.025,.475),(.013,.475),(.012,.459),(.055,.365),(.095,.262),(.132,.16),(.155,.091),(.168,.043)],orange,closed=True)
-        # High-visibility stripes preserve the conical contour.
-        spin("Broad upper reflective stripe",[(.1085,.262),(.1085,.262),(.080,.337),(.077,.337),(.1055,.262)],reflector,closed=True)
-        spin("Broad lower reflective stripe",[(.156,.125),(.156,.125),(.131,.195),(.128,.195),(.153,.125)],reflector,closed=True)
+        mesh("Continuous moulded orange cone and square foot",verts,faces,orange)
+        # Reflective bands use the same exact cone profile with a tiny
+        # positive offset, including slope breaks. No coplanar triangles
+        # flicker at the edge of either stripe.
+        flank=[(r,z) for r,z,e in profile[9:17]]
+        def cone_radius(z):
+            for (ra,za),(rb,zb) in zip(flank,flank[1:]):
+                if za<=z<=zb:return ra+(rb-ra)*(z-za)/(zb-za)
+            raise ValueError("Band outside cone")
+        def stripe(name,z0,z1):
+            levels=[z0]+[z for _,z in flank if z0<z<z1]+[z1]
+            outer=[(cone_radius(z)+.003,z) for z in levels]
+            inner=[(cone_radius(z)-.001,z) for z in reversed(levels)]
+            spin(name,outer+inner,reflector,seg=n,closed=True)
+        stripe("Broad upper reflective stripe",.262,.337)
+        stripe("Broad lower reflective stripe",.125,.195)
         torus("Rounded orange open lip",(0,0,.473),.019,.006,darkOrange)
-        torus("Moulded first shoulder",(0,0,.049),.180,.004,darkOrange)
         # four small rubber corner ridges, softly modelled.
         for x in (-1,1):
             for y in (-1,1):
