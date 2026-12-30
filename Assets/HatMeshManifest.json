@@ -1,7 +1,7 @@
 {
   "1": {
-    "triangles": 4972,
-    "bytes": 124628,
+    "triangles": 9076,
+    "bytes": 233816,
     "objects": 34
   },
   "2": {
@@ -20,18 +20,18 @@
     "objects": 12
   },
   "5": {
-    "triangles": 37584,
-    "bytes": 931184,
+    "triangles": 41416,
+    "bytes": 1062452,
     "objects": 54
   },
   "6": {
-    "triangles": 3218,
-    "bytes": 92480,
+    "triangles": 8054,
+    "bytes": 225212,
     "objects": 25
   },
   "7": {
-    "triangles": 3520,
-    "bytes": 100568,
+    "triangles": 8770,
+    "bytes": 243428,
     "objects": 26
   },
   "8": {
@@ -40,38 +40,38 @@
     "objects": 28
   },
   "9": {
-    "triangles": 15512,
-    "bytes": 393536,
+    "triangles": 19352,
+    "bytes": 503444,
     "objects": 38
   },
   "10": {
-    "triangles": 14728,
-    "bytes": 412280,
+    "triangles": 17928,
+    "bytes": 492932,
     "objects": 106
   },
   "11": {
-    "triangles": 4532,
-    "bytes": 123848,
+    "triangles": 9658,
+    "bytes": 264548,
     "objects": 27
   },
   "12": {
-    "triangles": 5124,
-    "bytes": 135428,
+    "triangles": 9212,
+    "bytes": 244736,
     "objects": 27
   },
   "13": {
-    "triangles": 23292,
-    "bytes": 650636,
+    "triangles": 26496,
+    "bytes": 731432,
     "objects": 40
   },
   "14": {
-    "triangles": 19236,
-    "bytes": 562424,
+    "triangles": 22440,
+    "bytes": 643220,
     "objects": 201
   },
   "15": {
-    "triangles": 12004,
-    "bytes": 305024,
+    "triangles": 15210,
+    "bytes": 386132,
     "objects": 13
   },
   "16": {
@@ -80,18 +80,18 @@
     "objects": 38
   },
   "17": {
-    "triangles": 9976,
-    "bytes": 248036,
+    "triangles": 13644,
+    "bytes": 353384,
     "objects": 19
   },
   "18": {
-    "triangles": 9836,
-    "bytes": 247856,
+    "triangles": 20354,
+    "bytes": 549044,
     "objects": 29
   },
   "19": {
-    "triangles": 5548,
-    "bytes": 142640,
+    "triangles": 9590,
+    "bytes": 250700,
     "objects": 22
   },
   "20": {
@@ -100,13 +100,13 @@
     "objects": 73
   },
   "21": {
-    "triangles": 10456,
-    "bytes": 263972,
+    "triangles": 14748,
+    "bytes": 380768,
     "objects": 30
   },
   "22": {
-    "triangles": 7392,
-    "bytes": 193688,
+    "triangles": 11582,
+    "bytes": 306980,
     "objects": 32
   },
   "23": {
@@ -115,53 +115,53 @@
     "objects": 8
   },
   "24": {
-    "triangles": 9496,
-    "bytes": 244232,
+    "triangles": 12744,
+    "bytes": 331628,
     "objects": 30
   },
   "25": {
-    "triangles": 5600,
-    "bytes": 142940,
+    "triangles": 10136,
+    "bytes": 270848,
     "objects": 17
   },
   "26": {
-    "triangles": 8220,
-    "bytes": 204368,
+    "triangles": 11290,
+    "bytes": 283172,
     "objects": 24
   },
   "27": {
-    "triangles": 7348,
-    "bytes": 191096,
+    "triangles": 10718,
+    "bytes": 290564,
     "objects": 27
   },
   "28": {
-    "triangles": 5978,
-    "bytes": 154304,
+    "triangles": 9656,
+    "bytes": 249668,
     "objects": 28
   },
   "29": {
-    "triangles": 8596,
-    "bytes": 211568,
+    "triangles": 13094,
+    "bytes": 335612,
     "objects": 19
   },
   "30": {
-    "triangles": 8756,
-    "bytes": 238484,
+    "triangles": 13390,
+    "bytes": 360944,
     "objects": 33
   },
   "31": {
-    "triangles": 8916,
-    "bytes": 229688,
+    "triangles": 13520,
+    "bytes": 357908,
     "objects": 31
   },
   "32": {
-    "triangles": 6832,
-    "bytes": 175292,
+    "triangles": 10038,
+    "bytes": 262064,
     "objects": 27
   },
   "33": {
-    "triangles": 6864,
-    "bytes": 191204,
+    "triangles": 10514,
+    "bytes": 287000,
     "objects": 56
   },
   "34": {
@@ -170,13 +170,13 @@
     "objects": 31
   },
   "35": {
-    "triangles": 7168,
-    "bytes": 178340,
+    "triangles": 11354,
+    "bytes": 290240,
     "objects": 18
   },
   "36": {
-    "triangles": 9248,
-    "bytes": 246716,
+    "triangles": 16298,
+    "bytes": 443600,
     "objects": 29
   },
   "37": {
@@ -195,28 +195,28 @@
     "objects": 4
   },
   "40": {
-    "triangles": 7444,
-    "bytes": 193736,
+    "triangles": 11336,
+    "bytes": 303020,
     "objects": 31
   },
   "41": {
-    "triangles": 11476,
-    "bytes": 285788,
+    "triangles": 14686,
+    "bytes": 372272,
     "objects": 31
   },
   "42": {
-    "triangles": 10564,
-    "bytes": 266216,
+    "triangles": 14964,
+    "bytes": 394148,
     "objects": 31
   },
   "43": {
-    "triangles": 5112,
-    "bytes": 134936,
+    "triangles": 8920,
+    "bytes": 235148,
     "objects": 28
   },
   "44": {
-    "triangles": 17944,
-    "bytes": 456500,
+    "triangles": 22156,
+    "bytes": 611864,
     "objects": 30
   },
   "45": {
@@ -225,33 +225,33 @@
     "objects": 45
   },
   "46": {
-    "triangles": 25192,
-    "bytes": 622364,
+    "triangles": 29728,
+    "bytes": 766280,
     "objects": 39
   },
   "47": {
-    "triangles": 14952,
-    "bytes": 416924,
+    "triangles": 18729,
+    "bytes": 518324,
     "objects": 21
   },
   "48": {
-    "triangles": 4202,
-    "bytes": 105968,
+    "triangles": 8932,
+    "bytes": 235484,
     "objects": 17
   },
   "49": {
-    "triangles": 5054,
-    "bytes": 134624,
+    "triangles": 9184,
+    "bytes": 249284,
     "objects": 27
   },
   "50": {
-    "triangles": 6284,
-    "bytes": 165644,
+    "triangles": 10652,
+    "bytes": 281864,
     "objects": 28
   },
   "51": {
-    "triangles": 23180,
-    "bytes": 569924,
+    "triangles": 26794,
+    "bytes": 682328,
     "objects": 42
   },
   "52": {

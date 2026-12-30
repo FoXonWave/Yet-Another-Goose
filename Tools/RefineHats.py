@@ -12,6 +12,7 @@ from collections import defaultdict
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from HatRemodelsA import remodel_a
 from HatRemodelsB import remodel_b
+from HatCavities import hollow_hat
 from HatRemodelsC import remodel_c, enlarge_c
 try:
     from HatRemodelsD import remodel_d
@@ -320,6 +321,8 @@ for i in sorted(wanted):
     bpy.context.view_layer.update()
     current=[o for o in bpy.context.scene.objects if o not in existing]
     enlarge_c(i,current,sphere,mat)
+    bpy.context.view_layer.update()
+    hollow_hat(i,current,mat)
     bpy.context.view_layer.update()
     count,size=export_hat(i,current)
     # Organize editable Blender source in separate collections, arranged as
