@@ -442,6 +442,83 @@ struct GooseCustomBody:Codable, Equatable {
     var isSage:Bool {age>=9}
 }
 
+/// The skin uses five independently posed neck bones and a rigid head.
+/// All coordinates are in the unscaled body-motion space. Morphological
+/// body scale is applied to the body skin bone, never inherited by the
+/// rotated neck/head. This prevents nonuniform scale × rotation shear.
+private enum GooseNeckGeometry {
+    static let shoulder = SIMD3<Float>(0.51,1.04,0)
+    static let headBind = SIMD3<Float>(0.81,1.84,0)
+    static let spine:[SIMD3<Float>] = [
+        SIMD3(0.52,1.03,0),SIMD3(0.53,1.25,0),SIMD3(0.50,1.47,0),
+        SIMD3(0.53,1.66,0),SIMD3(0.65,1.80,0)
+    ]
+    static let restParameters:[Float]=[0,0.23,0.44,0.65,0.83]
+    struct Pose {
+        let neck:[SIMD3<Float>]
+        let head:SIMD3<Float>
+        let rotations:[simd_quatf]
+    }
+    static func pose(torso:SIMD3<Float>,headScale:Float,morphology:Float,length:Float,
+                     rotation:simd_quatf,headOffset:SIMD3<Float>,rest:Float)->Pose {
+        let root=shoulder*torso
+        let actualLength=max(0.28,length)*torso.y
+        func awake(_ local:SIMD3<Float>)->SIMD3<Float> {
+            root+rotation.act(SIMD3(local.x,local.y*actualLength,local.z))
+        }
+        let awakeHead=awake(headOffset)
+        // Fold towards the shoulders/back, scaling the reach to the real
+        // neck and head morphology instead of shortening a rotated neck
+        // by a fixed amount. A gosling doesn't need to reach the far wing.
+        let reach=max(0,min(1,(morphology-0.45)/1.10))
+        let foldLength=max(0.45,morphology)
+        let restingHead=SIMD3<Float>(root.x-(0.27+0.48*reach)*torso.x,
+                                     max(root.y+0.14*headScale,torso.y*1.17+0.12*headScale),
+                                     (0.10+0.15*reach)*torso.z)
+        let c1=root+SIMD3(0.035,0.30*foldLength*torso.y,0.10*reach)
+        let c2=restingHead+SIMD3(0.09*torso.x,0.16*foldLength,0.02)
+        func folded(_ t:Float)->SIMD3<Float> {
+            let u=1-t
+            return root*(u*u*u)+c1*(3*u*u*t)+c2*(3*u*t*t)+restingHead*(t*t*t)
+        }
+        let blend=max(0,min(1,rest))
+        let upright=spine.map{awake($0-shoulder)}+[awakeHead]
+        let foldedCenters=restParameters.map{folded($0)}+[restingHead]
+        // Interpolate segment arcs, not their endpoints. At mid-transition
+        // opposite-facing upright/folded segments otherwise cancel and
+        // become nearly zero-length, creating a sharp kink in the skin.
+        var centers=[simd_mix(upright[0],foldedCenters[0],SIMD3<Float>(repeating:blend))]
+        let identity=simd_quatf(angle:0,axis:SIMD3<Float>(0,1,0))
+        for i in 1..<upright.count {
+            let a=upright[i]-upright[i-1],b=foldedCenters[i]-foldedCenters[i-1]
+            let la=max(0.001,simd_length(a)),lb=max(0.001,simd_length(b))
+            let dirA=simd_length_squared(a)>0.000001 ? a/la:SIMD3<Float>(0,1,0)
+            let dirB=simd_length_squared(b)>0.000001 ? b/lb:dirA
+            let turn=simd_quatf(from:dirA,to:dirB)
+            let direction=simd_slerp(identity,turn,blend).act(dirA)
+            centers.append(centers[i-1]+direction*(la+(lb-la)*blend))
+        }
+        let posed=Array(centers.dropLast()),posedHead=centers.last!
+        let bodyPrev=SIMD3<Float>(0.38,0.83,0)*torso
+        let bindPrev=SIMD3<Float>(0.38,0.83,0)
+        var rotations=[simd_quatf]()
+        for i in spine.indices {
+            let a=i==0 ? bodyPrev:posed[i-1]
+            let b=i==spine.count-1 ? posedHead:posed[i+1]
+            let bindA=i==0 ? bindPrev:spine[i-1]
+            let bindB=i==spine.count-1 ? headBind:spine[i+1]
+            let bindT=simd_normalize(bindB-bindA)
+            let delta=b-a
+            let tangent=simd_length_squared(delta)>0.000001 ? simd_normalize(delta):rotation.act(bindT)
+            // Keep the authored roll of the neck but match the tangent of
+            // its revised centreline. No nonuniform scale on a rotated bone.
+            let base=rotation.act(bindT)
+            rotations.append(simd_quatf(from:base,to:tangent)*rotation)
+        }
+        return Pose(neck:posed,head:posedHead,rotations:rotations)
+    }
+}
+
 /// Rubber duck proportions remain rigid; this is only its independent scale.
 enum GooseRubberSize {
     static let standard = 4
@@ -1007,7 +1084,9 @@ final class Goose3DView: NSView {
     private var boomboxSide:Float=1
     private let yawRoot = SCNNode()
     private let bodyRig = SCNNode()
-    private let neckRig = SCNNode()
+    private let bodyBone = SCNNode()
+    private let neckBones = (0..<5).map{_ in SCNNode()}
+    private let neckPosePivot = SCNNode()
     private let headRig = SCNNode()
     private let mandible = SCNNode()
     private let note = SCNNode()
@@ -1308,30 +1387,30 @@ final class Goose3DView: NSView {
         spineSample.append(Float(control.count-1))
         let geometry = Self.loft(points, radii:radii, sides:sides, material:material,skinUV:true)
 
-        // Bind-pose bones. The eye, bill, mandible and paper attach to
-        // HeadPivot; the visible skin shares the same moving head.
-        let bodyBone = SCNNode()
-        bodyBone.name="BodySkinBone"
-        bodyRig.addChildNode(bodyBone)
-        neckRig.name="NeckPivot"
-        neckRig.simdPosition=SIMD3<Float>(0.51,1.04,0)
-        bodyRig.addChildNode(neckRig)
-        headRig.name="HeadPivot"
-        headRig.simdPosition=SIMD3<Float>(0.30,0.80,0)
-        neckRig.addChildNode(headRig)
+        // The body-motion root stays orthonormal. Body shape belongs to
+        // BodySkinBone, each neck segment is an independent weighted bone,
+        // and HeadPivot independently carries the bill/eyes/accessories.
+        bodyBone.name="BodySkinBone";bodyRig.addChildNode(bodyBone)
+        for i in neckBones.indices {
+            neckBones[i].name="NeckSkinBone \(i+1)"
+            neckBones[i].simdPosition=GooseNeckGeometry.spine[i]
+            bodyRig.addChildNode(neckBones[i])
+        }
+        headRig.name="HeadPivot";headRig.simdPosition=GooseNeckGeometry.headBind
+        bodyRig.addChildNode(headRig)
 
         var weights = [Float]()
         var indices = [UInt16]()
-        func ramp(_ lo:Float,_ hi:Float,_ t:Float)->Float {
-            let x=max(0,min(1,(t-lo)/(hi-lo)))
-            return x*x*(3-2*x)
-        }
+        let knots:[Float]=[5.1,6,7,8,9,10,11]
         for t in spineSample {
-            let n = ramp(5.1,7.8,t)
-            let h = ramp(9.1,10.8,t)
+            let lo=max(0,min(knots.count-2,(knots.lastIndex(where:{$0<=t}) ?? 0)))
+            let u=max(0,min(1,(t-knots[lo])/(knots[lo+1]-knots[lo])))
+            // Linear centreline interpolation with a small smoothstep blend
+            // keeps cross sections round and avoids hinge-like transitions.
+            let blend=u*0.75+(u*u*(3-2*u))*0.25
             for _ in 0..<sides {
-                weights.append(contentsOf:[1-n,n*(1-h),n*h,0])
-                indices.append(contentsOf:[0,1,2,0])
+                weights.append(contentsOf:[1-blend,blend,0,0])
+                indices.append(contentsOf:[UInt16(lo),UInt16(lo+1),0,0])
             }
         }
         let weightData=weights.withUnsafeBufferPointer { Data(buffer:$0) }
@@ -1343,12 +1422,11 @@ final class Goose3DView: NSView {
         let indexSource=SCNGeometrySource(data:indexData,semantic:.boneIndices,
             vectorCount:count,usesFloatComponents:false,componentsPerVector:4,
             bytesPerComponent:MemoryLayout<UInt16>.size,dataOffset:0,dataStride:4*MemoryLayout<UInt16>.size)
-        let inverse:[NSValue]=[
-            NSValue(scnMatrix4:SCNMatrix4Identity),
-            NSValue(scnMatrix4:SCNMatrix4MakeTranslation(-0.51,-1.04,0)),
-            NSValue(scnMatrix4:SCNMatrix4MakeTranslation(-0.81,-1.84,0))
-        ]
-        let skin=SCNSkinner(baseGeometry:geometry,bones:[bodyBone,neckRig,headRig],
+        let inverse:[NSValue]=[NSValue(scnMatrix4:SCNMatrix4Identity)] +
+            (GooseNeckGeometry.spine+[GooseNeckGeometry.headBind]).map{
+                NSValue(scnMatrix4:SCNMatrix4MakeTranslation(CGFloat(-$0.x),CGFloat(-$0.y),CGFloat(-$0.z)))
+            }
+        let skin=SCNSkinner(baseGeometry:geometry,bones:[bodyBone]+neckBones+[headRig],
                             boneInverseBindTransforms:inverse,
                             boneWeights:weightSource,boneIndices:indexSource)
         skin.skeleton=bodyRig
@@ -1499,7 +1577,7 @@ final class Goose3DView: NSView {
             // Long overlapping slate-blue flight feathers toward the tail.
             for i in 0..<6 {
                 let f=Float(i)/5
-                feather("Layered flight feather \(i)",parent:bodyRig,root:SIMD3(-0.25+f*0.09,0.91+f*0.15,side*(0.48-f*0.065)),
+                feather("Layered flight feather \(i)",parent:bodyBone,root:SIMD3(-0.25+f*0.09,0.91+f*0.15,side*(0.48-f*0.065)),
                         bend:SIMD3(-0.64,0.93+f*0.12,side*(0.425-f*0.035)),
                         tip:SIMD3(-1.08+f*0.07,1.015+f*0.085,side*(0.185+f*0.068)),
                         outward:SIMD3(0,0.23,side),width:0.081-f*0.016,depth:0.013,material:flight[i==2 || i==5 ? 2:i%2])
@@ -1507,7 +1585,7 @@ final class Goose3DView: NSView {
             // Golden side coverts are short, supple and laid in two rows.
             for row in 0..<2 { for i in 0..<7 {
                 let f=Float(i)/6,q=Float(row)
-                feather("Golden side covert \(row)-\(i)",parent:bodyRig,
+                feather("Golden side covert \(row)-\(i)",parent:bodyBone,
                         root:SIMD3(0.23-f*0.48,0.79+q*0.155+f*0.033,side*(0.445+0.078*sin(f*Float.pi)-q*0.026)),
                         bend:SIMD3(0.04-f*0.55,0.82+q*0.17+f*0.04,side*(0.53-0.029*q-0.072*f)),
                         tip:SIMD3(-0.12-f*0.55,0.82+q*0.18+f*0.09,side*(0.49-0.037*q-0.087*f)),
@@ -1515,13 +1593,13 @@ final class Goose3DView: NSView {
             }}
             // Distinct Mandarin sail: a broad curved feather which is thin in
             // depth, begins inside the wing, and sweeps upward along the back.
-            feather("Sculpted orange sail",parent:bodyRig,root:SIMD3(-0.32,0.90,side*0.42),
+            feather("Sculpted orange sail",parent:bodyBone,root:SIMD3(-0.32,0.90,side*0.42),
                     bend:SIMD3(-0.58,1.17,side*0.48),tip:SIMD3(-0.86,1.40,side*0.25),
                     outward:SIMD3(0,0.27,side),width:0.23,depth:0.020,material:sail)
-            feather("Orange sail fold",parent:bodyRig,root:SIMD3(-0.33,0.94,side*0.436),
+            feather("Orange sail fold",parent:bodyBone,root:SIMD3(-0.33,0.94,side*0.436),
                     bend:SIMD3(-0.59,1.18,side*0.50),tip:SIMD3(-0.85,1.385,side*0.268),
                     outward:SIMD3(0,0.20,side),width:0.056,depth:0.011,material:sailLight)
-            feather("Orange sail lower edge",parent:bodyRig,root:SIMD3(-0.35,0.92,side*0.441),
+            feather("Orange sail lower edge",parent:bodyBone,root:SIMD3(-0.35,0.92,side*0.441),
                     bend:SIMD3(-0.63,1.025,side*0.47),tip:SIMD3(-0.86,1.30,side*0.28),
                     outward:SIMD3(0,0.16,side),width:0.045,depth:0.012,material:sailDark)
         }
@@ -1529,7 +1607,7 @@ final class Goose3DView: NSView {
         // geometry together to avoid a separate scene node for every feather.
         let individualFeathers=mandarinFeatures
         mandarinFeatures.removeAll(keepingCapacity:true)
-        for parent in [headRig,bodyRig] {
+        for parent in [headRig,bodyBone] {
             let group=SCNNode()
             for node in individualFeathers where node.parent === parent {
                 node.removeFromParentNode();group.addChildNode(node)
@@ -1939,18 +2017,27 @@ final class Goose3DView: NSView {
         let bodySway:Float = sway*(1-tuck)+dance*0.035*motion.sway
         bodyRig.simdPosition = SIMD3(0, bodyHeight+dancingHeight+effectiveDrop, bodySway)
         let torso=effectiveTorso
-        bodyRig.simdScale = torso * SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
+        let posedTorso=torso * SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
+        bodyRig.simdScale = SIMD3(repeating:1)
+        bodyBone.simdScale = posedTorso
         bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)+talk*0.018*motion.nod+routine.lean-0.19*dive+0.08*emerge
         bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)+dance*0.065*motion.sway+routine.roll+0.045*scratch
         bodyRig.simdEulerAngles.y = dance*0.075*motion.sway
-        neckRig.simdEulerAngles.y=Float(neckTurn)*(1-rest) - rest*0.18
-        neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)-dance*0.045*motion.sway
-        neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.12*tuck - 0.47*dive - 0.24*peck + 0.18*emerge + routine.neck + 1.52*backTuck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
+        neckPosePivot.simdEulerAngles.y=Float(neckTurn)*(1-rest)-rest*0.18
+        neckPosePivot.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)-dance*0.045*motion.sway
+        neckPosePivot.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.12*tuck - 0.47*dive - 0.24*peck + 0.18*emerge + routine.neck + 1.52*backTuck + 0.07*calling + Float(gazePitch)*0.35*(1-rest)
         let duckNeck:Float=(currentPlumage==6 ? 0.84:1)*effectiveNeck
-        neckRig.simdScale = SIMD3(1,max(0.22,duckNeck+0.105*calling-0.10*tuck-rest*0.34+routine.neckReach-0.24*backTuck),1)
-        headRig.simdPosition=SIMD3(0.30-rest*0.10-0.37*backTuck,0.80-rest*0.09-0.08*backTuck,rest*0.14-0.42*backTuck)
+        let length=duckNeck+0.105*calling-0.10*tuck+routine.neckReach-0.24*backTuck
         let head=effectiveHead
-        headRig.simdScale=SIMD3(head/torso.x,head/(torso.y*duckNeck),head/torso.z)
+        let neckPose=GooseNeckGeometry.pose(torso:posedTorso,headScale:head,morphology:duckNeck,length:length,
+            rotation:neckPosePivot.simdOrientation,headOffset:SIMD3(0.30-0.37*backTuck,0.80-0.08*backTuck,-0.42*backTuck),rest:rest)
+        for i in neckBones.indices {
+            neckBones[i].simdPosition=neckPose.neck[i]
+            neckBones[i].simdOrientation=neckPose.rotations[i]
+            neckBones[i].simdScale=SIMD3(repeating:1)
+        }
+        headRig.simdPosition=neckPose.head
+        headRig.simdScale=SIMD3(repeating:head)
         headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)+routine.headYaw+0.40*backTuck
         headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04-dance*0.060*motion.sway
         let idlePitch:Float = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4)
@@ -1964,15 +2051,13 @@ final class Goose3DView: NSView {
             sageBeard.simdScale=SIMD3(1,clearance*(1-0.32*folded),1)
         }
         headRig.simdEulerAngles.z = idlePitch+actionPitch+chatPitch+routine.nod-1.30*backTuck-0.24*peck+0.10*emerge
-        // At rest the neck bends back and the head is independently turned
-        // towards the wing. Resolve the bill direction in body space rather
-        // than combining Euler rotations at the neck bend.
-        if rest > 0.001 {
-            let tucked=simd_quatf(angle:Float.pi-0.16,axis:SIMD3<Float>(0,1,0))
-                     * simd_quatf(angle:-0.26,axis:SIMD3<Float>(0,0,1))
-            let local=simd_inverse(neckRig.simdOrientation)*tucked
-            headRig.simdOrientation=simd_slerp(headRig.simdOrientation,local,rest)
-        }
+        // Independent uniform head transform. In sleep use the tucked head
+        // orientation in body space; the flexible neck follows the curved
+        // pose without compressing the bill, eyes, hats or facial geometry.
+        let awakeOrientation=neckPosePivot.simdOrientation*headRig.simdOrientation
+        let tucked=simd_quatf(angle:Float.pi-0.16,axis:SIMD3<Float>(0,1,0))
+                 * simd_quatf(angle:-0.26,axis:SIMD3<Float>(0,0,1))
+        headRig.simdOrientation=simd_slerp(awakeOrientation,tucked,rest)
         for eye in eyes {
             let first = eye.simdScale
             eye.simdScale = SIMD3(first.x, 0.056 * Float(eyelid), first.z)
@@ -2013,7 +2098,7 @@ final class Goose3DView: NSView {
             pitch-=0.42*digFoot
             if idleLift>0.01 || diggingActive || routine.height>0.01 {planted[index]=false}
             let ankle = SIMD3<Float>(leg.hipX + swingX-rest*0.14 + Float(liftBlend)*0.10*sin(p+Float(index)*3.14), 0.043 + lift - Float(liftBlend)*0.035, leg.z)
-            let hip = bodyRig.simdConvertPosition(SIMD3<Float>(leg.hipX, 0.50, leg.z), to: yawRoot)
+            let hip = bodyBone.simdConvertPosition(SIMD3<Float>(leg.hipX, 0.50, leg.z), to: yawRoot)
             let knee = SIMD3<Float>((hip.x + ankle.x) * 0.5 - 0.065,
                                     (hip.y + ankle.y) * 0.5 + 0.016,
                                     (hip.z + ankle.z) * 0.5)
@@ -2056,7 +2141,7 @@ final class Goose3DView: NSView {
         if bodyStyle.isRubber {
             lowest=min(low(rubberRoot,SIMD3(-0.15,0.54,0),SIMD3(0.80,0.42,0.54)),low(rubberRoot,SIMD3(0.78,1.42,0),SIMD3(0.33,0.27,0.28)))
         }else{
-            lowest=min(low(bodyRig,SIMD3(-0.26,0.76,0),SIMD3(0.77,0.43,0.50)),low(headRig,SIMD3(0.02,0.01,0),SIMD3(0.19,0.17,0.16)))
+            lowest=min(low(bodyBone,SIMD3(-0.26,0.76,0),SIMD3(0.77,0.43,0.50)),low(headRig,SIMD3(0.02,0.01,0),SIMD3(0.19,0.17,0.16)))
             lowest=min(lowest,low(headRig,SIMD3(0.32,-0.12,0),SIMD3(0.12,0.06,0.09)))
             for leg in legs {lowest=min(lowest,low(leg.foot,SIMD3(0.12,0,0),SIMD3(0.17,0.035,0.11)))}
         }
@@ -2111,6 +2196,26 @@ final class Goose3DView: NSView {
     }
 
     var plantedFeet: [Bool] { planted }
+    /// Scene-only regression fixture. Inspect the actual posed hierarchy:
+    /// head axes must remain orthogonal, uniform and independent of the
+    /// requested neck length even during sleep, yaw and honking.
+    func neckRigFixture()->Bool {
+        guard !bodyStyle.isRubber,headRig.parent === bodyRig,neckBones.count==5,
+              neckBones.allSatisfy({$0.parent === bodyRig}) else{return false}
+        let p=headRig.simdConvertPosition(.zero,to:bodyRig)
+        let axes=[SIMD3<Float>(1,0,0),SIMD3<Float>(0,1,0),SIMD3<Float>(0,0,1)].map{
+            headRig.simdConvertPosition($0,to:bodyRig)-p
+        }
+        guard axes.allSatisfy({abs(simd_length($0)-effectiveHead)<0.002}),
+              abs(simd_dot(axes[0],axes[1]))<0.002,
+              abs(simd_dot(axes[0],axes[2]))<0.002,
+              abs(simd_dot(axes[1],axes[2]))<0.002 else{return false}
+        let centers=neckBones.map{$0.simdPosition}+[headRig.simdPosition]
+        return zip(centers,centers.dropFirst()).allSatisfy{a,b in
+            let d=simd_length(b-a)
+            return d.isFinite && d>0.015 && d<0.80
+        }
+    }
     var legHierarchyOK:Bool {legs.count==2 && legs.allSatisfy{$0.shin.parent===$0.thigh && $0.foot.parent===$0.shin}}
     var shadowState:(CGFloat,Float,Float) {(shadowNode.opacity,shadowNode.simdScale.x,shadowNode.simdPosition.z - shadowNode.simdPosition.y)}
 

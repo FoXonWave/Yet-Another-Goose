@@ -15,6 +15,45 @@ import AVFoundation
             guard condition() else { fatalError(message) }
             checked += 1
         }
+        if CommandLine.arguments.contains("--neck-only") {
+            goose.setBodyStyle(.custom);goose.screenHeading=CGFloat.pi/5;goose.setPlumage(index:0)
+            goose.setHat(.none)
+            for length in 0...9 {
+                for (age,weight) in [(0,0),(4,4),(9,9)] {
+                    goose.setCustomBody(GooseCustomBody(size:4,age:age,plumpness:weight,neck:length))
+                    let identity="age=\(age),plumpness=\(weight),neck=\(length)"
+                    goose.sleeping=false;goose.walking=false;goose.honk=0;goose.lookHeading=nil
+                    goose.lifted=false;goose.carrying=false;goose.burrow=0;goose.idleRoutine=nil
+                    for _ in 0..<50{goose.syncPose()}
+                    check(goose.neckRigFixture(),"Standing head \(identity)")
+                    goose.sleeping=true
+                    for _ in 0..<55 {
+                        goose.syncPose()
+                        check(goose.neckRigFixture(),"Sleep transition \(identity)")
+                    }
+                    if length==0 || length==9 {
+                        check(goose.renderingFixture(outline:0,antialias:1,resolution:100,backing:1) != nil,"Sleep native render \(identity)")
+                    }
+                    goose.sleeping=false
+                    for _ in 0..<55 {
+                        goose.syncPose();check(goose.neckRigFixture(),"Wake transition \(identity)")
+                    }
+                    goose.honk=1;goose.lookHeading=CGFloat.pi*0.68
+                    for _ in 0..<32{
+                        goose.syncPose();check(goose.neckRigFixture(),"Honk and gaze \(identity)")
+                    }
+                    goose.honk=0;goose.lookHeading=nil;goose.lifted=true;goose.liftLookHeading = -.pi/2
+                    for _ in 0..<24{goose.syncPose()}
+                    check(goose.neckRigFixture(),"Lift \(identity)")
+                    goose.lifted=false;goose.liftLookHeading=nil;goose.carrying=true;goose.walking=true
+                    for k in 0..<30{goose.phase=CGFloat(k)*0.12;goose.syncPose()}
+                    check(goose.neckRigFixture(),"Walk carrying \(identity)")
+                    goose.carrying=false;goose.walking=false
+                }
+            }
+            print("NECK_RIG_OK \(checked) checks")
+            return
+        }
         if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil && !CommandLine.arguments.contains("--hatfx-only") && !CommandLine.arguments.contains("--boombox-only") {
             check(GooseHatMeshLibrary.directionalFixtureChecks(),"Blender directional features face bill; independent bunny ears")
         }
