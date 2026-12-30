@@ -130,6 +130,9 @@ import Combine
     @Published var funSection: Int = 0
     @Published var shopFilter: Int = 0
     @Published var shopSort: GooseHatSort = .catalogue
+    @Published var shopPreviewMode: Int = 0 {
+        didSet {app?.prefs.set(shopPreviewMode==1 ? 1:0,forKey:"gooseShopPreviewMode")}
+    }
     @Published var showGacha=false
     @Published var selectedConversationID: UUID? {
         didSet {
@@ -147,6 +150,7 @@ import Combine
 
     init(_ app: GooseApp, conversationStore: GooseConversationStore?=nil, archiveFixture:Bool=false,gachaFixture:Bool=false) {
         self.app = app; self.state = GooseSettingsState(app)
+        self.shopPreviewMode=app.prefs.integer(forKey:"gooseShopPreviewMode")==1 ? 1:0
         self.roleDraft = app.gooseRole
         self.suppliedConversationStore=conversationStore
         self.archiveFixture=archiveFixture
@@ -948,10 +952,14 @@ private struct GooseLevelSlider: View {
     private func owns(_ hat:GooseHat)->Bool {
         hat.price==0 || model.state.ownedHatIDs.contains(hat.rawValue)
     }
-    private func shopImage(_ hat:GooseHat,size:CGFloat=100)->some View {
+    private func shopImage(_ hat:GooseHat,size:CGFloat=100,hatOnly:Bool=false)->some View {
         Group {
-            if let url=Bundle.main.url(forResource:"Hat-\(hat.rawValue)",withExtension:"png"),let art=NSImage(contentsOf:url) {
+            if hatOnly && hat == .none {
+                Image(systemName:"nosign").font(.system(size:35,weight:.light)).foregroundStyle(GoosePalette.muted)
+            } else if let url=Bundle.main.url(forResource:"\(hatOnly ? "GachaHat":"Hat")-\(hat.rawValue)",withExtension:"png"),let art=NSImage(contentsOf:url) {
                 Image(nsImage:art).resizable().scaledToFit()
+            } else if hatOnly {
+                Image(systemName:"theatermasks").font(.system(size:34)).foregroundStyle(GoosePalette.muted)
             } else if let art=plumageImage(0) {
                 Image(nsImage:art).resizable().scaledToFit()
             } else {
@@ -1109,8 +1117,12 @@ private struct GooseLevelSlider: View {
                             selection:$model.shopFilter)
                     .padding(.bottom,7)
                 HStack(spacing:8) {
+                    GooseChoice(options:[.init(0,"На гусе"),.init(1,"Только шапка")],selection:$model.shopPreviewMode)
+                        .frame(width:220)
+                        .accessibilityLabel("Предпросмотр шапок")
+                    Spacer(minLength:8)
                     Label("Сортировка", systemImage:"arrow.up.arrow.down").font(.system(size:12,weight:.medium)).foregroundStyle(GoosePalette.muted)
-                    Spacer()
+                        .fixedSize()
                     Picker("Сортировка",selection:$model.shopSort) {
                         ForEach(GooseHatSort.allCases){mode in Text(mode.title).tag(mode)}
                     }.labelsHidden().pickerStyle(.menu).fixedSize()
@@ -1158,7 +1170,7 @@ private struct GooseLevelSlider: View {
         let affordable=hat.price<=model.state.coinBalance
         return VStack(spacing:6) {
             ZStack(alignment:.topTrailing) {
-                shopImage(hat,size:102)
+                shopImage(hat,size:102,hatOnly:model.shopPreviewMode==1)
                     .frame(maxWidth:.infinity)
                 if equipped || trial || owned {
                     Image(systemName:trial ? "timer":equipped ? "checkmark.circle.fill":"checkmark.seal")
@@ -3453,10 +3465,13 @@ private struct GooseLevelSlider: View {
     static func renderShop(app:GooseApp)->Bool {
         var rendered=0
         let originalTheme=app.settingsTheme
-        defer{app.settingsTheme=originalTheme}
-        for theme in [1,2] {
+        let originalMode=app.prefs.integer(forKey:"gooseShopPreviewMode")
+        defer{app.settingsTheme=originalTheme;app.prefs.set(originalMode,forKey:"gooseShopPreviewMode")}
+        guard GooseHat.allCases.filter({$0 != .none}).allSatisfy({Bundle.main.url(forResource:"GachaHat-\($0.rawValue)",withExtension:"png") != nil}) else{return false}
+        for (theme,mode) in [(1,0),(2,0),(1,1),(2,1)] {
             app.settingsTheme=theme
-            let model=GooseSettingsModel(app);model.tab = .shop
+            let model=GooseSettingsModel(app);model.tab = .shop;model.shopPreviewMode=mode
+            guard GooseSettingsModel(app).shopPreviewMode==mode else{return false}
             let view=NSHostingView(rootView:GooseSettingsView(model:model))
             let size=CGSize(width:1100,height:850)
             let window=NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled],backing:.buffered,defer:false)
@@ -3466,13 +3481,13 @@ private struct GooseLevelSlider: View {
             view.layoutSubtreeIfNeeded();view.displayIfNeeded()
             if let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
                 view.cacheDisplay(in:view.bounds,to:bitmap)
-                let name=theme==1 ? "light":"dark"
+                let name=(theme==1 ? "light":"dark")+(mode==1 ? "-hat-only":"")
                 if let png=bitmap.representation(using:.png,properties:[:]),png.count>5000,
                     (try? png.write(to:URL(fileURLWithPath:"/tmp/goose-shop-"+name+".png"))) != nil {rendered+=1}
             }
             window.close()
         }
-        return rendered==2
+        return rendered==4
     }
     static func renderArchive(app:GooseApp)->Bool {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent("goose-archive-preview-"+UUID().uuidString)
