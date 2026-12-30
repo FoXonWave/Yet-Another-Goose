@@ -28,6 +28,13 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     @Published private(set) var conversations:[GooseConversation]=[]
     @Published private(set) var storageError:String?
     private let url:URL
+    // One in-flight turn per conversation, including its live desktop bubble.
+    private var activeTurns:[UUID:UUID]=[:]
+    func claimTurn(_ id:UUID,owner:UUID)->Bool {
+        guard conversations.contains(where:{$0.id==id}), activeTurns[id]==nil || activeTurns[id]==owner else{return false}
+        activeTurns[id]=owner;return true
+    }
+    func releaseTurn(_ id:UUID,owner:UUID) {if activeTurns[id]==owner{activeTurns.removeValue(forKey:id)}}
     init(url:URL?=nil) {
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first!
         self.url=url ?? base.appendingPathComponent("Yet Another Goose/Conversations",isDirectory:true).appendingPathComponent("conversations.json")
@@ -117,8 +124,14 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     @Published var tailAbove=false
     var onLayoutChange:(()->Void)?
     private var conversationID:UUID?
+    private let resumedID:UUID?
+    private let turnOwner=UUID()
+    private var claimedID:UUID?
     private let archive:GooseConversationStore
     private let fixtureLocal:Bool
+    private let fixtureResponder:(([GooseProviderMessage]) async throws -> String)?
+    @Published private(set) var authorizing=false
+    var sending:Bool {busy || authorizing}
     private var statusTask:Task<Void,Never>?
     private var consentTask:Task<Void,Never>?
     @Published private(set) var busy = false
@@ -135,7 +148,37 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     private var epoch = 0
     private weak var app: GooseApp?
 
-    init(app:GooseApp, archive:GooseConversationStore? = nil, fixtureLocal:Bool=false) {self.app=app; self.archive=archive ?? .shared;self.fixtureLocal=fixtureLocal;refreshAvailability()}
+    init(app:GooseApp?, archive:GooseConversationStore? = nil, fixtureLocal:Bool=false,
+         resume id:UUID?=nil, fixtureResponder:(([GooseProviderMessage]) async throws -> String)?=nil) {
+        self.app=app;self.archive=archive ?? .shared;self.fixtureLocal=fixtureLocal
+        self.resumedID=id;self.conversationID=id
+        self.fixtureResponder=fixtureLocal ? fixtureResponder:nil
+        if let id {loadSaved(id)}
+        refreshAvailability(checkAccount:id==nil)
+    }
+
+    private func loadSaved(_ id:UUID) {
+        guard let saved=archive.conversations.first(where:{$0.id==id}) else{return}
+        messages=saved.messages.map{.init(text:$0.text,human:$0.human,notice:false,imagePNG:$0.imagePNG)}
+    }
+    private func releaseTurn() {
+        if let id=claimedID{archive.releaseTurn(id,owner:turnOwner);claimedID=nil}
+    }
+
+    /// Cancel the current authorized turn without destroying the local history.
+    /// In-flight model replies and system editor callbacks cannot append later.
+    func cancelTurn() {
+        let wasSending=sending || !imageConcept.isEmpty
+        epoch += 1
+        drawingSession?.dismiss();drawingSession=nil
+        statusTask?.cancel();statusTask=nil
+        consentTask?.cancel();consentTask=nil;authorizing=false
+        task?.cancel();task=nil;finishReveal();session=nil;currentProviderKey=""
+        busy=false;startedAt=nil;imageSheetPresented=false;imageConcept=""
+        releaseTurn()
+        if wasSending {messages.append(.init(text:"Генерация отменена.",human:false,notice:true))}
+        composing=true;onLayoutChange?()
+    }
 
     static func instructions(sarcasm: Int, role:String="") -> String {
         let tones = ["gentle and sincere", "warm with occasional wit", "playful", "dry and mischievous", "sharply sarcastic, still kind", "delightfully savage about choices, never about the person's identity or vulnerabilities"]
@@ -156,7 +199,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         }
         return true
     }
-    func refreshAvailability() {
+    func refreshAvailability(checkAccount:Bool=true) {
         statusTask?.cancel();statusTask=nil
         let profile=selectedProfile()
         if profile.kind == .apple {
@@ -166,7 +209,10 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             routeLabel=Self.providerLabel(profile)
             available=configured(profile)
             status=available ? "Готово к отправке":"Настрой адрес и модель в параметрах"
-            if profile.kind == .chatgpt && available {
+            if profile.kind == .chatgpt && available && !checkAccount {
+                status="Подключение будет проверено при отправке"
+            }
+            if profile.kind == .chatgpt && available && checkAccount {
                 available=false;status="Проверяю подключение ChatGPT…"
                 let key=Self.providerKey(profile)
                 statusTask=Task {[weak self] in
@@ -183,30 +229,45 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         epoch += 1
         drawingSession?.dismiss();drawingSession=nil
         statusTask?.cancel();statusTask=nil
-        consentTask?.cancel();consentTask=nil
-        task?.cancel(); task = nil;revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil;currentProviderKey=""
-        messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=nil;imageSheetPresented=false;imageConcept="";startedAt=nil
-        refreshAvailability();onLayoutChange?()
+        consentTask?.cancel();consentTask=nil;authorizing=false
+        task?.cancel(); task = nil;releaseTurn();revealTask?.cancel();revealTask=nil;revealCount=nil;session = nil;currentProviderKey=""
+        messages.removeAll(); draft = ""; busy = false; composing=true; conversationID=resumedID;imageSheetPresented=false;imageConcept="";startedAt=nil
+        if let resumedID {loadSaved(resumedID)}
+        refreshAvailability(checkAccount:resumedID==nil);onLayoutChange?()
     }
 
     func send() {
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty,!busy,consentTask==nil else{return}
+        if resumedID != nil,text.count>6000 {
+            messages.append(.init(text:"Сообщение слишком длинное. Раздели его на части до 6000 символов.",human:false,notice:true));return
+        }
+        if let resumedID {
+            guard archive.conversations.contains(where:{$0.id==resumedID}) else {
+                messages.append(.init(text:"Эта беседа больше не существует.",human:false,notice:true));return
+            }
+            loadSaved(resumedID)
+        }
         let profile=selectedProfile()
         let draw=Self.drawPrompt(text)
         if draw == nil && profile.kind != .apple {
             guard configured(profile) else {
-                available=false;status="Настрой адрес и модель в параметрах";return
+                available=false;status="Настрой адрес и модель в параметрах"
+                if resumedID != nil {messages.append(.init(text:status,human:false,notice:true))}
+                return
             }
             if profile.kind == .chatgpt {
                 let current=epoch
+                authorizing=true
                 consentTask=Task {[weak self] in
                     let active=await GooseChatGPT.shared.accounts().first(where:{$0.active && $0.connected})
                     guard let self,self.epoch==current,!Task.isCancelled else{return}
-                    self.consentTask=nil
+                    self.consentTask=nil;self.authorizing=false
                     guard Self.providerKey(self.selectedProfile())==Self.providerKey(profile),self.draft.trimmingCharacters(in:.whitespacesAndNewlines)==text else{return}
                     guard let account=active else {
-                        self.available=false;self.status="Подключи аккаунт ChatGPT";return
+                        self.available=false;self.status="Подключи аккаунт ChatGPT"
+                        if self.resumedID != nil {self.messages.append(.init(text:self.status,human:false,notice:true))}
+                        return
                     }
                     self.available=true;self.status="Аккаунт подключён"
                     if self.confirmRemote(profile,accountID:account.id,accountLabel:account.email) {
@@ -220,13 +281,36 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         sendCaptured(text:text,profile:profile,draw:draw,accountID:nil)
     }
     private func sendCaptured(text:String,profile:GooseProviderProfile,draw:String?,accountID:String?) {
+        // Save the authorized turn before generation and refuse to continue a
+        // deleted conversation instead of silently allocating another ID.
+        if let id=conversationID {
+            guard archive.claimTurn(id,owner:turnOwner) else {
+                messages.append(.init(text:"Эта беседа уже занята другим ответом или удалена.",human:false,notice:true))
+                if resumedID==nil{composing=false;onLayoutChange?()}
+                return
+            }
+            claimedID=id
+            if resumedID != nil {loadSaved(id)}
+            guard archive.append(id,text:text,human:true) else {
+                releaseTurn();messages.append(.init(text:"Не удалось сохранить сообщение. Попробуй ещё раз.",human:false,notice:true))
+                if resumedID==nil{composing=false;onLayoutChange?()}
+                return
+            }
+        } else {
+            let id=archive.begin(text)
+            guard archive.claimTurn(id,owner:turnOwner) else {
+                messages.append(.init(text:"Не удалось сохранить сообщение. Попробуй ещё раз.",human:false,notice:true))
+                if resumedID==nil{composing=false;onLayoutChange?()}
+                return
+            }
+            conversationID=id;claimedID=id
+        }
         draft = ""; composing=false;finishReveal()
-        if let id=conversationID {_=archive.append(id,text:text,human:true)}
-        else {conversationID=archive.begin(text)}
         messages.append(Message(text:text,human:true,notice:false))
         onLayoutChange?()
         if let prompt=draw {
             beginDrawing(prompt)
+            if !busy {releaseTurn()}
             return
         }
         let label=Self.providerLabel(profile)
@@ -235,13 +319,13 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             let state=GooseAIBackend.localStatus()
             available=state.available;status=state.detail
         }
-        guard profile.kind != .apple || available else {
+        guard profile.kind != .apple || available || fixtureResponder != nil else {
             messages.append(Message(text: "Сейчас локальная модель недоступна. \(status) Это сообщение о состоянии, не ответ AI.", human: false, notice: true))
-            onLayoutChange?(); return
+            releaseTurn();onLayoutChange?(); return
         }
         guard text.count <= 6000 else {
             messages.append(Message(text: "Сообщение слишком длинное. Раздели его на части до 6000 символов.", human: false, notice: true))
-            onLayoutChange?(); return
+            releaseTurn();onLayoutChange?(); return
         }
         busy = true;startedAt=Date();generationStage="Думает";onLayoutChange?()
         let current = epoch
@@ -266,10 +350,21 @@ struct GooseConversation: Identifiable, Equatable, Codable {
             guard let self else { return }
             defer {
                 if self.epoch == current {
-                    self.busy=false;self.task=nil;self.startedAt=nil
+                    self.busy=false;self.task=nil;self.startedAt=nil;self.releaseTurn()
                     self.routeLabel=label
                     self.onLayoutChange?()
                 }
+            }
+            if let fixtureResponder=self.fixtureResponder {
+                do {
+                    let answer=try await fixtureResponder(prior)
+                    guard self.epoch==current,!Task.isCancelled else{return}
+                    self.acceptAnswer(answer)
+                } catch {
+                    guard self.epoch==current,!Task.isCancelled else{return}
+                    self.messages.append(.init(text:"Тестовый ответ недоступен.",human:false,notice:true))
+                }
+                return
             }
             if profile.kind != .apple {
                 do {
@@ -358,7 +453,9 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         if answer.isEmpty {messages.append(.init(text:"Гусь не получил ответа от модели. Попробуй переформулировать вопрос.",human:false,notice:true))}
         else {
             messages.append(.init(text:answer,human:false,notice:false))
-            if let id=conversationID {_=archive.append(id,text:answer,human:false)}
+            if let id=conversationID,!archive.append(id,text:answer,human:false) {
+                messages.append(.init(text:"Ответ не удалось сохранить в историю.",human:false,notice:true))
+            }
             reveal(answer)
         }
     }
@@ -446,6 +543,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     private func drawingCompleted(_ url:URL) {
         guard busy,!imageConcept.isEmpty,imageSheetPresented else{return}
         drawingSession=nil;imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
+        defer {releaseTurn()}
         if let image=GooseChatImage.png(from:url) {
             let caption="Готово! Создано в Apple Image Playground."
             messages.append(.init(text:caption,human:false,notice:false,imagePNG:image))
@@ -459,7 +557,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     func drawingCancelled(message:String="Создание изображения отменено.") {
         guard !imageConcept.isEmpty else{return}
         drawingSession?.dismiss();drawingSession=nil
-        imageSheetPresented=false;busy=false;startedAt=nil;imageConcept=""
+        imageSheetPresented=false;busy=false;startedAt=nil;imageConcept="";releaseTurn()
         messages.append(.init(text:message,human:false,notice:true));onLayoutChange?()
     }
     func fixtureCanvas() {
@@ -493,6 +591,9 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         return valid && GoosePlaygroundSession.fixtureChecks()
     }
     var archiveStatus:String? {archive.storageError}
+    var notices:[Message] {messages.filter{$0.notice}}
+    var selectedRouteLabel:String {Self.providerLabel(selectedProfile())}
+    var latestSavedID:UUID? {conversationID}
     var latestReply:Message? {messages.last(where:{ !$0.human })}
     var showProviderSettings:Bool {latestReply?.notice == true && routeLabel != Self.providerLabel(.apple) && routeLabel != "Apple Image Playground"}
     var showChatGPTUsage:Bool {latestReply?.notice == true && latestReply?.text.contains("лимит использования ChatGPT") == true}
@@ -526,6 +627,53 @@ struct GooseConversation: Identifiable, Equatable, Codable {
         guard !busy else{return}
         if isSpeaking{finishReveal();return}
         composing=true;refreshAvailability();onLayoutChange?()
+    }
+
+    static func archiveContinuationFixtureChecks() async -> Bool {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent("goose-archive-continue-"+UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:dir)}
+        let url=dir.appendingPathComponent("archive.json")
+        let archive=GooseConversationStore(url:url)
+        let original=archive.begin("The fictional name is Maple.")
+        guard archive.append(original,text:"I'll remember Maple.",human:false) else{return false}
+        var calls=0
+        var received=[String]()
+        let owner=GooseApp()
+        let resumed=GooseChatModel(app:owner,archive:archive,fixtureLocal:true,resume:original,fixtureResponder:{ history in
+            calls+=1;received=history.map{$0.content};return "The fictional name is Maple."
+        })
+        guard calls==0,resumed.messages.count==2,resumed.latestSavedID==original else{return false}
+        resumed.draft="Which fictional name?"
+        resumed.send()
+        for _ in 0..<100 where resumed.sending{try? await Task.sleep(for:.milliseconds(10))}
+        let saved=GooseConversationStore(url:url).conversations
+        guard calls==1,received==["The fictional name is Maple.","I'll remember Maple.","Which fictional name?"],
+              saved.count==1,saved.first?.id==original,saved.first?.messages.count==4,
+              saved.first?.messages.last?.text=="The fictional name is Maple." else{return false}
+        var delayedStarted=false
+        let delayed=GooseChatModel(app:owner,archive:archive,fixtureLocal:true,resume:original,fixtureResponder:{ _ in
+            delayedStarted=true
+            try? await Task.sleep(for:.milliseconds(250));return "must not save after cancellation"
+        })
+        delayed.draft="Cancelled synthetic question";delayed.send()
+        for _ in 0..<10 where !delayedStarted{await Task.yield()}
+        guard delayed.busy,delayedStarted else{return false}
+        let second=GooseChatModel(app:owner,archive:archive,fixtureLocal:true,resume:original,fixtureResponder:{ _ in
+            calls+=100;return "not concurrent"
+        })
+        second.draft="Concurrent turn";second.send()
+        guard !second.busy,second.draft=="Concurrent turn",second.latestReply?.notice==true else{return false}
+        delayed.cancelTurn()
+        try? await Task.sleep(for:.milliseconds(300))
+        guard archive.conversations.first?.messages.count==5,delayed.latestReply?.notice==true else{return false}
+        struct FixtureError:Error{}
+        let failed=GooseChatModel(app:owner,archive:archive,fixtureLocal:true,resume:original,fixtureResponder:{ _ in throw FixtureError() })
+        failed.draft="Failure";failed.send()
+        for _ in 0..<100 where failed.sending{try? await Task.sleep(for:.milliseconds(10))}
+        guard archive.conversations.first?.messages.count==6,failed.latestReply?.notice==true else{return false}
+        archive.delete(original)
+        second.send()
+        return archive.conversations.isEmpty && !second.busy && calls==1
     }
 
     /// Read-only fixture assertions; never invokes the model or reads user input.

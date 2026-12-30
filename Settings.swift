@@ -97,16 +97,34 @@ import Combine
 @MainActor private final class GooseSettingsModel: ObservableObject {
     private weak var app: GooseApp?
     @Published private(set) var state: GooseSettingsState
-    @Published var tab: GooseSettingsTab = .behaviour
+    @Published var tab: GooseSettingsTab = .behaviour {
+        didSet {if oldValue == .conversations && tab != .conversations {cancelArchiveTurn()}}
+    }
     @Published var observationNavigationRequest: UUID?
     @Published var logSection: Int = 0
     @Published var funSection: Int = 0
-    @Published var selectedConversationID: UUID?
+    @Published var selectedConversationID: UUID? {
+        didSet {
+            guard selectedConversationID != oldValue else{return}
+            cancelArchiveTurn()
+            archiveChat=selectedConversationID.map{GooseChatModel(app:app,archive:conversationStore,fixtureLocal:archiveFixture,resume:$0)}
+        }
+    }
+    @Published private(set) var archiveChat: GooseChatModel?
+    private let suppliedConversationStore: GooseConversationStore?
+    var conversationStore: GooseConversationStore {suppliedConversationStore ?? .shared}
+    private let archiveFixture:Bool
     @Published private(set) var roleDraft: String
 
-    init(_ app: GooseApp) {
+    init(_ app: GooseApp, conversationStore: GooseConversationStore?=nil, archiveFixture:Bool=false) {
         self.app = app; self.state = GooseSettingsState(app)
         self.roleDraft = app.gooseRole
+        self.suppliedConversationStore=conversationStore
+        self.archiveFixture=archiveFixture
+    }
+
+    func cancelArchiveTurn() {
+        if archiveChat?.sending == true {archiveChat?.cancelTurn()}
     }
 
     func refresh() {
@@ -434,6 +452,11 @@ private struct GooseLevelSlider: View {
                 Rectangle().fill(GoosePalette.stroke).frame(width: 1)
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    if tab == .conversations,model.selectedConversationID != nil {
+                        GooseConversationsView(model:model)
+                            .padding(.horizontal,27).padding(.top,6).padding(.bottom,20)
+                            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                    } else {
                     ScrollViewReader { proxy in
                         ScrollView {
                             VStack(alignment: .leading, spacing: 13) {
@@ -463,6 +486,7 @@ private struct GooseLevelSlider: View {
                             proxy.scrollTo("observation-settings", anchor: .top)
                             model.observationNavigationRequest = nil
                         }
+                    }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2328,11 +2352,15 @@ private struct GooseLevelSlider: View {
     }
 }
 
-// Read-only details use only explicitly written conversations from the durable
-// local store; no active-window OCR or activity history is included.
+// Continue explicit conversations in place using the exact same chat backend
+// as the desktop bubble. No observation or activity context enters the dialogue.
 @MainActor private struct GooseConversationsView: View {
     @ObservedObject var model: GooseSettingsModel
-    @ObservedObject private var store = GooseConversationStore.shared
+    @ObservedObject private var store: GooseConversationStore
+    init(model:GooseSettingsModel) {
+        self.model=model
+        self._store=ObservedObject(wrappedValue:model.conversationStore)
+    }
 
     private var selected: GooseConversation? {
         guard let id = model.selectedConversationID else { return nil }
@@ -2352,8 +2380,9 @@ private struct GooseLevelSlider: View {
                 .padding(12)
                 .background(GoosePalette.orangeWash, in: RoundedRectangle(cornerRadius: 12))
             }
-            if let conversation = selected {
-                detail(conversation)
+            if let conversation = selected,let chat=model.archiveChat {
+                detail(conversation,chat:chat)
+                    .id(conversation.id)
             } else {
                 conversationList
             }
@@ -2387,7 +2416,9 @@ private struct GooseLevelSlider: View {
                 }
                 .padding(.vertical, 28).frame(maxWidth: .infinity)
             } else {
-                ForEach(store.conversations.sorted { $0.createdAt > $1.createdAt }) { conversation in
+                ForEach(store.conversations.sorted {
+                    ($0.messages.last?.date ?? $0.createdAt) > ($1.messages.last?.date ?? $1.createdAt)
+                }) { conversation in
                     GooseSeparator()
                     conversationRow(conversation)
                 }
@@ -2409,7 +2440,7 @@ private struct GooseLevelSlider: View {
                         Text(conversation.title.isEmpty ? "Беседа с гусём" : conversation.title)
                             .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         Spacer(minLength: 7)
-                        dateLabel(conversation.createdAt)
+                        dateLabel(conversation.messages.last?.date ?? conversation.createdAt)
                     }
                     Text(conversation.messages.last.map { $0.text.isEmpty && $0.imagePNG != nil ? "Изображение" : $0.text } ?? "Нет сообщений")
                         .font(.system(size: 11)).foregroundStyle(GoosePalette.muted).lineLimit(2)
@@ -2427,7 +2458,7 @@ private struct GooseLevelSlider: View {
         .accessibilityHint("Открыть сохранённую беседу")
     }
 
-    private func detail(_ conversation: GooseConversation) -> some View {
+    private func detail(_ conversation: GooseConversation, chat:GooseChatModel) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Button {
@@ -2455,17 +2486,29 @@ private struct GooseLevelSlider: View {
                 }
                 .padding(.top, 5)
             }
-            if conversation.messages.isEmpty {
-                Text("В этой беседе нет сообщений.")
-                    .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
-                    .padding(.vertical, 12)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(conversation.messages) { message in
-                        messageBubble(message)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:10) {
+                        if conversation.messages.isEmpty {
+                            Text("В этой беседе нет сообщений.")
+                                .font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                        }
+                        ForEach(conversation.messages) { message in
+                            messageBubble(message)
+                        }
+                        Color.clear.frame(height:1).id("archive-chat-bottom")
                     }
+                    .padding(.horizontal,4).padding(.vertical,4)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                }
+                .scrollIndicators(.visible)
+                .frame(maxHeight:.infinity)
+                .onAppear{proxy.scrollTo("archive-chat-bottom",anchor:.bottom)}
+                .onChange(of:conversation.messages.count){_,_ in
+                    withAnimation(.easeOut(duration:0.2)){proxy.scrollTo("archive-chat-bottom",anchor:.bottom)}
                 }
             }
+            GooseArchiveComposer(chat:chat,openProviders:{model.tab = .intelligence})
         }
     }
 
@@ -2550,6 +2593,7 @@ private struct GooseLevelSlider: View {
         alert.addButton(withTitle: "Удалить")
         alert.addButton(withTitle: "Отмена")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.cancelArchiveTurn()
         store.delete(conversation.id)
         if !store.conversations.contains(where: { $0.id == conversation.id }) {
             model.selectedConversationID = nil
@@ -2567,6 +2611,93 @@ private struct GooseLevelSlider: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         store.clear()
         if store.conversations.isEmpty { model.selectedConversationID = nil }
+    }
+}
+
+/// Fixed composer below the scrollable archive. The exact saved ID is retained
+/// by the model, and external-provider consent is requested only on submission.
+@MainActor private struct GooseArchiveComposer:View {
+    @ObservedObject var chat:GooseChatModel
+    let openProviders:()->Void
+    @ObservedObject private var providerStore=GooseProviderStore.shared
+    @FocusState private var focused:Bool
+    private var empty:Bool {chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            if let notice=chat.notices.last {
+                HStack(alignment:.top,spacing:8) {
+                    Image(systemName:"info.circle").foregroundStyle(GoosePalette.orange)
+                    VStack(alignment:.leading,spacing:5) {
+                        Text(notice.text).font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
+                        if chat.showProviderSettings {
+                            Button("Настройки модели",action:openProviders).buttonStyle(.plain)
+                                .font(.system(size:11,weight:.semibold)).foregroundStyle(GoosePalette.sage)
+                        }
+                        if chat.showChatGPTUsage {Button("Открыть ChatGPT"){chat.openChatGPTUsage()}.buttonStyle(.borderless)}
+                    }
+                    Spacer(minLength:0)
+                }.padding(10).background(GoosePalette.orangeWash,in:RoundedRectangle(cornerRadius:10))
+            }
+            if chat.isDrawing {
+                HStack(spacing:9) {
+                    Image(systemName:"paintpalette").foregroundStyle(GoosePalette.sage)
+                    Text(chat.imageSheetPresented ? "Создание изображения…" : "Холст готов").font(.system(size:12,weight:.semibold))
+                    Spacer()
+                    Button(chat.imageSheetPresented ? "Открыть окно" : "Открыть Image Playground"){
+                        if chat.imageSheetPresented {chat.focusDrawingWindow()}else{chat.openDrawingSheet()}
+                    }.buttonStyle(.borderedProminent).tint(GoosePalette.sage)
+                    Button("Отменить"){chat.cancelTurn()}.buttonStyle(.borderless)
+                }
+            } else if chat.sending {
+                HStack(spacing:8) {
+                    ProgressView().controlSize(.small)
+                    Text(chat.authorizing ? "Проверяю подключение…" : chat.generationStage+"…")
+                        .font(.system(size:12,weight:.medium))
+                    Spacer()
+                    Button {chat.cancelTurn();focused=true} label:{
+                        Label("Остановить",systemImage:"stop.circle")
+                    }.buttonStyle(.borderless).font(.system(size:12,weight:.semibold))
+                }
+            }
+            HStack(alignment:.bottom,spacing:9) {
+                ZStack(alignment:.topLeading) {
+                    TextEditor(text:$chat.draft)
+                        .font(.system(size:13))
+                        .scrollContentBackground(.hidden)
+                        .padding(6)
+                        .focused($focused)
+                        .disabled(chat.sending)
+                        .accessibilityLabel("Сообщение гусю")
+                    if empty {
+                        Text("Продолжить беседу…").foregroundStyle(GoosePalette.muted)
+                            .font(.system(size:13)).padding(.top,11).padding(.leading,12).allowsHitTesting(false)
+                    }
+                }
+                .frame(height:76)
+                .background(GoosePalette.pale,in:RoundedRectangle(cornerRadius:10))
+                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(GoosePalette.stroke,lineWidth:1))
+                Button {chat.send();focused=true} label:{
+                    Image(systemName:"arrow.up").font(.system(size:20,weight:.semibold))
+                        .frame(width:42,height:42)
+                }
+                .buttonStyle(.borderedProminent).tint(GoosePalette.sage)
+                .disabled(empty || chat.sending)
+                .keyboardShortcut(.return,modifiers:[.command])
+                .help("Отправить ⌘↩").accessibilityLabel("Отправить сообщение")
+            }
+            HStack(spacing:6) {
+                Image(systemName:"cpu")
+                Text(chat.selectedRouteLabel).lineLimit(1).help(chat.selectedRouteLabel)
+                Spacer(minLength:3)
+                Text("⌘↩ отправить").lineLimit(1)
+            }.font(.system(size:10)).foregroundStyle(GoosePalette.muted)
+            Text("История хранится на Mac. Внешняя модель получает ограниченный контекст беседы после согласия; данные экрана не передаются.")
+                .font(.system(size:10)).foregroundStyle(GoosePalette.muted)
+        }
+        .padding(14)
+        .background(GoosePalette.card,in:RoundedRectangle(cornerRadius:15))
+        .overlay(RoundedRectangle(cornerRadius:15).strokeBorder(GoosePalette.stroke,lineWidth:1))
     }
 }
 
@@ -2591,6 +2722,7 @@ private struct GooseLevelSlider: View {
 
     func windowWillClose(_ notification: Notification) {
         GooseProviderSettingsModel.shared.wipeEditor()
+        model?.cancelArchiveTurn()
     }
 
     func applyTheme(_ value: Int) {
@@ -2664,6 +2796,36 @@ private struct GooseLevelSlider: View {
 
 // Offscreen settings QA uses only an isolated temporary preference suite.
 @MainActor enum GooseSettingsFixture {
+    static func renderArchive(app:GooseApp)->Bool {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent("goose-archive-preview-"+UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let store=GooseConversationStore(url:dir.appendingPathComponent("archive.json"))
+        let id=store.begin("Как устроен гипотетический цикл в Swift?")
+        guard store.append(id,text:"Вот небольшой пример:\n\n```swift\nfor index in 1...3 {\n    print(index)\n}\n```\n\nЦикл выполнится три раза.",human:false) else{return false}
+        var rendered=0
+        let originalTheme=app.settingsTheme
+        defer{app.settingsTheme=originalTheme}
+        for theme in [1,2] {
+            app.settingsTheme=theme
+            let model=GooseSettingsModel(app,conversationStore:store,archiveFixture:true)
+            model.tab = .conversations;model.selectedConversationID=id
+            model.archiveChat?.draft="А как сделать это с массивом?"
+            let view=NSHostingView(rootView:GooseSettingsView(model:model))
+            let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1100,height:850),styleMask:[.titled],backing:.buffered,defer:false)
+            window.isReleasedWhenClosed=false
+            window.appearance=NSAppearance(named:theme==2 ? .darkAqua:.aqua)
+            window.contentView=view;view.frame=NSRect(x:0,y:0,width:1100,height:850)
+            view.layoutSubtreeIfNeeded();view.displayIfNeeded()
+            if let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                view.cacheDisplay(in:view.bounds,to:bitmap)
+                let name=theme==1 ? "light":"dark"
+                if let png=bitmap.representation(using:.png,properties:[:]),png.count>5000,
+                    (try? png.write(to:URL(fileURLWithPath:"/tmp/goose-archive-chat-"+name+".png"))) != nil {rendered+=1}
+            }
+            window.close()
+        }
+        return rendered==2
+    }
     static func render(app:GooseApp)->Bool {
         let cases:[(GooseSettingsTab,Int,String)]=[
             (.about,1,"about-light"),(.about,2,"about-dark"),

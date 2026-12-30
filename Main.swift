@@ -126,7 +126,7 @@ final class GoosePanel: NSPanel {
     }
 }
 @MainActor final class GooseApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
-    let prefs=CommandLine.arguments.contains("--probe-v19-settings") ? UserDefaults(suiteName:"dev.foxonwave.goose.v19-fixture")! : UserDefaults.standard
+    let prefs=CommandLine.arguments.contains("--probe-v19-settings") ? UserDefaults(suiteName:"dev.foxonwave.goose.v19-fixture")! : CommandLine.arguments.contains("--probe-archive-continuation") ? UserDefaults(suiteName:"dev.foxonwave.goose.archive-fixture")! : UserDefaults.standard
     let observer=ScreenObserver()
     let synth=AVSpeechSynthesizer()
     var statusItem:NSStatusItem!
@@ -1414,6 +1414,20 @@ final class GoosePanel: NSPanel {
             let output="LOCAL_AI_\(expected ? "OK":"FAIL"): local=\(status.available), session=\(sessionCreated), migration=\(migrated), imageArchive=\(archive), drawIntent=\(image), imagePlayground=\(ImagePlaygroundViewController.isAvailable)"
             try? output.write(to:URL(fileURLWithPath:"/tmp/goose-local-ai-native.txt"),atomically:true,encoding:.utf8)
             return
+        }
+        if CommandLine.arguments.contains("--probe-archive-continuation") {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                let fixture=GooseApp()
+                fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.archive-fixture")
+                let continuation=await GooseChatModel.archiveContinuationFixtureChecks()
+                let visuals=GooseSettingsFixture.renderArchive(app:fixture)
+                let output="ARCHIVE_CONTINUATION_\(continuation && visuals ? "OK":"FAIL"): synthetic=\(continuation), nativeViews=\(visuals)"
+                try? output.write(to:URL(fileURLWithPath:"/tmp/goose-archive-continuation-result.txt"),atomically:true,encoding:.utf8)
+                fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.archive-fixture")
+                app.terminate(nil)
+            }
+            app.run();return
         }
         if CommandLine.arguments.contains("--probe-chat-roundtrip") {
             app.setActivationPolicy(.prohibited)
