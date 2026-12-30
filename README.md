@@ -13,7 +13,7 @@ A little chaos, a lot of personality. Yet Another Goose is a playful 3D desktop 
 - Walks, swims, dances, sleeps, honks, and plays with your cursor.
 - Brings memes, GIFs, jokes, and tips, with optional screen-aware context.
 - Chats with you using Apple Intelligence or a configured external AI provider.
-- Lets you customize its personality, appearance, sounds, and accessories. Earn virtual QuackCoins to unlock hats.
+- Lets you customize its personality, appearance, sounds, and accessories. Earn virtual QuackCoins to unlock hats in the shop or capsule machine.
 
 Screen observation is off by default and requires explicit permission. Screen recognition runs locally. Remote AI providers are optional.
 

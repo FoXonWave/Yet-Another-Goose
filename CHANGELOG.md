@@ -4,6 +4,20 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.22.0 — 2026-12-30
+
+- Expand the live rendering canvas to preserve tall hats and soft shadows throughout movement without changing the logical model size.
+- Add custom sticker-outline colors; composite outlines at the actual display pixel scale, with bicubic upsampling and Lanczos supersampling for non-Retina and HiDPI displays.
+- Add twelve rubber-duck colors, a custom color picker, and five patterns with independently configurable accent colors and 3D previews.
+- Refine all 53 wearable accessories in Blender with smooth geometry, sculpted seams, trim and hardware, a hollow gem-set crown, and improved head-specific mounting.
+- Add 33 further 3D accessories, including frog, ushanka, traffic cone, nine class-inspired Team Fortress 2 hats and 21 additional designs; show rarity-tinted backgrounds and borders in the shop and wardrobe.
+- Vary water wake spacing, curves and opacity for the swimming rubber duck.
+- Increase paid accessory prices by 50%; the crown costs 3,333 QuackCoins. Previously unlocked hats and the free Santa hat are unchanged.
+- Add a virtual 50-QuackCoin capsule machine with five visible rarity tiers, no duplicate rewards, real 3D cabinet and physics-driven capsule pile, animated physical dispensing and reveal, and atomic local reward persistence.
+- Add a red-and-white cabinet, animated coin insertion, a skippable 3–7 second rarity reel, base-anchored cabinet rocking, rotating rarity-colored light ribbons, synchronized dispensing, and explicit collect or roll-again actions.
+- Add temperament-dependent reactions to manually closed delivered windows, with a brief anger effect and optional autonomous cursor pursuit. Automatic eviction, sleep, and disabled cursor pranks never trigger it.
+- Simplify technical cursor-prank copy.
+
 ## 0.21.1 — 2026-12-30
 
 ### Fixed
