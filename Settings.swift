@@ -415,14 +415,120 @@ private struct GoosePaper: View {
         .accessibilityHidden(true)
     }
 }
-private struct GooseRibbonShape: Shape {
+/// Rounded, folded ribbon ends, sitting behind a softly raised central band.
+private struct GooseRibbonTail: Shape {
     func path(in r:CGRect)->Path {
-        let notch=min(8,r.width*0.05)
+        let w=r.width,h=r.height
         var p=Path()
-        p.move(to:CGPoint(x:0,y:2));p.addLine(to:CGPoint(x:r.width,y:2))
-        p.addLine(to:CGPoint(x:r.width-notch,y:r.midY));p.addLine(to:CGPoint(x:r.width,y:r.height-2))
-        p.addLine(to:CGPoint(x:0,y:r.height-2));p.addLine(to:CGPoint(x:notch,y:r.midY));p.closeSubpath()
+        p.move(to:CGPoint(x:w*0.15,y:1))
+        p.addQuadCurve(to:CGPoint(x:2,y:h*0.19),control:CGPoint(x:0,y:0))
+        p.addLine(to:CGPoint(x:w*0.35,y:h*0.48))
+        p.addQuadCurve(to:CGPoint(x:w*0.35,y:h*0.58),control:CGPoint(x:w*0.42,y:h*0.52))
+        p.addLine(to:CGPoint(x:2,y:h-4))
+        p.addQuadCurve(to:CGPoint(x:w*0.16,y:h-1),control:CGPoint(x:0,y:h))
+        p.addQuadCurve(to:CGPoint(x:w-1,y:h-2),control:CGPoint(x:w*0.62,y:h-1))
+        p.addLine(to:CGPoint(x:w-1,y:2));p.closeSubpath()
         return p
+    }
+}
+private struct GooseRibbonSurface:View {
+    let tint:Color
+    var navigation=false
+    private var tailWidth:CGFloat {navigation ? 21:18}
+    private var fold:CGFloat {navigation ? 9:8}
+    private var edge:Color {.black.opacity(0.35)}
+    var body:some View {
+        ZStack {
+            HStack(spacing:0) {
+                tail
+                Spacer(minLength:0)
+                tail.scaleEffect(x:-1,y:1)
+            }.padding(.vertical,3)
+            // The dark folds meet the lighter upper face rather than showing
+            // an outline through the fabric. The two tails are real layers.
+            HStack {
+                foldShade
+                Spacer(minLength:0)
+                foldShade.scaleEffect(x:-1,y:1)
+            }.padding(.horizontal,fold).padding(.bottom,1)
+            RoundedRectangle(cornerRadius:navigation ? 9:7)
+                .fill(LinearGradient(stops:[
+                    .init(color:tint.mix(with:.white,by:0.22),location:0),
+                    .init(color:tint.mix(with:.white,by:0.08),location:0.20),
+                    .init(color:tint,location:0.58),
+                    .init(color:tint.mix(with:.black,by:0.16),location:1)
+                ],startPoint:.top,endPoint:.bottom))
+                .overlay {
+                    RoundedRectangle(cornerRadius:navigation ? 9:7).strokeBorder(edge,lineWidth:0.9)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius:navigation ? 7:5)
+                        .strokeBorder(LinearGradient(colors:[.white.opacity(0.46),.white.opacity(0.12),.black.opacity(0.12)],startPoint:.top,endPoint:.bottom),lineWidth:1)
+                        .padding(1.7)
+                }
+                .padding(.horizontal,fold)
+                .padding(.vertical,0.5)
+                .shadow(color:.black.opacity(0.22),radius:1.6,x:0,y:1.5)
+        }
+        .shadow(color:.black.opacity(0.16),radius:1.8,x:0,y:2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+    private var tail:some View {
+        GooseRibbonTail()
+            .fill(LinearGradient(colors:[tint.mix(with:.white,by:0.1),tint.mix(with:.black,by:0.27)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            .overlay(GooseRibbonTail().stroke(edge,style:StrokeStyle(lineWidth:0.8,lineJoin:.round)))
+            .frame(width:tailWidth)
+    }
+    private var foldShade:some View {
+        Path {p in
+            p.move(to:.zero);p.addLine(to:CGPoint(x:fold+4,y:2));p.addLine(to:CGPoint(x:fold+4,y:19));p.addLine(to:CGPoint(x:0,y:23));p.closeSubpath()
+        }.fill(tint.mix(with:.black,by:0.34)).frame(width:fold+4,height:23)
+    }
+}
+/// Small enamel-like glyphs: shaded faces, warm sculpted edges and a light
+/// bevel. Native symbols remain semantic; the decorative layers are hidden.
+private struct GooseStoryIcon:View {
+    let symbol:String
+    var size:CGFloat=18
+    var selected=false
+    var ribbon=false
+
+    private var colors:(Color,Color,Color) {
+        if selected || ribbon {return (Color(red:1,green:0.99,blue:0.82),Color(red:0.92,green:0.77,blue:0.42),Color(red:0.28,green:0.29,blue:0.10))}
+        if symbol.contains("bubble") || symbol.contains("leaf") || symbol.contains("paw") {
+            return (Color(red:0.96,green:0.88,blue:0.50),Color(red:0.64,green:0.48,blue:0.19),Color(red:0.41,green:0.26,blue:0.11))
+        }
+        if symbol.contains("bag") || symbol.contains("waveform") || symbol.contains("gear") {
+            return (Color(red:1,green:0.88,blue:0.54),Color(red:0.83,green:0.48,blue:0.13),Color(red:0.43,green:0.24,blue:0.09))
+        }
+        return (Color(red:1,green:0.92,blue:0.66),Color(red:0.8,green:0.61,blue:0.24),Color(red:0.42,green:0.29,blue:0.11))
+    }
+    private var glyph:some View {
+        Image(systemName:symbol).symbolRenderingMode(.monochrome)
+            .font(.system(size:size,weight:.semibold))
+    }
+    var body:some View {
+        let (light,base,edge)=colors
+        ZStack {
+            // Precise, even outline, also around holes in gear/face glyphs.
+            ForEach(0..<8,id:\.self) { i in
+                let angle=Double(i)*Double.pi/4
+                glyph.foregroundStyle(edge)
+                    .offset(x:CGFloat(cos(angle))*0.65,y:CGFloat(sin(angle))*0.65+0.45)
+            }
+            glyph.foregroundStyle(edge).offset(y:1.2).shadow(color:.black.opacity(0.20),radius:1,x:0,y:1)
+            glyph.foregroundStyle(LinearGradient(stops:[
+                .init(color:light,location:0),
+                .init(color:light.mix(with:base,by:0.28),location:0.34),
+                .init(color:base,location:0.65),
+                .init(color:base.mix(with:edge,by:0.23),location:1)
+            ],startPoint:.topLeading,endPoint:.bottomTrailing))
+            glyph.foregroundStyle(.white.opacity(0.38)).offset(x:-0.35,y:-0.6)
+                .mask { glyph.foregroundStyle(.white) }
+                .mask { LinearGradient(colors:[.white,.clear,.clear],startPoint:.top,endPoint:.bottom) }
+        }.frame(width:size+4,height:size+4)
+            .accessibilityHidden(true)
     }
 }
 private struct GooseRibbon: View {
@@ -430,41 +536,97 @@ private struct GooseRibbon: View {
     var tint:Color=Color(red:0.35,green:0.45,blue:0.20)
     var icon:String?=nil
     var body:some View {
-        HStack(spacing:6) {
-            if let icon {Image(systemName:icon).font(.system(size:12,weight:.semibold))}
+        HStack(spacing:7) {
+            if let icon {GooseStoryIcon(symbol:icon,size:12,ribbon:true)}
             Text(text).font(.system(size:12,weight:.bold,design:.rounded)).tracking(0.55)
                 .lineLimit(1).minimumScaleFactor(0.74)
+                .shadow(color:.black.opacity(0.30),radius:0.5,x:0,y:0.8)
         }
         .foregroundStyle(Color(red:1,green:0.97,blue:0.87))
-        .padding(.horizontal,16).padding(.vertical,6)
-        .background {
-            GooseRibbonShape().fill(tint).overlay(GooseRibbonShape().stroke(.black.opacity(0.36),lineWidth:1))
-            RoundedRectangle(cornerRadius:4).fill(LinearGradient(colors:[.white.opacity(0.15),.clear,.black.opacity(0.07)],startPoint:.top,endPoint:.bottom)).padding(.horizontal,8)
-            RoundedRectangle(cornerRadius:4).strokeBorder(.white.opacity(0.32),lineWidth:0.8).padding(.horizontal,8)
-        }
-        .shadow(color:.black.opacity(0.13),radius:1,x:0,y:1)
+        .padding(.horizontal,19).padding(.vertical,5)
+        .background {GooseRibbonSurface(tint:tint)}
     }
 }
+/// Stable pseudo-random botanicals based on the section title. An ordinary
+/// refresh never changes the decoration, focus or layout.
 private struct GooseSprig:View {
     var flipped=false
+    var variant:Int=0
+    static func variant(for title:String)->Int {
+        let hash=title.utf8.reduce(UInt64(2166136261)){($0 ^ UInt64($1)) &* 16777619}
+        return Int((hash ^ (hash >> 32)) % 6)
+    }
     var body:some View {
         Canvas {ctx,size in
-            var stem=Path()
             let w=size.width,h=size.height
-            stem.move(to:CGPoint(x:w*0.12,y:h*0.88));stem.addQuadCurve(to:CGPoint(x:w*0.84,y:h*0.09),control:CGPoint(x:w*0.53,y:h*0.75))
-            let edge=Color(red:0.32,green:0.40,blue:0.17)
-            ctx.stroke(stem,with:.color(edge),style:StrokeStyle(lineWidth:1,lineCap:.round))
-            for (i,pair) in [(0.23,0.69),(0.37,0.53),(0.53,0.40),(0.64,0.24),(0.78,0.15)].enumerated() {
-                let x=w*pair.0,y=h*pair.1
-                let side:CGFloat=i%2==0 ? -1:1
-                let tip=CGPoint(x:x+w*(side == -1 ? -0.10:0.25),y:y-h*(side == -1 ? 0.33:0.05))
-                var leaf=Path()
-                let base=CGPoint(x:x,y:y),mid=CGPoint(x:(x+tip.x)/2,y:(y+tip.y)/2)
-                let dx=tip.x-x,dy=tip.y-y,length=max(1,hypot(dx,dy)),thickness=min(w,h)*0.11
+            let edge=Color(red:0.35,green:0.43,blue:0.17)
+            let stemColor=Color(red:0.43,green:0.49,blue:0.22)
+            func point(_ x:CGFloat,_ y:CGFloat)->CGPoint {CGPoint(x:w*x,y:h*y)}
+            func ellipse(_ center:CGPoint,_ radius:CGFloat)->Path {Path(ellipseIn:CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2))}
+            func leaf(base:CGPoint,tip:CGPoint,tint:Color,thickness:CGFloat) {
+                let mid=CGPoint(x:(base.x+tip.x)/2,y:(base.y+tip.y)/2)
+                let dx=tip.x-base.x,dy=tip.y-base.y,length=max(1,hypot(dx,dy))
                 let nx = -dy/length*thickness,ny=dx/length*thickness
-                leaf.move(to:base);leaf.addQuadCurve(to:tip,control:CGPoint(x:mid.x+nx,y:mid.y+ny));leaf.addQuadCurve(to:base,control:CGPoint(x:mid.x-nx,y:mid.y-ny));leaf.closeSubpath()
-                ctx.fill(leaf,with:.color(Color(red:0.60+Double(i%2)*0.07,green:0.65,blue:0.28)))
-                ctx.stroke(leaf,with:.color(edge),lineWidth:0.7)
+                var p=Path()
+                p.move(to:base);p.addQuadCurve(to:tip,control:CGPoint(x:mid.x+nx,y:mid.y+ny))
+                p.addQuadCurve(to:base,control:CGPoint(x:mid.x-nx,y:mid.y-ny));p.closeSubpath()
+                ctx.fill(p,with:.linearGradient(Gradient(colors:[tint.mix(with:.white,by:0.26),tint,tint.mix(with:edge,by:0.37)]),startPoint:CGPoint(x:mid.x+nx,y:mid.y+ny),endPoint:CGPoint(x:mid.x-nx,y:mid.y-ny)))
+                ctx.stroke(p,with:.color(edge.opacity(0.92)),style:StrokeStyle(lineWidth:0.65,lineJoin:.round))
+                var vein=Path();vein.move(to:base);vein.addLine(to:CGPoint(x:base.x+dx*0.79,y:base.y+dy*0.79))
+                ctx.stroke(vein,with:.color(edge.opacity(0.53)),lineWidth:0.42)
+            }
+            func branch(_ start:CGPoint,_ end:CGPoint,_ control:CGPoint,count:Int,spread:CGFloat,leafTint:Color) {
+                var stem=Path();stem.move(to:start);stem.addQuadCurve(to:end,control:control)
+                ctx.stroke(stem,with:.color(stemColor),style:StrokeStyle(lineWidth:1.1,lineCap:.round))
+                for i in 0..<count {
+                    let t=CGFloat(i+1)/CGFloat(count+1),q=1-t
+                    let b=CGPoint(x:q*q*start.x+2*q*t*control.x+t*t*end.x,y:q*q*start.y+2*q*t*control.y+t*t*end.y)
+                    let dx=2*q*(control.x-start.x)+2*t*(end.x-control.x),dy=2*q*(control.y-start.y)+2*t*(end.y-control.y)
+                    let len=max(1,hypot(dx,dy)),side:CGFloat=i%2==0 ? -1:1
+                    let scale=spread*(1-0.27*t)
+                    let tip=CGPoint(x:b.x+(dx/len*0.72-dy/len*side)*scale,y:b.y+(dy/len*0.72+dx/len*side)*scale)
+                    leaf(base:b,tip:tip,tint:leafTint.mix(with:.yellow,by:Double(i%3)*0.035),thickness:scale*0.35)
+                }
+                let dx=end.x-control.x,dy=end.y-control.y,len=max(1,hypot(dx,dy))
+                leaf(base:end,tip:CGPoint(x:end.x+dx/len*spread*0.49,y:end.y+dy/len*spread*0.49),tint:leafTint,thickness:spread*0.25)
+            }
+            func flower(_ c:CGPoint,_ r:CGFloat,_ tone:Color) {
+                for i in 0..<5 {
+                    let a=Double(i)*Double.pi*2/5
+                    let petal=CGPoint(x:c.x+CGFloat(cos(a))*r,y:c.y+CGFloat(sin(a))*r)
+                    let p=ellipse(petal,r*0.74)
+                    ctx.fill(p,with:.linearGradient(Gradient(colors:[tone.mix(with:.white,by:0.45),tone]),startPoint:CGPoint(x:petal.x,y:petal.y-r),endPoint:CGPoint(x:petal.x,y:petal.y+r)))
+                    ctx.stroke(p,with:.color(tone.mix(with:.brown,by:0.38)),lineWidth:0.42)
+                }
+                ctx.fill(ellipse(c,r*0.56),with:.color(Color(red:0.91,green:0.68,blue:0.25)))
+                ctx.stroke(ellipse(c,r*0.56),with:.color(.brown.opacity(0.75)),lineWidth:0.45)
+            }
+            let green=Color(red:0.58,green:0.66,blue:0.28)
+            let olive=Color(red:0.67,green:0.67,blue:0.30)
+            let unit=min(w,h)
+            switch variant%6 {
+            case 1:
+                branch(point(0.10,0.83),point(0.77,0.18),point(0.58,0.76),count:4,spread:unit*0.22,leafTint:olive)
+                flower(point(0.47,0.28),unit*0.10,Color(red:0.92,green:0.68,blue:0.46))
+                flower(point(0.79,0.51),unit*0.075,Color(red:0.95,green:0.83,blue:0.57))
+            case 2:
+                branch(point(0.12,0.83),point(0.78,0.18),point(0.44,0.59),count:7,spread:unit*0.20,leafTint:Color(red:0.69,green:0.55,blue:0.24))
+                for c in [point(0.67,0.51),point(0.76,0.61),point(0.83,0.42)] {
+                    let p=ellipse(c,unit*0.086)
+                    ctx.fill(p,with:.linearGradient(Gradient(colors:[Color(red:0.92,green:0.58,blue:0.30),Color(red:0.61,green:0.24,blue:0.17)]),startPoint:CGPoint(x:c.x-2,y:c.y-2),endPoint:CGPoint(x:c.x+2,y:c.y+2)))
+                    ctx.stroke(p,with:.color(.brown.opacity(0.90)),lineWidth:0.5)
+                }
+            case 3:
+                branch(point(0.13,0.86),point(0.55,0.15),point(0.26,0.48),count:5,spread:unit*0.24,leafTint:green)
+                branch(point(0.15,0.82),point(0.87,0.47),point(0.52,0.83),count:4,spread:unit*0.20,leafTint:olive)
+            case 4:
+                branch(point(0.12,0.83),point(0.82,0.24),point(0.50,0.76),count:8,spread:unit*0.18,leafTint:green)
+                flower(point(0.45,0.26),unit*0.07,Color(red:0.95,green:0.83,blue:0.40))
+            case 5:
+                branch(point(0.10,0.80),point(0.85,0.20),point(0.53,0.84),count:5,spread:unit*0.28,leafTint:olive)
+                flower(point(0.65,0.40),unit*0.12,Color(red:0.91,green:0.58,blue:0.44))
+            default:
+                branch(point(0.10,0.85),point(0.80,0.17),point(0.56,0.77),count:6,spread:unit*0.28,leafTint:green)
             }
         }.scaleEffect(x:flipped ? -1:1,y:1)
             .allowsHitTesting(false).accessibilityHidden(true)
@@ -555,7 +717,7 @@ private struct GooseSettingsCard<Content: View>: View {
                     HStack {
                         GooseRibbon(text:title,tint:gooseRibbonTint(title),icon:icon)
                         Spacer(minLength:2)
-                        GooseSprig(flipped:true).frame(width:40,height:26)
+                        GooseSprig(flipped:true,variant:GooseSprig.variant(for:title)).frame(width:48,height:30)
                     }.padding(.top,1).padding(.bottom,9)
                 } else {
                 HStack(spacing: 9) {
@@ -841,11 +1003,11 @@ private struct GooseLevelSlider: View {
                             withAnimation(.easeInOut(duration: 0.15)) { model.tab = item }
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: item.icon)
-                                    .symbolRenderingMode(illustrated ? .palette:.monochrome)
-                                    .foregroundStyle(illustrated ? (tab == item ? Color(red:1,green:0.95,blue:0.76):Color(red:0.78,green:0.51,blue:0.20)): (tab == item ? palette.selectionInk:palette.ink),illustrated ? palette.ink:palette.ink)
-                                    .font(.system(size:illustrated ? 15:13,weight:.semibold)).frame(width:20)
-                                    .shadow(color:illustrated ? .brown.opacity(0.18):.clear,radius:0.5,x:0,y:1)
+                                if illustrated {
+                                    GooseStoryIcon(symbol:item.icon,size:17,selected:tab==item).frame(width:23)
+                                } else {
+                                    Image(systemName:item.icon).font(.system(size:13,weight:.semibold)).frame(width:20)
+                                }
                                 Text(item == .activity ? "Очередь и лог" : item.title).font(.system(size: 12, weight: tab == item ? .semibold : .medium))
                                     .lineLimit(1)
                                 Spacer(minLength: 0)
@@ -858,11 +1020,11 @@ private struct GooseLevelSlider: View {
                                 }
                             }
                             .foregroundStyle(tab == item ? (illustrated ? Color(red:1,green:0.97,blue:0.86):palette.selectionInk) : palette.ink)
-                            .padding(.horizontal, 11).padding(.vertical, illustrated ? 4:6)
+                            .padding(.horizontal, illustrated ? 14:11).padding(.vertical, illustrated ? (tab == item ? 6:3):6)
                             .background {
                                 if illustrated && tab == item {
-                                    GooseRibbonShape().fill(Color(red:0.36,green:0.48,blue:0.24))
-                                        .overlay(GooseRibbonShape().stroke(.brown.opacity(0.65),lineWidth:0.8))
+                                    GooseRibbonSurface(tint:Color(red:0.36,green:0.48,blue:0.24),navigation:true)
+                                        .padding(.horizontal,2).padding(.vertical,-1)
                                 } else {RoundedRectangle(cornerRadius:11).fill(tab == item ? palette.sage:Color.clear)}
                             }
                             .contentShape(Rectangle())

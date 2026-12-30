@@ -4,7 +4,7 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
-- Added an optional storybook settings skin with parchment textures, ribbon section headers, botanical accents and warm light/dark palettes. Switch back to the classic UI at any time without changing other preferences.
+- Added an optional storybook settings skin with parchment textures, ribbon section headers, botanical accents and warm light/dark palettes. Switch back to the classic UI at any time without changing other preferences. The ribbons are rounded and folded with raised surfaces; illustrated glyphs and six botanical ornaments add depth and variety.
 
 - Redesign all five setup wizard screens with aligned cards, compact navigation, clearer explanations, live settings application, and responsive layouts that keep the default window uncluttered.
 - Smooth off-screen delivery movement with continuous varied curves, gradual acceleration and deceleration, and safer multi-display routing.
