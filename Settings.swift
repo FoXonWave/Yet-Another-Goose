@@ -397,9 +397,13 @@ struct GooseScaleButtonStyle:ButtonStyle {
 }
 /// The document fades only at its top; the narrow sidebar additionally
 /// fades its bottom edge when there are more navigation items below.
+private final class GooseScrollFadeState:ObservableObject {
+    @Published var amounts:CGSize = .zero
+}
 private struct GooseTopScrollFade:ViewModifier {
     var fadesBottom=false
-    @State private var amounts: CGSize = .zero
+    @StateObject private var state=GooseScrollFadeState()
+    private var amounts:CGSize {state.amounts}
     static let height:CGFloat=22
     static func progress(offset:CGFloat)->CGFloat {max(0,min(1,offset/height))}
     static func edges(offset:CGFloat,topInset:CGFloat,bottomInset:CGFloat,contentHeight:CGFloat,viewportHeight:CGFloat,bottom:Bool)->CGSize {
@@ -412,7 +416,7 @@ private struct GooseTopScrollFade:ViewModifier {
                 Self.edges(offset:geometry.contentOffset.y,topInset:geometry.contentInsets.top,
                     bottomInset:geometry.contentInsets.bottom,contentHeight:geometry.contentSize.height,
                     viewportHeight:geometry.containerSize.height,bottom:fadesBottom)
-            } action:{_,new in amounts=new}
+            } action:{_,new in state.amounts=new}
             .mask {
                 VStack(spacing:0) {
                     LinearGradient(colors:[.black.opacity(1-amounts.width),.black],startPoint:.top,endPoint:.bottom)
