@@ -204,6 +204,9 @@ final class GoosePanel: NSPanel {
     var honkVolume=1.0
     var speechVolume=1.0
     var gooseColorIndex=0
+    var gooseOutline=0
+    var gooseAntialias=1
+    var gooseRenderResolution=100
     var settingsTheme=0
     var nextIdleRoutine=Double.greatestFiniteMagnitude
     var idleRoutineStart:Double=0
@@ -350,6 +353,9 @@ final class GoosePanel: NSPanel {
         if prefs.integer(forKey:"plumagePaletteVersion")<2 && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}){
             prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         }
+        gooseOutline=Self.clampedOutline(prefs.integer(forKey:"gooseOutline"))
+        gooseAntialias=Self.clampedAntialias(prefs.object(forKey:"gooseAntialias") as? Int ?? 1)
+        gooseRenderResolution=Self.clampedRenderResolution(prefs.object(forKey:"gooseRenderResolution") as? Int ?? 100)
         settingsTheme=max(0,min(2,prefs.integer(forKey:"settingsTheme")))
         sarcasmLevel=max(0,min(5,prefs.object(forKey:"sarcasmLevel") as? Int ?? (spicy ? 3:1)))
         GooseAIBackend.migratePreferences(prefs)
@@ -388,6 +394,7 @@ final class GoosePanel: NSPanel {
         setupMenu()
         setupWindows()
         goose.setPlumage(index:gooseColorIndex)
+        applyGooseRendering()
         contextSelectionWatch=GooseContextProviderStore.shared.$selectedID.dropFirst().removeDuplicates().sink { [weak self] _ in
             self?.cancelContextProviderAction()
         }
@@ -687,13 +694,30 @@ final class GoosePanel: NSPanel {
         if frequencyMode==0 {resetContentTimers(now:Date().timeIntervalSinceReferenceDate);resetAutoContentQueue()}
     }
     static func migratedPlumageIndex(_ index:Int,version:Int)->Int {
-        let i=max(0,min(5,index))
-        if version<2 {return i==4 ? 5 : i==5 ? 0 : i}
-        return i
+        if version<2 {
+            let i=max(0,min(5,index))
+            return i==4 ? 5 : i==5 ? 0 : i
+        }
+        return max(0,min(Goose3DView.plumageNames.count-1,index))
     }
     func setGooseColor(_ index:Int){
-        gooseColorIndex=max(0,min(5,index));prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
+        gooseColorIndex=max(0,min(Goose3DView.plumageNames.count-1,index));prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         goose.setPlumage(index:gooseColorIndex)
+    }
+    static func clampedOutline(_ value:Int)->Int {max(0,min(12,value))}
+    static func clampedAntialias(_ value:Int)->Int {max(0,min(2,value))}
+    static func clampedRenderResolution(_ value:Int)->Int {max(50,min(100,value))}
+    private func applyGooseRendering(){
+        goose.configureRendering(outline:gooseOutline,antialias:gooseAntialias,resolution:gooseRenderResolution)
+    }
+    func setGooseOutline(_ value:Int){
+        gooseOutline=Self.clampedOutline(value);prefs.set(gooseOutline,forKey:"gooseOutline");applyGooseRendering()
+    }
+    func setGooseAntialias(_ value:Int){
+        gooseAntialias=Self.clampedAntialias(value);prefs.set(gooseAntialias,forKey:"gooseAntialias");applyGooseRendering()
+    }
+    func setGooseRenderResolution(_ value:Int){
+        gooseRenderResolution=Self.clampedRenderResolution(value);prefs.set(gooseRenderResolution,forKey:"gooseRenderResolution");applyGooseRendering()
     }
     func setSettingsTheme(_ theme:Int){settingsTheme=max(0,min(2,theme));prefs.set(settingsTheme,forKey:"settingsTheme")}
     @objc func setFrequencyMode(_ sender:NSMenuItem){
@@ -1309,11 +1333,12 @@ final class GoosePanel: NSPanel {
             let fixture=GooseApp()
             fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.v19-fixture")
             fixture.setSoundVolume(0.75);fixture.setHonkVolume(0.4);fixture.setSpeechVolume(0.25)
-            fixture.setGooseColor(4);fixture.setSettingsTheme(2)
+            fixture.setGooseColor(6);fixture.setSettingsTheme(2)
+            fixture.setGooseOutline(6);fixture.setGooseAntialias(0);fixture.setGooseRenderResolution(70)
             fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
             let saved=fixture.prefs
-            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==4 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
-            let visuals=GooseSettingsFixture.render(app:fixture) && (0...5).allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil}
+            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil}
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
                 return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1
@@ -2058,10 +2083,14 @@ final class GoosePanel: NSPanel {
             ensure(GooseExternalContext.fixtureChecks(),"external context payload only fixed tags; response privacy validation")
             ensure(GooseApp.clampSoundVolume(-1)==0 && GooseApp.clampSoundVolume(2)==1 && GooseApp.clampSoundVolume(0.42)==0.42 && GooseApp.clampSoundVolume(.nan)==1,"safe master sound volume bounds")
             ensure((0...5).map{GooseApp.migratedPlumageIndex($0,version:1)} == [0,1,2,3,5,0] && (0...5).map{GooseApp.migratedPlumageIndex($0,version:2)} == Array(0...5),"old black preserved and removed blue returns to white")
+            ensure(GooseApp.migratedPlumageIndex(6,version:2)==6,"new Mandarin duck keeps independent palette index")
+            ensure(GooseApp.clampedOutline(-2)==0 && GooseApp.clampedOutline(40)==12,"outline clamps to 0–12 px")
+            ensure(GooseApp.clampedAntialias(-1)==0 && GooseApp.clampedAntialias(12)==2,"antialias clamps to available levels")
+            ensure(GooseApp.clampedRenderResolution(1)==50 && GooseApp.clampedRenderResolution(150)==100,"render resolution clamps to supported interval")
             let mallardHead=Goose3DView.plumageRGB(index:3,spine:11,side:0.5),mallardRing=Goose3DView.plumageRGB(index:3,spine:8.86,side:0.5),mallardBody=Goose3DView.plumageRGB(index:3,spine:3,side:0.5)
             ensure(mallardHead.y>mallardHead.x*2 && mallardRing.x>0.9 && mallardRing.y>0.9 && mallardBody.x>0.5,"mallard green head, white ring and gray-brown body")
             let canadaNeck=Goose3DView.plumageRGB(index:4,spine:8,side:0.5),canadaCheek=Goose3DView.plumageRGB(index:4,spine:11.23,side:0.45)
-            ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==6,"Canada goose black neck and white cheeks")
+            ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==7,"Canada goose black neck and white cheeks")
             ensure(GooseIdleMotion.fixtureChecks(),"five bounded rare idle bone animations")
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")
             ensure(GooseChatModel.fixtureChecks(),"draw intent and chat instructions")

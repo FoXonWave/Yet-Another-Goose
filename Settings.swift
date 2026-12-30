@@ -15,6 +15,9 @@ import Combine
     var soundVolume: Double
     var honkVolume: Double
     var speechVolume: Double
+    var gooseOutline: Int
+    var gooseAntialias: Int
+    var gooseRenderResolution: Int
     var gooseColorIndex: Int
     var settingsTheme: Int
     var sarcasmLevel: Int
@@ -57,6 +60,7 @@ import Combine
         follows = app.follow; grabs = app.prankEnabled; canGrab = app.hotkey.registered
         mud = app.mudEnabled; honk = app.honkEnabled; voice = app.sound; soundVolume = app.soundVolume
         honkVolume = app.honkVolume; speechVolume = app.speechVolume
+        gooseOutline=app.gooseOutline;gooseAntialias=app.gooseAntialias;gooseRenderResolution=app.gooseRenderResolution
         gooseColorIndex = app.gooseColorIndex; settingsTheme = app.settingsTheme
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
         activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode; contentPriorities = app.contentPriorities
@@ -801,6 +805,18 @@ private struct GooseLevelSlider: View {
                 }
                 .padding(.vertical, 6)
             }
+            GooseSettingsCard("КАЧЕСТВО РЕНДЕРА", icon: "sparkles") {
+                renderSlider("Белая обводка", value:"\(model.state.gooseOutline) px", range:0...12, step:1,
+                             current:model.state.gooseOutline){ value in model.perform{$0.setGooseOutline(value)} }
+                Divider().padding(.vertical,6)
+                renderSlider("Сглаживание", value:["Выкл.","2× MSAA","4× MSAA"][model.state.gooseAntialias], range:0...2, step:1,
+                             current:model.state.gooseAntialias){ value in model.perform{$0.setGooseAntialias(value)} }
+                Divider().padding(.vertical,6)
+                renderSlider("Разрешение модели",value:"\(model.state.gooseRenderResolution)%",range:50...100,step:10,
+                             current:model.state.gooseRenderResolution){value in model.perform{$0.setGooseRenderResolution(value)}}
+                Text("Меньшее разрешение и сглаживание снижают нагрузку на графику; размер гуся не изменяется.")
+                    .font(.system(size:11)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
+            }
             GooseSettingsCard("ГРЯЗНЫЕ СЛЕДЫ", icon: "pawprint.fill") {
                 toggle("Грязные следы", "Время от времени оставлять отпечатки лапок.", model.toggle(\.mud) { $0.toggleMud() })
             }
@@ -814,6 +830,14 @@ private struct GooseLevelSlider: View {
                 Text("«Устройство» автоматически следует оформлению macOS.")
                     .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
             }
+        }
+    }
+
+    private func renderSlider(_ title:String,value:String,range:ClosedRange<Double>,step:Double,current:Int,set:@escaping(Int)->Void)->some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack {Text(title).font(.system(size:13,weight:.medium));Spacer();Text(value).font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(GoosePalette.sage)}
+            Slider(value:Binding(get:{Double(current)},set:{set(Int($0.rounded()))}),in:range,step:step)
+                .tint(GoosePalette.sage).accessibilityLabel(title)
         }
     }
 

@@ -1,6 +1,8 @@
 import AppKit
 import SceneKit
 import Metal
+import CoreImage
+import QuartzCore
 import simd
 
 final class RenderFrameMeter:NSObject,SCNSceneRendererDelegate {
@@ -113,6 +115,112 @@ struct GooseIdleMotion {
     }
 }
 
+/// A silhouette derived from opaque model pixels, not the faint contact shadow.
+private enum GooseSticker {
+    static let mask = CIColorKernel(source: """
+        kernel vec4 stickerMask(__sample p) {
+            float a = smoothstep(0.27, 0.77, p.a);
+            return vec4(a,a,a,a);
+        }
+        """)
+    static func composite(_ image:CIImage, radius:CGFloat)->CIImage {
+        guard radius > 0, let mask=mask?.apply(extent:image.extent, arguments:[image]) else {return image}
+        let stroke=mask.applyingFilter("CIMorphologyMaximum",parameters:[kCIInputRadiusKey:radius]).applyingFilter("CIGaussianBlur",parameters:[kCIInputRadiusKey:0.45]).cropped(to:image.extent)
+        return image.composited(over:stroke).cropped(to:image.extent)
+    }
+}
+
+/// Render to a texture with a genuinely reduced pixel count, then composite
+/// and upscale on the GPU. The window, hit testing and animation keep their
+/// original point dimensions. No CPU readback, screenshot or per-frame allocation.
+@MainActor private final class GooseMetalSurface:NSView {
+    let gpu:MTLDevice
+    let queue:MTLCommandQueue
+    let renderer:SCNRenderer
+    let ci:CIContext
+    let metal:CAMetalLayer
+    private var color:MTLTexture?, depth:MTLTexture?, multisample:MTLTexture?
+    private var samples=1
+    private let flight=DispatchSemaphore(value:1)
+    override var isOpaque:Bool {false}
+    init?(scene:SCNScene,camera:SCNNode,frame:NSRect) {
+        guard let gpu=MTLCreateSystemDefaultDevice(),let queue=gpu.makeCommandQueue() else{return nil}
+        self.gpu=gpu;self.queue=queue;renderer=SCNRenderer(device:gpu,options:nil)
+        ci=CIContext(mtlDevice:gpu,options:[.cacheIntermediates:false])
+        metal=CAMetalLayer();metal.device=gpu;metal.pixelFormat = .bgra8Unorm
+        metal.framebufferOnly=false;metal.isOpaque=false;metal.allowsNextDrawableTimeout=true
+        super.init(frame:frame)
+        wantsLayer=true;layer=metal
+        renderer.scene=scene;renderer.pointOfView=camera
+    }
+    required init?(coder:NSCoder){fatalError()}
+    func drawFrame(outline:Int,antialias:Int,resolution:Int) {
+        guard window != nil,!isHidden,bounds.width>0,bounds.height>0,flight.wait(timeout:.now()) == .success else{return}
+        let backing=window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+        let outW=max(1,Int((bounds.width*backing).rounded())),outH=max(1,Int((bounds.height*backing).rounded()))
+        metal.contentsScale=backing;metal.drawableSize=CGSize(width:outW,height:outH)
+        guard let drawable=metal.nextDrawable(),let command=queue.makeCommandBuffer(),
+              let result=renderSource(outline:outline,antialias:antialias,resolution:resolution,backing:backing,outW:outW,outH:outH,command:command) else{flight.signal();return}
+        ci.render(result,to:drawable.texture,commandBuffer:command,bounds:CGRect(x:0,y:0,width:outW,height:outH),colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+        let signal=flight
+        command.addCompletedHandler{_ in signal.signal()}
+        command.present(drawable);command.commit()
+    }
+    private func renderSource(outline:Int,antialias:Int,resolution:Int,backing:CGFloat,outW:Int,outH:Int,command:MTLCommandBuffer)->CIImage? {
+        let factor=CGFloat(resolution)/100
+        let w=max(1,Int((CGFloat(outW)*factor).rounded())),h=max(1,Int((CGFloat(outH)*factor).rounded()))
+        let requested=[1,2,4][max(0,min(2,antialias))]
+        let count=gpu.supportsTextureSampleCount(requested) ? requested : 1
+        if color?.width != w || color?.height != h || samples != count {
+            samples=count
+            func texture(_ format:MTLPixelFormat,_ sampleCount:Int,_ usage:MTLTextureUsage)->MTLTexture? {
+                let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:w,height:h,mipmapped:false)
+                d.storageMode = .private;d.usage=usage;d.sampleCount=sampleCount
+                if sampleCount>1{d.textureType = .type2DMultisample}
+                return gpu.makeTexture(descriptor:d)
+            }
+            color=texture(.bgra8Unorm,1,[.renderTarget,.shaderRead])
+            depth=texture(.depth32Float,count,.renderTarget)
+            multisample=count>1 ? texture(.bgra8Unorm,count,.renderTarget):nil
+        }
+        guard let color,let depth else{return nil}
+        let pass=MTLRenderPassDescriptor()
+        let c=pass.colorAttachments[0]!
+        c.texture=multisample ?? color;c.resolveTexture=multisample == nil ? nil:color
+        c.loadAction = .clear;c.clearColor=MTLClearColorMake(0,0,0,0)
+        c.storeAction=multisample == nil ? .store:.multisampleResolve
+        pass.depthAttachment.texture=depth;pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.storeAction = .dontCare;pass.depthAttachment.clearDepth=1
+        renderer.render(atTime:ProcessInfo.processInfo.systemUptime,viewport:CGRect(x:0,y:0,width:w,height:h),commandBuffer:command,passDescriptor:pass)
+        let space=CGColorSpace(name:CGColorSpace.linearSRGB)!
+        guard let input=CIImage(mtlTexture:color,options:[.colorSpace:space]) else{return nil}
+        return GooseSticker.composite(input,radius:CGFloat(outline)*backing*factor)
+            .transformed(by:CGAffineTransform(scaleX:CGFloat(outW)/CGFloat(w),y:CGFloat(outH)/CGFloat(h)))
+    }
+    /// The same Metal pass used by the overlay, with a private output texture
+    /// instead of a drawable, so QA never opens a window or captures a screen.
+    func fixture(outline:Int,antialias:Int,resolution:Int,backing:CGFloat)->(NSImage,Int,Int,Int)? {
+        let w=Int(bounds.width*backing),h=Int(bounds.height*backing)
+        guard let command=queue.makeCommandBuffer(),
+              let result=renderSource(outline:outline,antialias:antialias,resolution:resolution,backing:backing,outW:w,outH:h,command:command) else{return nil}
+        let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:h,mipmapped:false)
+        desc.storageMode = .shared;desc.usage=[.shaderRead,.shaderWrite,.renderTarget]
+        guard let output=gpu.makeTexture(descriptor:desc) else{return nil}
+        let space=CGColorSpace(name:CGColorSpace.sRGB)!
+        ci.render(result,to:output,commandBuffer:command,bounds:CGRect(x:0,y:0,width:w,height:h),colorSpace:space)
+        command.commit();command.waitUntilCompleted()
+        guard command.status == .completed,let color else{return nil}
+        var data=Data(count:w*h*4)
+        data.withUnsafeMutableBytes{p in
+            output.getBytes(p.baseAddress!,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,h),mipmapLevel:0)
+        }
+        guard let provider=CGDataProvider(data:data as CFData),
+              let cg=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little),provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else{return nil}
+        return (NSImage(cgImage:cg,size:bounds.size),color.width,color.height,samples)
+    }
+
+}
+
 /// Original native 3D goose. The scene is deliberately small: a hand-shaped
 /// silhouette, a soft shadow, and independently articulated legs and neck.
 /// No image textures, third-party models, or desktop access are needed.
@@ -137,8 +245,8 @@ final class Goose3DView: NSView {
     private var eyeMaterial:SCNMaterial?
     private var nostrilMaterial:SCNMaterial?
     private static var patternedPlumage:[Int:CGImage]=[:]
-    static let plumageColors:[UInt32] = [0xffffff,0xd4d7da,0xffd33a,0x938981,0x9d8a70,0x252629]
-    static let plumageNames=["Белый","Светло-серый","Жёлтый","Селезень","Канадский гусь","Чёрный"]
+    static let plumageColors:[UInt32] = [0xffffff,0xd4d7da,0xffd33a,0x938981,0x9d8a70,0x252629,0x8c5d41]
+    static let plumageNames=["Белый","Светло-серый","Жёлтый","Селезень","Канадский гусь","Чёрный","Мандаринка"]
     // The texture follows the neutral loft's local spine and is skinned
     // with that single mesh. Its bands remain fixed to the bird while
     // the head, neck and body bend, never projected in world coordinates.
@@ -165,6 +273,14 @@ final class Goose3DView: NSView {
             let patch=1-smoothMask(1,0.12,ellipse)
             return blend(blend(blend(tan,cream,underside*0.85),black,neck),cheek,patch)
         }
+        if index==6 {
+            let body=rgb(0x9e8875),chest=rgb(0x66405a),head=rgb(0x34665c),white=rgb(0xffeed2)
+            let breast=smoothMask(4.8,0.6,spine)
+            let crown=smoothMask(9.10,0.24,spine)
+            let eyeStripe=pow((spine-11.10)/1.35,2)+pow((side-0.52)/0.26,2)
+            let stripe=(1-smoothMask(1,0.12,eyeStripe))
+            return blend(blend(blend(body,chest,breast),head,crown),white,stripe)
+        }
         return rgb(plumageColors[max(0,min(plumageColors.count-1,index))])
     }
     private static func plumageTexture(index:Int)->CGImage? {
@@ -185,20 +301,22 @@ final class Goose3DView: NSView {
               let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else{return nil}
         patternedPlumage[index]=image;return image
     }
+    private var mandarinFeatures:[SCNNode]=[]
     func setPlumage(index:Int) {
         let i=max(0,min(Self.plumageColors.count-1,index))
-        if (i==3 || i==4),let texture=Self.plumageTexture(index:i){
+        if (i==3 || i==4 || i==6),let texture=Self.plumageTexture(index:i){
             plumageMaterial?.diffuse.contents=texture
             plumageMaterial?.diffuse.wrapS = .clamp
             plumageMaterial?.diffuse.wrapT = .clamp
         }else{plumageMaterial?.diffuse.contents=Self.color(Self.plumageColors[i])}
-        let bill:UInt32=i==3 ? 0xf6d34b : i==4 ? 0x2b2c2d : 0xff8b20
-        let under:UInt32=i==3 ? 0xd5ae32 : i==4 ? 0x202122 : 0xf17d12
+        let bill:UInt32=i==6 ? 0xe94f35 : i==3 ? 0xf6d34b : i==4 ? 0x2b2c2d : 0xff8b20
+        let under:UInt32=i==6 ? 0xc13c27 : i==3 ? 0xd5ae32 : i==4 ? 0x202122 : 0xf17d12
         billMaterial?.diffuse.contents=Self.color(bill);lowerBillMaterial?.diffuse.contents=Self.color(under)
         feetMaterial?.diffuse.contents=Self.color(i==4 ? 0x333437 : 0xff8b20)
         eyeMaterial?.diffuse.contents=Self.color(i==5 ? 0xffffff : 0x171b1c)
         nostrilMaterial?.diffuse.contents=Self.color(i==3 ? 0xa78423 : i==4 ? 0x161719 : 0xd36b16)
-        rendererView.needsDisplay=true
+        for node in mandarinFeatures {node.isHidden=i != 6}
+        renderFrame()
     }
     /// Open bill and stretch the neck, driven by the caller in 0...1.
     var honk: CGFloat = 0
@@ -220,8 +338,8 @@ final class Goose3DView: NSView {
     private var shadowLight:SCNLight?
     private var shadowLift:CGFloat = -1
     private let meter=RenderFrameMeter()
-    func startFrameMeter(){meter.reset();rendererView.delegate=meter}
-    func stopFrameMeter()->[Double]{rendererView.delegate=nil;return meter.values()}
+    func startFrameMeter(){meter.reset();rendererView.delegate=meter;metalSurface?.renderer.delegate=meter}
+    func stopFrameMeter()->[Double]{rendererView.delegate=nil;metalSurface?.renderer.delegate=nil;return meter.values()}
     var currentYaw:CGFloat {yaw}
     var sleepAmount:CGFloat {sleepBlend}
     var isTrackingHead:Bool {trackingHead}
@@ -238,6 +356,28 @@ final class Goose3DView: NSView {
     }
 
     private let rendererView: SCNView
+    private var metalSurface:GooseMetalSurface?
+    private(set) var stickerOutline=0
+    private(set) var renderAntialias=1
+    private(set) var renderResolution=100
+    func configureRendering(outline:Int,antialias:Int,resolution:Int) {
+        stickerOutline=max(0,min(12,outline));renderAntialias=max(0,min(2,antialias));renderResolution=max(50,min(100,resolution))
+        rendererView.antialiasingMode=[SCNAntialiasingMode.none,.multisampling2X,.multisampling4X][renderAntialias]
+        let custom=stickerOutline>0 || renderResolution<100
+        if custom && metalSurface==nil {
+            if let surface=GooseMetalSurface(scene:world,camera:cameraNode,frame:bounds) {
+                surface.autoresizingMask=[.width,.height];surface.renderer.delegate=rendererView.delegate;addSubview(surface);metalSurface=surface
+            }
+        }
+        let enabled=custom && metalSurface != nil
+        rendererView.isHidden=enabled;rendererView.isPlaying = !enabled
+        metalSurface?.isHidden = !enabled
+        renderFrame()
+    }
+    private func renderFrame() {
+        if let surface=metalSurface,!surface.isHidden {surface.drawFrame(outline:stickerOutline,antialias:renderAntialias,resolution:renderResolution)}
+        else {rendererView.needsDisplay=true}
+    }
     private let world = SCNScene()
     private let yawRoot = SCNNode()
     private let bodyRig = SCNNode()
@@ -572,6 +712,31 @@ final class Goose3DView: NSView {
                       size: SIMD3(0.010, 0.006, 0.004), material: nostril, segments: 12)
         }
 
+        // Mandarin drake: swept crest, ornamental cheek ruffs and raised
+        // golden sail feathers. Attach to animated head/body bones, not world.
+        let crest=Self.material("Mandarin teal crown",0x325c51)
+        let orange=Self.material("Mandarin orange sails",0xe7a14a)
+        let cheek=Self.material("Mandarin russet ruff",0xc8733c)
+        let tip=Self.material("Mandarin golden crest",0xb86c38)
+        for i in 0..<3 {
+            let feather=ellipsoid("Swept crest",parent:headRig,center:SIMD3(-0.15-Float(i)*0.072,0.190-Float(i)*0.024,0),
+                size:SIMD3(0.19-Float(i)*0.012,0.048,0.08-Float(i)*0.014),material:i==2 ? tip:crest,segments:24)
+            feather.simdEulerAngles.z=0.34;mandarinFeatures.append(feather)
+        }
+        for side:Float in [-1,1] {
+            for i in 0..<3 {
+                let ruff=ellipsoid("Mandarin cheek feather",parent:headRig,center:SIMD3(-0.075-Float(i)*0.035,-0.048-Float(i)*0.020,side*(0.157-Float(i)*0.004)),
+                    size:SIMD3(0.16,0.042,0.052),material:cheek,segments:20)
+                ruff.simdEulerAngles.z=0.34+Float(i)*0.15;mandarinFeatures.append(ruff)
+            }
+            let sail=ellipsoid("Mandarin raised sail feather",parent:bodyRig,center:SIMD3(-0.56,1.19,side*0.36),
+                size:SIMD3(0.37,0.19,0.075),material:orange,segments:32)
+            sail.simdEulerAngles.z = -0.77;sail.simdEulerAngles.x=side*0.22;mandarinFeatures.append(sail)
+            let border=ellipsoid("Mandarin sail tip",parent:bodyRig,center:SIMD3(-0.72,1.36,side*0.36),
+                size:SIMD3(0.13,0.032,0.062),material:tip,segments:24)
+            border.simdEulerAngles.z = -0.77;border.simdEulerAngles.x=side*0.22;mandarinFeatures.append(border)
+        }
+        for node in mandarinFeatures {node.isHidden=true}
         makeNote()
         for i in 0..<2 {
             let z: Float = i == 0 ? -0.20 : 0.20
@@ -928,7 +1093,7 @@ final class Goose3DView: NSView {
             leg.foot.simdOrientation=simd_inverse(q2)*footRotation
         }
         SCNTransaction.commit()
-        rendererView.needsDisplay = true
+        renderFrame()
     }
 
     /// SCNView uses AppKit viewport coordinates on macOS (origin bottom
@@ -977,13 +1142,23 @@ final class Goose3DView: NSView {
     var legHierarchyOK:Bool {legs.count==2 && legs.allSatisfy{$0.shin.parent===$0.thigh && $0.foot.parent===$0.shin}}
     var shadowState:(CGFloat,Float,Float) {(shadowNode.opacity,shadowNode.simdScale.x,shadowNode.simdPosition.z - shadowNode.simdPosition.y)}
 
+    func renderingFixture(outline:Int,antialias:Int,resolution:Int,backing:CGFloat=2)->(NSImage,Int,Int,Int)? {
+        GooseMetalSurface(scene:world,camera:cameraNode,frame:bounds)?.fixture(outline:outline,antialias:antialias,resolution:resolution,backing:backing)
+    }
     /// Offscreen scene-only snapshot. Does not take a screen capture or read
     /// any desktop content, and therefore needs no permissions.
     func previewImage(size: CGSize = CGSize(width: 720, height: 580)) -> NSImage? {
+        if (stickerOutline>0 || renderResolution<100),bounds.height>0,abs(size.width/size.height-bounds.width/bounds.height)<0.01,
+           let (image,_,_,_)=renderingFixture(outline:stickerOutline,antialias:renderAntialias,resolution:renderResolution,backing:size.height/bounds.height) {
+            return image
+        }
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = world
         renderer.pointOfView = cameraNode
-        return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+        let image=renderer.snapshot(atTime:0,with:size,antialiasingMode:[SCNAntialiasingMode.none,.multisampling2X,.multisampling4X][renderAntialias])
+        guard stickerOutline>0,let tiff=image.tiffRepresentation,let source=CIImage(data:tiff),
+              let cg=CIContext(mtlDevice:device).createCGImage(GooseSticker.composite(source,radius:CGFloat(stickerOutline)*size.height/max(1,bounds.height)),from:source.extent) else{return image}
+        return NSImage(cgImage:cg,size:size)
     }
 }
