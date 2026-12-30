@@ -2500,6 +2500,11 @@ private struct GooseLevelSlider: View {
                     dateLabel(conversation.createdAt)
                     Text("· Сообщений: \(conversation.messages.count)")
                         .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
+                    Spacer(minLength: 4)
+                    Text("История хранится на Mac")
+                        .font(.system(size: 10)).foregroundStyle(GoosePalette.muted)
+                        .lineLimit(1)
+                        .help("Внешняя модель получает ограниченный контекст беседы после согласия; данные экрана не передаются.")
                 }
                 .padding(.top, 5)
             }
@@ -2709,8 +2714,6 @@ private struct GooseLevelSlider: View {
                 Spacer(minLength:3)
                 Text("⌘↩ отправить").lineLimit(1)
             }.font(.system(size:10)).foregroundStyle(GoosePalette.muted)
-            Text("История хранится на Mac. Внешняя модель получает ограниченный контекст беседы после согласия; данные экрана не передаются.")
-                .font(.system(size:10)).foregroundStyle(GoosePalette.muted)
         }
         .padding(14)
         .background(GoosePalette.card,in:RoundedRectangle(cornerRadius:15))
