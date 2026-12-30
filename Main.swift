@@ -257,6 +257,7 @@ final class GoosePanel: NSPanel {
     var honkVolume=1.0
     var speechVolume=1.0
     var gooseColorIndex=0
+    var rubberSize=GooseRubberSize.standard
     var rubberColorIndex=0
     var rubberCustomColor=RubberAppearance.defaultCustom
     var rubberPattern:RubberPattern = .none
@@ -503,6 +504,7 @@ final class GoosePanel: NSPanel {
         if let saved=prefs.array(forKey:"contentPriorities") as? [Int],saved.count==4 {contentPriorities=saved.map{max(0,min(4,$0))}}
         else if (1...4).contains(contentPriority){contentPriorities[contentPriority-1]=3}
         gooseColorIndex=Self.migratedPlumageIndex(prefs.integer(forKey:"gooseColorIndex"),version:prefs.integer(forKey:"plumagePaletteVersion"))
+        rubberSize=GooseRubberSize.clamp(prefs.object(forKey:"gooseRubberSize") as? Int ?? GooseRubberSize.standard)
         rubberColorIndex=max(0,min(Goose3DView.rubberColors.count,prefs.integer(forKey:"rubberColorIndex")))
         rubberCustomColor=RubberAppearance.clampedHex(UInt32(clamping:prefs.object(forKey:"rubberCustomColor") as? Int ?? Int(RubberAppearance.defaultCustom)))
         rubberPattern=RubberPattern(rawValue:prefs.integer(forKey:"rubberPattern")) ?? .none
@@ -530,7 +532,7 @@ final class GoosePanel: NSPanel {
         adviceContentMode=max(0,min(2,prefs.object(forKey:"adviceContentMode") as? Int ?? 2))
         autoAdviceEnabled=prefs.object(forKey:"autoAdviceEnabled") as? Bool ?? true
         bodyStyle=GooseBodyStyle.migrated(prefs.object(forKey:"gooseBodyStyle") as? Int,legacy:prefs.double(forKey:"size"))
-        sizeFactor=bodyStyle == .custom ? customBody.factor:bodyStyle.factor
+        sizeFactor=bodyStyle.isRubber ? GooseRubberSize.factor(rubberSize):bodyStyle == .custom ? customBody.factor:bodyStyle.factor
         if !bodyStyle.isRubber && ordinaryLaunch {prefs.set(bodyStyle.rawValue,forKey:"lastLivingBodyStyle")}
         follow=prefs.bool(forKey:"follow")
         internetMemes=prefs.object(forKey:"internetMemes") as? Bool ?? true
@@ -562,6 +564,7 @@ final class GoosePanel: NSPanel {
         goose.setPlumage(index:gooseColorIndex)
         applyRubberAppearance()
         goose.setCustomBody(customBody)
+        goose.setRubberSize(rubberSize)
         goose.setBodyStyle(bodyStyle)
         goose.setHat(featureEnabled(.hats) ? selectedHat:.none)
         applyGooseRendering()
@@ -1528,10 +1531,11 @@ final class GoosePanel: NSPanel {
     func setBodyStyle(_ raw:Int){
         guard let style=GooseBodyStyle(rawValue:raw) else{return}
         if panel != nil {cancelDelivery();releaseCursor();cancelIdleRoutine();clearTracks()}
-        bodyStyle=style;sizeFactor=style == .custom ? customBody.factor:style.factor
+        bodyStyle=style;sizeFactor=style.isRubber ? GooseRubberSize.factor(rubberSize):style == .custom ? customBody.factor:style.factor
         if !style.isRubber {prefs.set(style.rawValue,forKey:"lastLivingBodyStyle")}
         prefs.set(style.rawValue,forKey:"gooseBodyStyle");prefs.set(Double(sizeFactor),forKey:"size")
         goose.setCustomBody(customBody)
+        goose.setRubberSize(rubberSize)
         goose.setBodyStyle(style)
         // Settings fixtures do not create a desktop panel.
         guard panel != nil else{return}
@@ -1539,6 +1543,14 @@ final class GoosePanel: NSPanel {
         goose.configureSafeCanvas(logicalFrame:CGRect(x:windowPad,y:windowPad,width:petSize.width,height:petSize.height))
         panel.setFrameOrigin(P(position.x-windowPad,position.y-windowPad))
         position=clampGoal(position,screen:screenFor(position));goal=position;placeGoose()
+    }
+    func setRubberSize(_ level:Int){
+        let value=GooseRubberSize.clamp(level)
+        guard value != rubberSize else{return}
+        rubberSize=value
+        prefs.set(value,forKey:"gooseRubberSize")
+        goose.setRubberSize(value)
+        if bodyStyle.isRubber {setBodyStyle(GooseBodyStyle.rubber.rawValue)}
     }
     func setCustomBody(_ profile:GooseCustomBody){
         customBody=profile.clamped
@@ -1678,6 +1690,15 @@ final class GoosePanel: NSPanel {
             let independentPattern=fixture.goose.rubberColorIndex==3 && fixture.goose.rubberEffectivePatternColors.first==0x106d99 && fixture.prefs.bool(forKey:"rubberPatternCustomEnabled")
             fixture.setRubberColor(5)
             let retainedPattern=fixture.goose.rubberColorIndex==5 && fixture.goose.rubberEffectivePatternColors.first==0x106d99
+            fixture.setRubberSize(0)
+            let miniature=fixture.petSize.width
+            fixture.setRubberSize(9)
+            let giant=fixture.petSize.width
+            let rubberScale=miniature < giant && fixture.goose.effectiveFactor==GooseRubberSize.factor(9) && fixture.prefs.integer(forKey:"gooseRubberSize")==9
+            fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
+            let livingScale=fixture.sizeFactor==GooseBodyStyle.young.factor && fixture.goose.effectiveFactor==GooseBodyStyle.young.factor
+            fixture.setBodyStyle(GooseBodyStyle.rubber.rawValue)
+            let rubberSizeOK=rubberScale && livingScale && fixture.petSize.width==giant && fixture.goose.rubberSize==9 && fixture.goose.rubberColorIndex==5
             fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
             fixture.coinWallet.earn(GooseHat.teemo.price+92);fixture.buyGooseHat(GooseHat.teemo.rawValue)
             let trialBefore=fixture.coinBalance
@@ -1706,7 +1727,7 @@ final class GoosePanel: NSPanel {
             let contextHistoryOK=fixture.historyPreview.count==100 && fixture.historyPreview.first?.context=="Кошки" && fixture.historyPreview.first?.searchTerms==["cat"]
             let configOK=menuOK && historyOK && contextHistoryOK && gates && fixture.actionAllowed(.joke) && fixture.gooseName=="Кряк Тест" && saved.integer(forKey:"gooseShadowQuality")==2 && abs(saved.double(forKey:"gooseShadowStrength")-0.35)<0.001 && customStored && fixture.bodyStyle == .custom
             fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
-            let controls=configOK && rubberSaved && independentPattern && retainedPattern && trialRestored && saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.integer(forKey:"gooseOutlineColor")==0x35d6f0 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let controls=configOK && rubberSizeOK && rubberSaved && independentPattern && retainedPattern && trialRestored && saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.integer(forKey:"gooseOutlineColor")==0x35d6f0 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
             let visuals=GooseChatController.fixturePreview(app:fixture,to:URL(fileURLWithPath:"/tmp/goose-v23-chat-continue.png"),reply:true,continuing:true) && GooseOnboardingController.renderFixture(app:fixture) && GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil} && Goose3DView.rubberColors.indices.allSatisfy{Bundle.main.url(forResource:"RubberColor-\($0)",withExtension:"png") != nil} && RubberPattern.allCases.allSatisfy{Bundle.main.url(forResource:"RubberPattern-\($0.rawValue)",withExtension:"png") != nil} && GooseSettingsFixture.renderShop(app:fixture)
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
@@ -2472,6 +2493,7 @@ final class GoosePanel: NSPanel {
             ensure(GooseSetupDraft.selfTest(),"first-run draft persistence and feature selections")
             ensure(GooseGraphicsPreset.all.map{$0.resolution}==[50,100,100,125,150] && GooseGraphicsPreset.all.map{$0.shadow}==[0,1,3,4,4] && GooseGraphicsPreset.all.map{$0.antialias}==[0,0,1,1,2],"five graphics presets use exact requested quality")
             ensure(GooseBodyStyle.livingPresets.count==8 && GooseBodyStyle.custom.rawValue==8 && GooseCustomBody(size:9,age:9,plumpness:9,neck:9).isSage,"custom goose dimensions and stable original body IDs")
+            ensure(GooseRubberSize.names.count==10 && GooseRubberSize.clamp(-1)==0 && GooseRubberSize.clamp(12)==9 && abs(GooseRubberSize.factor(4)-1)<0.0001 && (0..<9).allSatisfy{GooseRubberSize.factor($0)<GooseRubberSize.factor($0+1)},"ten independent rubber duck sizes with unchanged default")
             ensure(GooseBodyStyle.migrated(nil,legacy:0.70) == .young && GooseBodyStyle.migrated(nil,legacy:1) == .adult && GooseBodyStyle.migrated(nil,legacy:1.6) == .giant && GooseBodyStyle.migrated(5,legacy:1) == .rubber,"size migration preserves approximate scale and rigid toy selection")
             ensure(GooseApp.clampedOutline(-2)==0 && GooseApp.clampedOutline(40)==12,"outline clamps to 0–12 px")
             ensure(GooseApp.clampedAntialias(-1)==0 && GooseApp.clampedAntialias(12)==2,"antialias clamps to available levels")

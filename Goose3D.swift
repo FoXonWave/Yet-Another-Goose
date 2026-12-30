@@ -370,6 +370,15 @@ struct GooseCustomBody:Codable, Equatable {
     var isSage:Bool {age>=9}
 }
 
+/// Rubber duck proportions remain rigid; this is only its independent scale.
+enum GooseRubberSize {
+    static let standard = 4
+    static let names = ["Крошечная","Миниатюрная","Малышка","Небольшая","Обычная","Крупная","Большая","Огромная","Исполинская","Гигантская"]
+    static func clamp(_ level:Int)->Int {min(9,max(0,level))}
+    static func factor(_ level:Int)->CGFloat {0.40+CGFloat(clamp(level))*0.15}
+    static func tempo(_ level:Int)->CGFloat {1.22-CGFloat(clamp(level))*0.04}
+}
+
 /// Original native 3D goose. The scene is deliberately small: a hand-shaped
 /// silhouette, a soft shadow, and independently articulated legs and neck.
 /// No image textures, third-party models, or desktop access are needed.
@@ -649,8 +658,8 @@ final class Goose3DView: NSView {
     static let rubberColors:[UInt32]=[0xffd328,0xf6f5f0,0x292b32,0xff842b,0xe8474f,0xf788b3,0xa58aeb,0x69b9f6,0x3563bd,0x6ce2cc,0x70bc69,0xc99870]
     static let rubberNames=["Жёлтый","Белый","Чёрный","Оранжевый","Красный","Розовый","Лавандовый","Голубой","Синий","Мятный","Зелёный","Карамельный"]
     private(set) var customBody=GooseCustomBody.standard
-    var effectiveFactor:CGFloat {bodyStyle == .custom ? customBody.factor:bodyStyle.factor}
-    var effectiveTempo:CGFloat {bodyStyle == .custom ? customBody.tempo:bodyStyle.tempo}
+    var effectiveFactor:CGFloat {bodyStyle.isRubber ? GooseRubberSize.factor(rubberSize):bodyStyle == .custom ? customBody.factor:bodyStyle.factor}
+    var effectiveTempo:CGFloat {bodyStyle.isRubber ? GooseRubberSize.tempo(rubberSize):bodyStyle == .custom ? customBody.tempo:bodyStyle.tempo}
     private var effectiveTorso:SIMD3<Float> {bodyStyle == .custom ? customBody.torso:bodyStyle.torso}
     private var effectiveNeck:Float {bodyStyle == .custom ? customBody.neckScale:bodyStyle.neck}
     private var effectiveHead:Float {bodyStyle == .custom ? customBody.head:bodyStyle.head}
@@ -660,6 +669,11 @@ final class Goose3DView: NSView {
         customBody=profile.clamped
         sageBeard.isHidden=bodyStyle != .custom || !customBody.isSage
         if bodyStyle == .custom {syncPose()}
+    }
+    private(set) var rubberSize=GooseRubberSize.standard
+    func setRubberSize(_ level:Int){
+        rubberSize=GooseRubberSize.clamp(level)
+        if bodyStyle.isRubber {syncPose()}
     }
     private(set) var rubberColorIndex=0
     private(set) var rubberCustomColor=RubberAppearance.defaultCustom

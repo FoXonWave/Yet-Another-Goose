@@ -136,6 +136,24 @@ import Metal
         check(hypot(goose.beakAnchor.x-fixed.x,goose.beakAnchor.y-fixed.y)<0.2,"Rigid duck bill must not follow cursor independently")
         goose.walking=true;goose.phase=2;goose.syncPose()
         check(goose.plantedFeet.allSatisfy{!$0} && goose.footHeadings.isEmpty,"Rubber duck must never stamp footprints")
+        // A separate canvas makes this exercise actual size-dependent
+        // projection, not merely the stored scale value.
+        let toy=Goose3DView(frame:CGRect(x:0,y:0,width:194,height:156))
+        toy.setBodyStyle(.rubber);toy.setHat(.santa);toy.screenHeading=0
+        var spans:[CGFloat]=[]
+        for level in [0,4,9] {
+            toy.setRubberSize(level)
+            let scale=GooseRubberSize.factor(level)
+            toy.configureSafeCanvas(logicalFrame:CGRect(x:0,y:0,width:194*scale,height:156*scale))
+            for _ in 0..<85{toy.syncPose()}
+            let a=toy.beakAnchor,b=toy.headAnchor
+            spans.append(hypot(a.x-b.x,a.y-b.y))
+            check(toy.effectiveFactor==scale && !toy.hasFeet && toy.hatMountValid,"Rubber size preserves rigid model and hat mounting")
+            check(toy.renderingFixture(outline:3,antialias:2,resolution:100,backing:1) != nil,"Rubber size renders at native scale")
+        }
+        check(spans[0]>0 && abs(spans[1]/spans[0]-2.5)<0.05 && abs(spans[2]/spans[0]-4.375)<0.08,"Rubber scale changes real screen projection without deforming the body")
+        toy.setBodyStyle(.adult);check(toy.effectiveFactor==1 && toy.hasFeet,"Rubber size does not change the living goose")
+        toy.setBodyStyle(.rubber);check(toy.rubberSize==9 && !toy.hasFeet,"Returning to rubber restores the independent size")
         goose.setBodyStyle(.adult);check(goose.hasFeet && goose.footAnchors.count==2,"Restoring goose returns articulated feet")
         check(GooseIdleMotion.fixtureChecks(),"Backspin timeline must finish two rotations and push while inverted")
         goose.walking=false;goose.phase=0;goose.lookHeading=nil;goose.idleRoutine=0;goose.idleRoutineProgress=0.5

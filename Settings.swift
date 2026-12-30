@@ -28,6 +28,7 @@ import Combine
     var gooseAntialias: Int
     var gooseRenderResolution: Int
     var gooseColorIndex: Int
+    var rubberSize: Int
     var rubberColorIndex: Int
     var rubberCustomColor:UInt32
     var rubberPattern:Int
@@ -83,7 +84,7 @@ import Combine
         gooseShadowQuality=app.gooseShadowQuality;gooseShadowStrength=app.gooseShadowStrength
         customBody=app.customBody;lastLivingBodyStyle=app.lastLivingBodyStyle
         gooseOutline=app.gooseOutline;gooseOutlineColor=app.gooseOutlineColor;gooseAntialias=app.gooseAntialias;gooseRenderResolution=app.gooseRenderResolution
-        gooseColorIndex = app.gooseColorIndex; rubberColorIndex=app.rubberColorIndex; rubberCustomColor=app.rubberCustomColor; rubberPattern=app.rubberPattern.rawValue; rubberPatternColors=app.effectiveRubberPatternColors; selectedHat=app.selectedHat.rawValue
+        gooseColorIndex = app.gooseColorIndex; rubberSize=app.rubberSize; rubberColorIndex=app.rubberColorIndex; rubberCustomColor=app.rubberCustomColor; rubberPattern=app.rubberPattern.rawValue; rubberPatternColors=app.effectiveRubberPatternColors; selectedHat=app.selectedHat.rawValue
         coinBalance=app.coinBalance;ownedHatIDs=app.ownedHatIDs;lastGachaHat=app.lastGachaHat?.rawValue;trialHat=app.trialHat?.rawValue;trialSeconds=app.trialSeconds
         settingsTheme = app.settingsTheme
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
@@ -1299,7 +1300,12 @@ private struct GooseLevelSlider: View {
                     appearanceColorChoices(rubber:true)
                 }
             }
-            if rubber {rubberPatternCard}
+            if rubber {
+                rubberPatternCard
+                GooseSettingsCard("РАЗМЕР УТОЧКИ",icon:"arrow.up.left.and.arrow.down.right") {
+                    rubberSizeSlider
+                }
+            }
             if !rubber {
                 GooseSettingsCard("РАЗМЕР И ТЕЛОСЛОЖЕНИЕ", icon: "arrow.up.left.and.arrow.down.right") {
                     Text("От маленького утёнка до солидного крякенделя")
@@ -1347,6 +1353,26 @@ private struct GooseLevelSlider: View {
             .background(selected ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
             .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? GoosePalette.sage:GoosePalette.stroke,lineWidth:selected ? 1.5:1)}
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? [.isSelected]:[])
+    }
+
+    private var rubberSizeSlider:some View {
+        let selection=GooseRubberSize.clamp(model.state.rubberSize)
+        let names=GooseRubberSize.names
+        return VStack(alignment:.leading,spacing:8) {
+            HStack {
+                Text("Размер").font(.system(size:14,weight:.semibold))
+                Spacer()
+                Text(names[selection]).font(.system(size:13,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.sage)
+            }
+            Slider(value:Binding(get:{Double(GooseRubberSize.clamp(model.state.rubberSize))},set:{value in
+                model.perform{$0.setRubberSize(Int(value.rounded()))}
+            }),in:0...9,step:1)
+                .tint(GoosePalette.sage).accessibilityLabel("Размер уточки").accessibilityValue(names[selection])
+            HStack {
+                Text(names[0]);Spacer();Text("Уровень \(selection+1) / 10").monospacedDigit();Spacer();Text(names[9])
+            }.font(.system(size:10,weight:.medium)).foregroundStyle(GoosePalette.muted)
+            Text("Размер запоминается отдельно от пернатого гуся.").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+        }.padding(.vertical,5)
     }
 
     private var customBodySliders:some View {
