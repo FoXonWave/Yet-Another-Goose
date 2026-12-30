@@ -123,9 +123,21 @@ private enum GooseSticker {
             return vec4(a,a,a,a);
         }
         """)
+    // Round the expanded silhouette itself, then restore an antialiased
+    // white edge. The rounding grows with stroke width, not screen density;
+    // this also removes narrow spikes between the bill, legs and feathers.
+    static let roundEdge = CIColorKernel(source: """
+        kernel vec4 roundedSticker(__sample p) {
+            float a = smoothstep(0.40, 0.60, p.a);
+            return vec4(a,a,a,a);
+        }
+        """)
     static func composite(_ image:CIImage, radius:CGFloat)->CIImage {
         guard radius > 0, let mask=mask?.apply(extent:image.extent, arguments:[image]) else {return image}
-        let stroke=mask.applyingFilter("CIMorphologyMaximum",parameters:[kCIInputRadiusKey:radius]).applyingFilter("CIGaussianBlur",parameters:[kCIInputRadiusKey:0.45]).cropped(to:image.extent)
+        let expanded=mask.applyingFilter("CIMorphologyMaximum",parameters:[kCIInputRadiusKey:radius])
+        let rounding=max(0.7,min(6,radius*0.27))
+        let soft=expanded.applyingFilter("CIGaussianBlur",parameters:[kCIInputRadiusKey:rounding]).cropped(to:image.extent)
+        let stroke=roundEdge?.apply(extent:image.extent,arguments:[soft]) ?? soft
         return image.composited(over:stroke).cropped(to:image.extent)
     }
 }
@@ -274,12 +286,47 @@ final class Goose3DView: NSView {
             return blend(blend(blend(tan,cream,underside*0.85),black,neck),cheek,patch)
         }
         if index==6 {
-            let body=rgb(0x9e8875),chest=rgb(0x66405a),head=rgb(0x34665c),white=rgb(0xffeed2)
-            let breast=smoothMask(4.8,0.6,spine)
-            let crown=smoothMask(9.10,0.24,spine)
-            let eyeStripe=pow((spine-11.10)/1.35,2)+pow((side-0.52)/0.26,2)
-            let stripe=(1-smoothMask(1,0.12,eyeStripe))
-            return blend(blend(blend(body,chest,breast),head,crown),white,stripe)
+            let gold=rgb(0xd8ae72),cream=rgb(0xf0dfbf),back=rgb(0x827e62)
+            let purple=rgb(0x583149),dark=rgb(0x273445),white=rgb(0xfff3d6)
+            let turquoise=rgb(0x167f8b),indigo=rgb(0x2d426a),green=rgb(0x275c55),copper=rgb(0xbe4a32)
+            let belly=1-smoothMask(0.33,0.18,side)
+            let upper=smoothMask(0.78,0.13,side)
+            var c=blend(blend(gold,cream,belly),back,upper)
+            // Soft dorsal covert relief beneath the sculpted wing feathers.
+            let dorsal=(1-smoothMask(0.18,0.12,abs(side-0.79)))*(1-smoothMask(4.3,0.55,spine))
+            let row=floor(side*19)
+            let stagger=row.truncatingRemainder(dividingBy:2)*0.5
+            let phase=(spine*2.15+stagger).truncatingRemainder(dividingBy:1)
+            let arch=(1-smoothMask(0.12,0.085,abs(phase-0.13)))
+            c=blend(c,rgb(0x666b5b),dorsal*arch*0.36)
+            let wingBand=(1-smoothMask(0.14,0.065,abs(side-0.73)))*(1-smoothMask(2.65,0.35,spine))*smoothMask(0.4,0.35,spine)
+            c=blend(c,rgb(0x2d557e),wingBand*0.9)
+            let wingEdge=(1-smoothMask(0.036,0.025,abs(side-0.66)))*(1-smoothMask(2.55,0.28,spine))*smoothMask(0.6,0.28,spine)
+            c=blend(c,white,wingEdge*0.85)
+            let breast=smoothMask(4.6,0.55,spine)
+            c=blend(c,purple,breast*(1-belly*0.8*(1-smoothMask(5.5,0.35,spine))))
+            let ruffColor=smoothMask(7.85,0.45,spine)*(1-smoothMask(10.4,0.23,spine))
+            let orangeSide=(1-smoothMask(0.37,0.12,abs(side-0.43)))
+            c=blend(c,rgb(0xc77233),ruffColor*orangeSide)
+            let shoulderMask=1-smoothMask(0.86,0.16,side)
+            let band1=1-smoothMask(0.30,0.06,abs(spine-4.75))
+            let band2=1-smoothMask(0.28,0.06,abs(spine-5.38))
+            let darkBand=1-smoothMask(0.67,0.14,abs(spine-5.05))
+            c=blend(c,dark,darkBand*shoulderMask)
+            c=blend(c,white,max(band1,band2)*shoulderMask*(1-belly*0.72))
+            // Bright crown, blue nape, white facial patch, golden bill base.
+            let head=smoothMask(9.0,0.20,spine)
+            var h=blend(turquoise,indigo,smoothMask(0.70,0.15,side))
+            h=blend(h,green,smoothMask(11.7,0.38,spine))
+            let crestBand=(1-smoothMask(0.90,0.22,abs(spine-10.6)))*smoothMask(0.76,0.10,side)
+            h=blend(h,copper,crestBand)
+            let face=pow((spine-11.54)/1.49,2)+pow((side-0.51)/0.37,2)
+            h=blend(h,white,1-smoothMask(1,0.14,face))
+            let eyeGold=pow((spine-12.04)/0.8,2)+pow((side-0.32)/0.20,2)
+            h=blend(h,rgb(0xe5a94b),1-smoothMask(1,0.24,eyeGold))
+            let orangeCheek=pow((spine-10.42)/0.93,2)+pow((side-0.32)/0.29,2)
+            h=blend(h,rgb(0xcb6a32),1-smoothMask(1,0.17,orangeCheek))
+            return blend(c,h,head)
         }
         return rgb(plumageColors[max(0,min(plumageColors.count-1,index))])
     }
@@ -302,8 +349,10 @@ final class Goose3DView: NSView {
         patternedPlumage[index]=image;return image
     }
     private var mandarinFeatures:[SCNNode]=[]
+    private var currentPlumage=0
     func setPlumage(index:Int) {
         let i=max(0,min(Self.plumageColors.count-1,index))
+        currentPlumage=i
         if (i==3 || i==4 || i==6),let texture=Self.plumageTexture(index:i){
             plumageMaterial?.diffuse.contents=texture
             plumageMaterial?.diffuse.wrapS = .clamp
@@ -316,7 +365,7 @@ final class Goose3DView: NSView {
         eyeMaterial?.diffuse.contents=Self.color(i==5 ? 0xffffff : 0x171b1c)
         nostrilMaterial?.diffuse.contents=Self.color(i==3 ? 0xa78423 : i==4 ? 0x161719 : 0xd36b16)
         for node in mandarinFeatures {node.isHidden=i != 6}
-        renderFrame()
+        syncPose()
     }
     /// Open bill and stretch the neck, driven by the caller in 0...1.
     var honk: CGFloat = 0
@@ -525,6 +574,39 @@ final class Goose3DView: NSView {
         return geometry
     }
 
+    /// A feather is a closed, thin curved lens rather than a scaled sphere.
+    /// Width tapers to a rounded point; the arch and edge profile follow the
+    /// animated bone's local surface. Shared normals keep a soft stylized look.
+    private func feather(_ name:String,parent:SCNNode,root:SIMD3<Float>,bend:SIMD3<Float>,tip:SIMD3<Float>,
+                         outward:SIMD3<Float>,width:Float,depth:Float,material:SCNMaterial) {
+        let rings=14,sides=12
+        var verts=[SCNVector3](),normals=[SCNVector3](),indices=[Int32]()
+        for r in 0...rings {
+            let t=Float(r)/Float(rings),u=1-t
+            let center=root*(u*u)+bend*(2*u*t)+tip*(t*t)
+            let tangent=simd_normalize((bend-root)*(2*u)+(tip-bend)*(2*t))
+            let across=simd_normalize(simd_cross(outward,tangent))
+            let front=simd_normalize(simd_cross(tangent,across))
+            let taper=max(0.002,pow(sin(.pi*t),0.76)*(1.0-0.31*t))
+            let a=max(0.0003,width*taper),b=max(0.0003,depth*taper)
+            for k in 0..<sides {
+                let angle=Float(k)*2*Float.pi/Float(sides)
+                let c=cos(angle),d=sin(angle)
+                let point=center+across*(a*c)+front*(b*d)
+                let n=simd_normalize(across*(c/a)+front*(d/b))
+                verts.append(SCNVector3(point.x,point.y,point.z));normals.append(SCNVector3(n.x,n.y,n.z))
+            }
+        }
+        for r in 0..<rings {for k in 0..<sides {
+            let a=Int32(r*sides+k),b=Int32(r*sides+(k+1)%sides),c=a+Int32(sides),d=b+Int32(sides)
+            indices.append(contentsOf:[a,b,c,b,d,c])
+        }}
+        let geometry=SCNGeometry(sources:[SCNGeometrySource(vertices:verts),SCNGeometrySource(normals:normals)],
+                                 elements:[SCNGeometryElement(indices:indices,primitiveType:.triangles)])
+        geometry.firstMaterial=material
+        let node=SCNNode(geometry:geometry);node.name=name;parent.addChildNode(node);mandarinFeatures.append(node)
+    }
+
     /// Cubic Catmull-Rom interpolation of the sculpted neck and tapered radii.
     private static func smoothLoft(_ control: [SIMD3<Float>], radii: [SIMD2<Float>],
                                    material: SCNMaterial, subdivisions: Int = 7) -> SCNGeometry {
@@ -712,31 +794,75 @@ final class Goose3DView: NSView {
                       size: SIMD3(0.010, 0.006, 0.004), material: nostril, segments: 12)
         }
 
-        // Mandarin drake: swept crest, ornamental cheek ruffs and raised
-        // golden sail feathers. Attach to animated head/body bones, not world.
-        let crest=Self.material("Mandarin teal crown",0x325c51)
-        let orange=Self.material("Mandarin orange sails",0xe7a14a)
-        let cheek=Self.material("Mandarin russet ruff",0xc8733c)
-        let tip=Self.material("Mandarin golden crest",0xb86c38)
-        for i in 0..<3 {
-            let feather=ellipsoid("Swept crest",parent:headRig,center:SIMD3(-0.15-Float(i)*0.072,0.190-Float(i)*0.024,0),
-                size:SIMD3(0.19-Float(i)*0.012,0.048,0.08-Float(i)*0.014),material:i==2 ? tip:crest,segments:24)
-            feather.simdEulerAngles.z=0.34;mandarinFeatures.append(feather)
-        }
+        // Mandarin drake: layered, thin feather lenses. Every feather
+        // follows the head or body bone; no loose parts or painted-on ellipsoids.
+        let crown=[Self.material("Deep green crest",0x245b57),Self.material("Copper crown",0xc55336),Self.material("Blue nape",0x235c89)]
+        let ruff=[Self.material("Russet neck feather",0xb95328),Self.material("Burnt orange neck feather",0xd98032),Self.material("Golden neck feather",0xeaab54)]
+        let wing=[Self.material("Warm golden covert",0xc9a066),Self.material("Ochre covert",0xd9b37a),Self.material("Brown covert",0xb38f59)]
+        let flight=[Self.material("Indigo flight feather",0x243b5a),Self.material("Cerulean flight feather",0x356d9f),Self.material("Ivory flight stripe",0xf2e9d1)]
+        let sail=Self.material("Mandarin orange sail",0xe89a35)
+        let sailLight=Self.material("Sail warm edge",0xf4ba62)
+        let sailDark=Self.material("Sail shaded fold",0xb96226)
         for side:Float in [-1,1] {
-            for i in 0..<3 {
-                let ruff=ellipsoid("Mandarin cheek feather",parent:headRig,center:SIMD3(-0.075-Float(i)*0.035,-0.048-Float(i)*0.020,side*(0.157-Float(i)*0.004)),
-                    size:SIMD3(0.16,0.042,0.052),material:cheek,segments:20)
-                ruff.simdEulerAngles.z=0.34+Float(i)*0.15;mandarinFeatures.append(ruff)
+            // Low overlapping crest comb: copper crown into teal/blue nape.
+            for i in 0..<6 {
+                let f=Float(i)/5
+                feather("Swept crest \(i)",parent:headRig,root:SIMD3(0.045-f*0.105,0.12+f*0.040,side*(0.045+f*0.042)),
+                        bend:SIMD3(-0.12-f*0.055,0.18-f*0.008,side*(0.065+f*0.04)),
+                        tip:SIMD3(-0.27-f*0.066,0.125-f*0.045,side*(0.035+f*0.062)),
+                        outward:SIMD3(0,0.9,side*0.45),width:0.045-f*0.013,depth:0.012,material:crown[i<2 ? 0:i<4 ? 1:2])
             }
-            let sail=ellipsoid("Mandarin raised sail feather",parent:bodyRig,center:SIMD3(-0.56,1.19,side*0.36),
-                size:SIMD3(0.37,0.19,0.075),material:orange,segments:32)
-            sail.simdEulerAngles.z = -0.77;sail.simdEulerAngles.x=side*0.22;mandarinFeatures.append(sail)
-            let border=ellipsoid("Mandarin sail tip",parent:bodyRig,center:SIMD3(-0.72,1.36,side*0.36),
-                size:SIMD3(0.13,0.032,0.062),material:tip,segments:24)
-            border.simdEulerAngles.z = -0.77;border.simdEulerAngles.x=side*0.22;mandarinFeatures.append(border)
+            // Short fine orange beard, fanned toward the neck rather than
+            // projecting sideways. Staggered bases and tip lengths read as plumage.
+            for i in 0..<10 {
+                let f=Float(i)/9
+                feather("Orange ruff \(i)",parent:headRig,root:SIMD3(0.030-f*0.21,0.005-f*0.028,side*(0.154+0.012*sin(f*Float.pi))),
+                        bend:SIMD3(-0.015-f*0.20,-0.105-f*0.047,side*(0.197+0.013*sin(f*Float.pi))),
+                        tip:SIMD3(-0.065-f*0.25,-0.285+0.06*f,side*(0.177+0.015*f)),
+                        outward:SIMD3(0,0.10,side),width:0.038,depth:0.009,material:ruff[i%3])
+            }
+            // Long overlapping slate-blue flight feathers toward the tail.
+            for i in 0..<6 {
+                let f=Float(i)/5
+                feather("Layered flight feather \(i)",parent:bodyRig,root:SIMD3(-0.25+f*0.09,0.91+f*0.15,side*(0.48-f*0.065)),
+                        bend:SIMD3(-0.64,0.93+f*0.12,side*(0.425-f*0.035)),
+                        tip:SIMD3(-1.08+f*0.07,1.015+f*0.085,side*(0.185+f*0.068)),
+                        outward:SIMD3(0,0.23,side),width:0.081-f*0.016,depth:0.013,material:flight[i==2 || i==5 ? 2:i%2])
+            }
+            // Golden side coverts are short, supple and laid in two rows.
+            for row in 0..<2 { for i in 0..<7 {
+                let f=Float(i)/6,q=Float(row)
+                feather("Golden side covert \(row)-\(i)",parent:bodyRig,
+                        root:SIMD3(0.23-f*0.48,0.79+q*0.155+f*0.033,side*(0.445+0.078*sin(f*Float.pi)-q*0.026)),
+                        bend:SIMD3(0.04-f*0.55,0.82+q*0.17+f*0.04,side*(0.53-0.029*q-0.072*f)),
+                        tip:SIMD3(-0.12-f*0.55,0.82+q*0.18+f*0.09,side*(0.49-0.037*q-0.087*f)),
+                        outward:SIMD3(0,0.12,side),width:0.071,depth:0.010,material:wing[(i+row)%3])
+            }}
+            // Distinct Mandarin sail: a broad curved feather which is thin in
+            // depth, begins inside the wing, and sweeps upward along the back.
+            feather("Sculpted orange sail",parent:bodyRig,root:SIMD3(-0.32,0.90,side*0.42),
+                    bend:SIMD3(-0.58,1.17,side*0.48),tip:SIMD3(-0.86,1.40,side*0.25),
+                    outward:SIMD3(0,0.27,side),width:0.23,depth:0.020,material:sail)
+            feather("Orange sail fold",parent:bodyRig,root:SIMD3(-0.33,0.94,side*0.436),
+                    bend:SIMD3(-0.59,1.18,side*0.50),tip:SIMD3(-0.85,1.385,side*0.268),
+                    outward:SIMD3(0,0.20,side),width:0.056,depth:0.011,material:sailLight)
+            feather("Orange sail lower edge",parent:bodyRig,root:SIMD3(-0.35,0.92,side*0.441),
+                    bend:SIMD3(-0.63,1.025,side*0.47),tip:SIMD3(-0.86,1.30,side*0.28),
+                    outward:SIMD3(0,0.16,side),width:0.045,depth:0.012,material:sailDark)
         }
-        for node in mandarinFeatures {node.isHidden=true}
+        // Each group is rigid in its own animated bone space. Flatten local
+        // geometry together to avoid a separate scene node for every feather.
+        let individualFeathers=mandarinFeatures
+        mandarinFeatures.removeAll(keepingCapacity:true)
+        for parent in [headRig,bodyRig] {
+            let group=SCNNode()
+            for node in individualFeathers where node.parent === parent {
+                node.removeFromParentNode();group.addChildNode(node)
+            }
+            let merged=group.flattenedClone()
+            merged.name=parent === headRig ? "Mandarin head plumage" : "Mandarin body plumage"
+            merged.isHidden=true;parent.addChildNode(merged);mandarinFeatures.append(merged)
+        }
         makeNote()
         for i in 0..<2 {
             let z: Float = i == 0 ? -0.20 : 0.20
@@ -1016,8 +1142,10 @@ final class Goose3DView: NSView {
         neckRig.simdEulerAngles.y=Float(neckTurn)*(1-rest) - rest*0.18
         neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)-dance*0.045*motion.sway
         neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.12*tuck - 0.47*dive - 0.24*peck + 0.18*emerge + routine.neck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
-        neckRig.simdScale = SIMD3(1,1+0.105*calling-0.10*tuck-rest*0.34+routine.neckReach,1)
+        let duckNeck:Float=currentPlumage==6 ? 0.84:1
+        neckRig.simdScale = SIMD3(1,duckNeck+0.105*calling-0.10*tuck-rest*0.34+routine.neckReach,1)
         headRig.simdPosition=SIMD3(0.30-rest*0.10,0.80-rest*0.09,rest*0.14)
+        headRig.simdScale=SIMD3(1,1/duckNeck,1)
         headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)+routine.headYaw
         headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04-dance*0.060*motion.sway
         let idlePitch:Float = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4)
