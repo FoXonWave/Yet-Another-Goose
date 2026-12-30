@@ -50,7 +50,7 @@ struct GooseChatDance {
     }
 }
 
-/// Five rare idle routines sampled on a bounded timeline. Every motion is
+/// Six rare idle routines sampled on a bounded timeline. Every motion is
 /// zero at its endpoints (spin completes a full turn) so regular locomotion
 /// can take over without resetting the skeleton.
 struct GooseIdleMotion {
@@ -108,19 +108,91 @@ struct GooseIdleMotion {
             return Self(bodyHeight:-0.065*envelope,roll:0.06*envelope*step,
                         neck:0.65*envelope,neckReach:-0.13*envelope,nod:-0.30*envelope,
                         headYaw:1.20*envelope*sin(t*Float.pi*2))
+        case 5: // set down a boombox, dance to sixteen beats, collect it
+            let groove=max(0,min(1,(t-0.17)/0.66))
+            let beat=sin(groove*Float.pi*16)
+            let ease=pow(max(0,sin(groove*Float.pi)),0.65)
+            let place=t<0.17 ? sin(t/0.17*Float.pi) : (t>0.83 ? sin((t-0.83)/0.17*Float.pi):0)
+            return Self(turn:0.30*ease*sin(groove*Float.pi*4),height:0.035*ease*abs(beat),
+                        bodyHeight:-0.08*place+0.025*ease*abs(beat),
+                        roll:0.13*ease*beat,lean:0.07*ease*sin(groove*Float.pi*16+0.7),
+                        neck:0.38*place+0.065*ease*beat,neckReach:0.10*place,
+                        nod:0.20*place+0.12*ease*sin(groove*Float.pi*32),
+                        headYaw:0.21*ease*sin(groove*Float.pi*8),
+                        leftLift:0.12*ease*max(0,beat),rightLift:0.12*ease*max(0,-beat),
+                        leftKick:0.09*ease*max(0,beat),rightKick:0.09*ease*max(0,-beat))
         default:return .zero
         }
     }
     static func fixtureChecks()->Bool {
-        let profiles=(0..<5).map{kind in (0...100).map{sample(routine:kind,progress:CGFloat($0)/100)}}
+        let profiles=(0..<6).map{kind in (0...100).map{sample(routine:kind,progress:CGFloat($0)/100)}}
         return profiles.allSatisfy{frames in
             guard let first=frames.first,let last=frames.last else{return false}
             return abs(first.height)+abs(first.roll)+abs(first.neck)+abs(last.height)+abs(last.roll)+abs(last.neck)<0.0001 &&
                 frames.allSatisfy{$0.height.isFinite && $0.height>=0 && $0.height<=0.25 && abs($0.roll)<=0.45 && abs($0.bodyHeight)<=0.31}
         } && abs(profiles[0].last!.turn-4*Float.pi)<0.001 && profiles[0].contains{abs($0.backRoll-Float.pi)<0.001 && $0.leftKick>0.25} && profiles[0].dropFirst(30).dropLast(20).allSatisfy{abs($0.backRoll-Float.pi)<0.001} && profiles[1].contains{$0.neckReach>0.1} &&
             profiles[2].contains{$0.leftLift>0.08} && profiles[2].contains{$0.rightLift>0.08} &&
-            profiles[3].contains{$0.height>0.13} && profiles[4].contains{$0.neck>0.5}
+            profiles[3].contains{$0.height>0.13} && profiles[4].contains{$0.neck>0.5} &&
+            profiles[5].contains{$0.leftLift>0.09} && profiles[5].contains{$0.rightLift>0.09} &&
+            profiles[5].contains{$0.neck>0.30}
     }
+}
+
+/// An original eight-second mellow toy-synth loop for the boombox.
+/// Rendered to a small PCM WAV in memory, with no network or samples.
+enum GooseIdleMusic {
+    static let duration=8.0
+    static let track:Data={
+        let rate=22050,count=Int(Double(rate)*duration)
+        var samples=[Float](repeating:0,count:count)
+        let tau=2*Double.pi
+        func add(note:Int,start:Double,length:Double,gain:Double,tone:Bool) {
+            let first=Int(start*Double(rate)),n=Int(length*Double(rate))
+            let hz=440*pow(2,Double(note-69)/12)
+            guard n>0 else{return}
+            for i in 0..<n where first+i<count {
+                let t=Double(i)/Double(rate)
+                let env=min(1,t/0.012)*min(1,(length-t)/0.055)*exp(-t*(tone ? 2.9:2.0))
+                let wave=sin(tau*hz*t)+0.24*sin(tau*hz*2*t)+0.09*sin(tau*hz*3*t)
+                samples[first+i]+=Float(wave*env*gain)
+            }
+        }
+        // Original syncopated phrase across four bars (sixteen beats).
+        let phrase:[(Double,Int,Double)]=[(0,74,0.75),(0.75,77,0.5),(1.25,76,0.5),(2,69,0.75),(3,72,0.5),
+            (4,71,0.75),(5,74,0.5),(5.75,67,0.75),(7,69,0.5),
+            (8,76,0.5),(8.5,74,0.5),(9.25,72,0.75),(10.5,77,0.75),(11.5,76,0.5),
+            (12,74,0.75),(13,71,0.75),(14.25,69,0.5),(15,72,0.7)]
+        for (beat,note,len) in phrase {add(note:note,start:beat*0.5,length:len*0.5,gain:0.085,tone:true)}
+        for (bar,notes) in [[50,57,53,57],[48,55,52,55],[53,60,57,60],[55,62,59,62]].enumerated() {
+            for (beat,note) in notes.enumerated() {add(note:note,start:Double(bar*4+beat)*0.5,length:0.38,gain:0.065,tone:false)}
+        }
+        // Quiet electronic kick and shaker, generated from mathematical noise.
+        var random:UInt32=0x1574a29
+        for beat in 0..<16 {
+            let start=beat*rate/2
+            for i in 0..<Int(0.14*Double(rate)) {
+                let t=Double(i)/Double(rate)
+                let kick=sin(tau*(55*t+40*(1-exp(-t*28))/28))*exp(-t*30)
+                if start+i<count {samples[start+i]+=Float(kick*(beat%2==0 ? 0.09:0.04))}
+            }
+            let off=start+rate/4
+            for i in 0..<Int(0.065*Double(rate)) {
+                random=1664525 &* random &+ 1013904223
+                let t=Double(i)/Double(rate),noise=Double(random)/Double(UInt32.max)*2-1
+                if off+i<count {samples[off+i]+=Float(noise*exp(-t*80)*0.022)}
+            }
+        }
+        var data=Data()
+        func append<T:FixedWidthInteger>(_ value:T){var v=value.littleEndian;withUnsafeBytes(of:&v){data.append(contentsOf:$0)}}
+        data.append(contentsOf:"RIFF".utf8);append(UInt32(36+count*2));data.append(contentsOf:"WAVEfmt ".utf8)
+        append(UInt32(16));append(UInt16(1));append(UInt16(1));append(UInt32(rate));append(UInt32(rate*2));append(UInt16(2));append(UInt16(16))
+        data.append(contentsOf:"data".utf8);append(UInt32(count*2))
+        for i in samples.indices {
+            let fade=min(1,min(Double(i)/Double(rate)*9,Double(count-1-i)/Double(rate)*4))
+            append(Int16(max(-1,min(1,Double(samples[i])*fade))*32767))
+        }
+        return data
+    }()
 }
 
 /// A silhouette derived from opaque model pixels, not the faint contact shadow.
@@ -930,6 +1002,9 @@ final class Goose3DView: NSView {
         else {rendererView.needsDisplay=true}
     }
     private let world = SCNScene()
+    private var boombox:SCNNode?
+    private var boomboxNotes=[SCNNode]()
+    private var boomboxSide:Float=1
     private let yawRoot = SCNNode()
     private let bodyRig = SCNNode()
     private let neckRig = SCNNode()
@@ -1630,6 +1705,92 @@ final class Goose3DView: NSView {
         world.rootNode.addChildNode(shadowNode)
     }
 
+    /// Small desktop boombox: actual volume, inset speakers, handle, controls
+    /// and subtle animated note sprites in world space. Allocated only on use.
+    private func makeBoombox()->SCNNode {
+        let root=SCNNode();root.name="Idle boombox"
+        let shell=Self.material("Boombox enamel",0x81b8ae)
+        let face=Self.material("Ivory speaker surround",0xf1e4c8)
+        let charcoal=Self.material("Speaker mesh",0x30363e)
+        let ring=Self.material("Rubber trim",0x606c74)
+        let chrome=Self.material("Handle",0x627e82)
+        let screen=Self.material("Display",0x455d60)
+        func part(_ g:SCNGeometry,_ m:SCNMaterial,_ at:SIMD3<Float>)->SCNNode {
+            g.firstMaterial=m;let n=SCNNode(geometry:g);n.simdPosition=at;root.addChildNode(n);return n
+        }
+        _=part(SCNBox(width:0.48,height:0.28,length:0.19,chamferRadius:0.035),shell,SIMD3(0,0.145,0))
+        _=part(SCNBox(width:0.44,height:0.235,length:0.023,chamferRadius:0.019),face,SIMD3(0,0.145,0.093))
+        for x:Float in [-0.145,0.145] {
+            let surround=part(SCNCylinder(radius:0.093,height:0.019),ring,SIMD3(x,0.14,0.108))
+            surround.simdEulerAngles.x = .pi/2
+            let speaker=part(SCNCylinder(radius:0.077,height:0.012),charcoal,SIMD3(x,0.14,0.12))
+            speaker.simdEulerAngles.x = .pi/2
+            _=part(SCNSphere(radius:0.025),ring,SIMD3(x,0.14,0.13))
+        }
+        _=part(SCNBox(width:0.116,height:0.055,length:0.014,chamferRadius:0.008),screen,SIMD3(0,0.205,0.112))
+        _=part(SCNBox(width:0.108,height:0.065,length:0.014,chamferRadius:0.008),charcoal,SIMD3(0,0.108,0.112))
+        for x:Float in [-0.039,0,0.039] {
+            _=part(SCNBox(width:0.023,height:0.014,length:0.035,chamferRadius:0.006),ring,SIMD3(x,0.29,0.045))
+        }
+        for x:Float in [-0.12,0.12] {
+            _=part(SCNBox(width:0.025,height:0.068,length:0.032,chamferRadius:0.010),chrome,SIMD3(x,0.311,-0.027))
+        }
+        _=part(SCNBox(width:0.265,height:0.028,length:0.038,chamferRadius:0.012),chrome,SIMD3(0,0.350,-0.027))
+        let symbols=["♪","♫","♪","♫"]
+        for (i,symbol) in symbols.enumerated() {
+            let tint=[NSColor(srgbRed:0.34,green:0.80,blue:0.72,alpha:1),NSColor(srgbRed:0.95,green:0.69,blue:0.31,alpha:1)][i%2]
+            let art=NSImage(size:CGSize(width:80,height:80),flipped:false){rect in
+                let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:58,weight:.semibold),.foregroundColor:tint]
+                let size=(symbol as NSString).size(withAttributes:attrs)
+                (symbol as NSString).draw(at:CGPoint(x:(rect.width-size.width)/2,y:(rect.height-size.height)/2),withAttributes:attrs)
+                return true
+            }
+            let g=SCNPlane(width:0.17,height:0.17),m=SCNMaterial()
+            m.diffuse.contents=art;m.lightingModel = .constant;m.isDoubleSided=true;m.writesToDepthBuffer=false
+            g.firstMaterial=m;let n=SCNNode(geometry:g);n.name="Rising music note"
+            n.castsShadow=false;n.constraints=[SCNBillboardConstraint()];n.opacity=0
+            n.renderingOrder=12;root.addChildNode(n);boomboxNotes.append(n)
+        }
+        root.isHidden=true;world.rootNode.addChildNode(root);return root
+    }
+    func cancelBoombox() {
+        boombox?.isHidden=true
+        boomboxNotes.forEach{$0.opacity=0}
+    }
+    private func updateBoombox(active:Bool,progress:CGFloat) {
+        guard active else{cancelBoombox();return}
+        if boombox==nil {boombox=makeBoombox()}
+        guard let box=boombox else{return}
+        let t=Float(max(0,min(1,progress)))
+        if box.isHidden {boomboxSide=cos(Float(yaw))>=0 ? 1:-1}
+        box.isHidden=false
+        // Land the prop from the bill, keep it anchored to the floor
+        // during the dance, then lift it away through the reverse gesture.
+        let ground=SIMD3<Float>(boomboxSide*0.89,0,0.38)
+        let contact:SCNVector3=bodyStyle.isRubber ?
+            rubberRoot.convertPosition(SCNVector3(0.87,1.15,0.08),to:world.rootNode):
+            headRig.convertPosition(SCNVector3(0.24,-0.15,0),to:world.rootNode)
+        let hand=SIMD3<Float>(Float(contact.x),max(0.20,Float(contact.y)-0.13),Float(contact.z))
+        let blend:Float=t<0.17 ? Self.ease(t/0.17):t>0.83 ? Self.ease((1-t)/0.17):1
+        box.simdPosition=hand*(1-blend)+ground*blend
+        box.simdPosition.y += 0.10*sin(blend*Float.pi)
+        box.simdEulerAngles=SIMD3(0,-0.10*boomboxSide,0.11*(1-blend)*boomboxSide)
+        box.opacity=CGFloat(min(1,min(t*20,(1-t)*20)))
+        box.simdScale=SIMD3(repeating:0.76+0.24*blend)
+        let music=max(0,min(1,(t-0.17)/0.66))
+        for (i,n) in boomboxNotes.enumerated() {
+            let age=music*4.0-Float(i)*0.25
+            let cycle=age-floor(age)
+            let envelope=age>=0 && t>0.17 && t<0.83 ? pow(max(0,sin(cycle*Float.pi)),1.2)*min(1,(1-music)*12):0
+            n.opacity=CGFloat(0.86*envelope)
+            n.simdPosition=SIMD3(0.045*sin(age*2.9+Float(i))+0.10*cycle*Float(i%2==0 ? 1:-1),0.37+0.63*cycle,0.03+0.04*sin(cycle*5+Float(i)))
+            n.simdScale=SIMD3(repeating:0.78+0.22*cycle)
+        }
+    }
+    var boomboxFixture:(visible:Bool,noteCount:Int,notesVisible:Int,position:SIMD3<Float>) {
+        (boombox?.isHidden == false,boomboxNotes.count,boomboxNotes.filter{$0.opacity>0.02}.count,boombox?.simdPosition ?? .zero)
+    }
+
     private static func segment(_ node: SCNNode, from a: SIMD3<Float>, to b: SIMD3<Float>) {
         let delta = b - a
         let length = max(0.0001, simd_length(delta))
@@ -1765,11 +1926,12 @@ final class Goose3DView: NSView {
             let swim=p*0.85
             let buoyancy=(0.016+walk*0.015)*sin(swim)
             rubberRoot.simdPosition=SIMD3(0,buoyancy+dance*0.035*motion.bob-rest*0.025,0)
-            rubberRoot.simdEulerAngles=SIMD3((0.025+walk*0.055)*sin(swim*0.83)+dance*0.12*motion.sway,
-                                            0,(0.020+walk*0.025)*cos(swim)-0.022*walk+0.05*calling+Float(liftBlend)*0.12*Float(liftTilt)-0.21*dive+0.08*emerge)
+            rubberRoot.simdEulerAngles=SIMD3((0.025+walk*0.055)*sin(swim*0.83)+dance*0.12*motion.sway+routine.roll*0.75,
+                                            0,(0.020+walk*0.025)*cos(swim)-0.022*walk+0.05*calling+Float(liftBlend)*0.12*Float(liftTilt)-0.21*dive+0.08*emerge+routine.nod*0.55)
             rubberRoot.simdScale=SIMD3(repeating:1)
             planted=[false,false]
             groundBackspin(roll)
+            updateBoombox(active:idleSafe && idleRoutine==5,progress:idleRoutineProgress)
             SCNTransaction.commit();renderFrame();return
         }
         let bodyHeight:Float = bob*(1-tuck)-rest*0.31+rest*0.008*sin(p)+routine.bodyHeight-0.16*dive-0.08*tuck
@@ -1872,6 +2034,7 @@ final class Goose3DView: NSView {
         }
         if abs(roll)>0.015 {planted=[false,false]}
         groundBackspin(roll)
+        updateBoombox(active:idleSafe && idleRoutine==5,progress:idleRoutineProgress)
         SCNTransaction.commit()
         renderFrame()
     }

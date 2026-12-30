@@ -1,5 +1,6 @@
 import AppKit
 import Metal
+import AVFoundation
 
 /// Native scene-only fixture: no window or desktop capture, no saved user settings.
 /// Compile with GooseHats.swift and Goose3D.swift and run on a Mac with a Metal GPU.
@@ -14,7 +15,7 @@ import Metal
             guard condition() else { fatalError(message) }
             checked += 1
         }
-        if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil && !CommandLine.arguments.contains("--hatfx-only") {
+        if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil && !CommandLine.arguments.contains("--hatfx-only") && !CommandLine.arguments.contains("--boombox-only") {
             check(GooseHatMeshLibrary.directionalFixtureChecks(),"Blender directional features face bill; independent bunny ears")
         }
         func checkHatEffects() {
@@ -37,6 +38,35 @@ import Metal
             }
             print("HAT_EFFECTS_OK: \(checked) checks")
             return
+        }
+        func checkBoombox() {
+            check(GooseIdleMotion.fixtureChecks(),"Six idle routines include bounded placement and dance")
+            guard let player=try? AVAudioPlayer(data:GooseIdleMusic.track) else{fatalError("Original WAV cannot be decoded")}
+            check(abs(player.duration-GooseIdleMusic.duration)<0.02,"Original generated WAV has expected duration")
+            goose.configureSafeCanvas(logicalFrame:CGRect(x:0,y:0,width:194,height:156))
+            goose.screenHeading=0;goose.walking=false;goose.sleeping=false;goose.idleRoutine=5
+            for style in [GooseBodyStyle.tiny,.adult,.giant,.rubber] {
+                goose.setBodyStyle(style)
+                goose.idleRoutineProgress=0.10;goose.syncPose()
+                let placing=goose.boomboxFixture
+                goose.idleRoutineProgress=0.36;goose.syncPose()
+                let dancing=goose.boomboxFixture
+                check(placing.visible && dancing.visible && dancing.noteCount==4 && dancing.notesVisible>0 && placing.position != dancing.position,"Placement, notes and dance on \(style.title)")
+                guard let (image,_,_,_)=goose.renderingFixture(outline:8,antialias:2,resolution:100,backing:1),
+                      let tiff=image.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff) else{fatalError("Boombox native render")}
+                let w=rep.pixelsWide,h=rep.pixelsHigh
+                var clipped=false
+                for x in 0..<w {for y in [0,h-1] {if (rep.colorAt(x:x,y:y)?.alphaComponent ?? 0)>0.025 {clipped=true}}}
+                for y in 0..<h {for x in [0,w-1] {if (rep.colorAt(x:x,y:y)?.alphaComponent ?? 0)>0.025 {clipped=true}}}
+                check(!clipped,"Boombox render fits safe canvas on \(style.title)")
+            }
+            goose.sleeping=true;goose.syncPose()
+            check(!goose.boomboxFixture.visible && goose.boomboxFixture.notesVisible==0,"Sleeping cancels prop and notes")
+            goose.sleeping=false;goose.idleRoutine=nil;goose.syncPose()
+            check(!goose.boomboxFixture.visible,"Transition to ordinary animation leaves no prop")
+        }
+        if CommandLine.arguments.contains("--boombox-only") {
+            checkBoombox();print("BOOMBOX_TESTS_OK: \(checked) checks");return
         }
         // Test each quality and the actual alpha of rendered shadows.
         let shadowGoose=Goose3DView(frame:CGRect(x:0,y:0,width:194,height:156))
@@ -236,6 +266,7 @@ import Metal
             goose.setRubberAppearance(index:base,custom:0x68c0df,pattern:.camo,patternColors:[0x123456,0x987654,0xaabbcc],customPatternColors:true)
             check(goose.rubberColorIndex==base && goose.rubberEffectivePatternColors==[0x123456,0x987654,0xaabbcc],"Custom pattern palette independent of preset base \(base)")
         }
+        checkBoombox()
         print("RENDERING_TESTS_OK: \(checked) checks")
     }
     /// Live CAMetalLayer regression: unlike texture readback, this exercises
