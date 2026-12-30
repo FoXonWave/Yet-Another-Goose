@@ -4,6 +4,23 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.23.0 — 2026-12-30
+
+- Add a five-step first-run setup wizard with naming, optional features, graphics presets, appearance, and behavior. Resume the saved wizard after macOS screen-recording permission requires a restart.
+- Add General settings for feature availability, graphics quality, adjustable shadow strength, and the settings theme. Disabled features disappear from action menus and can be enabled again without deleting their settings or unlocked hats.
+- Add two intermediate goose body sizes and a customizable body with independent size, age, plumpness, and neck-length controls. Older geese have longer necks, the largest goose is rounder, and the sage grows a beard.
+- Move the rubber duck into species and plumage, give its custom-color tile a seven-color preview, add four patterns including Siamese-style shading, and make the idle rubber duck gently bob on the water. Pattern colors can be edited independently for every base color, and rubber-duck colors have their own settings card.
+- Preserve the full soft shadow in all accessory previews; add five shadow-quality levels and smoother sticker outlines that are composited independently from the shadow.
+- Animate QuackCoin rewards drifting upward and fading out above the goose.
+- Rework the proportions, silhouette and details of twenty accessories, including a sculpted cowboy hat, longer wizard and witch hats, a full-head knight helmet, and a more substantial UFO and cake. Add a mallard helmet accessory with a larger single golden bill, smooth head, and extended white neck collar, a smoothly connected traffic cone, and gentle animated halo and crown effects.
+- Raise the capsule cost to 75 QuackCoins. Keep rarities unchanged and raise uncommon, rare, epic and legendary prices by 25%, 50%, 100% and 250% respectively; the crown costs 6,666. Add shop sorting by rarity and price in both directions.
+- Simplify the menu-bar menu to settings, the hat shop with the current balance, versioned update checks, cleanup, queue clearing, visibility, and exit, plus a direct conversation shortcut; other goose interactions remain in the right-click menu.
+- Rebalance virtual QuackCoin rewards to one coin per five minutes, six for a cursor theft, and three for delivered content. New wallets start with 250 coins; earning stops at 6,666, with a gentle reminder to spend, wallet capacity indicators, and no loss of existing balances.
+- Keep the latest 100 action history entries, omitting context and search fields when not applicable.
+- Celebrate a finished capsule roll with two to six rarity-colored firework volleys behind the cabinet, honoring reduced-motion settings.
+- Fix repeated edge teleportation caused by invalid desktop targets. Recover locally, clear stale goals after cursor pranks, and route safely between connected displays.
+- Keep the goose’s latest response visible when continuing a conversation, with the input directly below the answer or image.
+
 ## 0.22.1 — 2026-12-30
 
 - Correct the Blender OBJ axis convention for all 53 accessories so goggles, eyes, beaks, badges and visors face the goose's bill.

@@ -23,7 +23,7 @@ Screen observation is off by default and requires explicit permission. Screen re
 
 1. Download and open the [DMG](https://github.com/FoXonWave/Yet-Another-Goose/releases/latest).
 2. Drag **Yet Another Goose** into **Applications**.
-3. Launch the app. Use its menu bar icon to access Settings.
+3. Launch the app and meet your goose in the setup wizard. Use its menu bar icon to access Settings.
 
 The app is self-contained. Apple Intelligence is optional. macOS may ask you to approve opening the ad-hoc-signed app; only use the official repository.
 
