@@ -3921,6 +3921,49 @@ private struct GooseLevelSlider: View {
         }
         return rendered==2
     }
+    /// Same real settings view for both skins, including compact geometry.
+    /// The switch uses the production binding and must preserve every other setting.
+    static func renderStyleVariants(app:GooseApp)->Bool {
+        let original=app.settingsIllustrated,theme=app.settingsTheme
+        defer{app.setSettingsIllustrated(original);app.settingsTheme=theme}
+        let model=GooseSettingsModel(app)
+        model.tab = .general
+        let baseline=model.state
+        model.perform{$0.setSettingsIllustrated(!original)}
+        var expected=baseline;expected.settingsIllustrated = !original
+        guard model.state==expected,model.tab == .general,
+              app.prefs.bool(forKey:"settingsIllustrated") == !original else{return false}
+        model.perform{$0.setSettingsIllustrated(original)}
+        guard model.state==baseline,app.prefs.bool(forKey:"settingsIllustrated")==original else{return false}
+        let cases:[(Bool,Int,GooseSettingsTab,CGSize,String)]=[
+            (true,1,.appearance,CGSize(width:1100,height:850),"illustrated-light"),
+            (true,2,.appearance,CGSize(width:1100,height:850),"illustrated-dark"),
+            (false,1,.appearance,CGSize(width:1100,height:850),"classic-light"),
+            (false,2,.appearance,CGSize(width:1100,height:850),"classic-dark"),
+            (true,1,.general,CGSize(width:758,height:580),"compact-general"),
+            (false,1,.general,CGSize(width:1100,height:850),"classic-general"),
+            (true,1,.general,CGSize(width:1100,height:850),"illustrated-general"),
+            (true,1,.appearance,CGSize(width:1185,height:930),"illustrated-large")]
+        var count=0
+        for (skin,theme,tab,size,name) in cases {
+            app.setSettingsIllustrated(skin);app.settingsTheme=theme
+            let model=GooseSettingsModel(app);model.tab=tab
+            let view=NSHostingView(rootView:GooseSettingsView(model:model))
+            let window=NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled],backing:.buffered,defer:false)
+            window.isReleasedWhenClosed=false
+            window.appearance=NSAppearance(named:theme==2 ? .darkAqua:.aqua)
+            window.contentView=view;view.frame=NSRect(origin:.zero,size:size)
+            view.layoutSubtreeIfNeeded();view.displayIfNeeded()
+            if let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                view.cacheDisplay(in:view.bounds,to:bitmap)
+                if let png=bitmap.representation(using:.png,properties:[:]),png.count>5000,
+                   (try? png.write(to:URL(fileURLWithPath:"/tmp/goose-style-"+name+".png"))) != nil {count+=1}
+            }
+            window.close()
+        }
+        print("SETTINGS_STYLE_VARIANTS: \(count)/\(cases.count), preference and unchanged state verified")
+        return count==cases.count
+    }
     static func render(app:GooseApp)->Bool {
         let cases:[(GooseSettingsTab,Int,String)]=[
             (.about,1,"about-light"),(.about,2,"about-dark"),
