@@ -301,10 +301,10 @@ enum QuackCoinArt {
         let wing=NSBezierPath();wing.move(to:P(43,49));wing.curve(to:P(68,48),controlPoint1:P(50,57),controlPoint2:P(62,57));wing.curve(to:P(43,49),controlPoint1:P(62,40),controlPoint2:P(49,42));wing.close()
         rgb(0xc7781b).setFill();wing.fill()
         ellipse(CGRect(x:80,y:76,width:4.3,height:4.3),rgb(0xffe991))
-        let crown=NSBezierPath();crown.move(to:P(63,90));crown.line(to:P(59,102));crown.line(to:P(69,97));crown.line(to:P(76,107));crown.line(to:P(83,97));crown.line(to:P(94,102));crown.line(to:P(89,90));crown.close()
+        let crown=NSBezierPath();crown.move(to:P(65.6,87));crown.line(to:P(62.4,96.4));crown.line(to:P(70.4,92.5));crown.line(to:P(76,100.3));crown.line(to:P(81.6,92.5));crown.line(to:P(90.4,96.4));crown.line(to:P(86.4,87));crown.close()
         rgb(0x8e470d).setFill();crown.fill()
-        rgb(0xffe991).setStroke();crown.lineWidth=1.3;crown.lineJoinStyle = .round;crown.stroke()
-        for dot in [P(59,103),P(76,108),P(94,103)] {ellipse(CGRect(x:dot.x-2.4,y:dot.y-2.4,width:4.8,height:4.8),rgb(0x8e470d))}
+        rgb(0xffe991).setStroke();crown.lineWidth=1.2;crown.lineJoinStyle = .round;crown.stroke()
+        for dot in [P(62.4,97.2),P(76,101.1),P(90.4,97.2)] {ellipse(CGRect(x:dot.x-2,y:dot.y-2,width:4,height:4),rgb(0x8e470d))}
         NSGraphicsContext.restoreGraphicsState()
     }
     static let image:NSImage = {
