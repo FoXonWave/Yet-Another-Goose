@@ -1348,16 +1348,30 @@ final class Goose3DView: NSView {
                     SIMD2(0.018, 0.072), SIMD2(0.009, 0.051)],
             material: lowerOrange, subdivisions: 5))
         mandible.addChildNode(jaw)
-        let beardMaterial=Self.material("Sage beard ivory feather",0xf2ece1,roughness:0.86,specular:0.04)
+        // Old Master: tapered silver goatee and two swept moustache locks.
+        // All seven locks are mounted on the animated head, not the neck or jaw.
+        let beardIvory=Self.material("Sage beard silver ivory",0xe1ded6,roughness:0.86,specular:0.04)
+        let beardLight=Self.material("Sage beard pale silver",0xf0ede5,roughness:0.86,specular:0.04)
         sageBeard.name="Sage beard";sageBeard.isHidden=true;headRig.addChildNode(sageBeard)
+        func beardLock(_ points:[SIMD3<Float>],_ radii:[SIMD2<Float>],_ material:SCNMaterial){
+            let node=SCNNode(geometry:Self.smoothLoft(points,radii:radii,material:material,subdivisions:7))
+            sageBeard.addChildNode(node)
+        }
         for i in -2...2 {
-            let z=Float(i)*0.050, center=1-Float(abs(i))*0.12
-            let tuft=SCNNode(geometry:Self.smoothLoft(
-                [SIMD3(0.08,-0.10,z),SIMD3(0.115,-0.22,z*0.9),
-                 SIMD3(0.11,-0.29*center,z*0.78),SIMD3(0.065,-0.37*center,z*0.35)],
-                radii:[SIMD2(0.055,0.046),SIMD2(0.065,0.046),SIMD2(0.039,0.029),SIMD2(0.003,0.003)],
-                material:beardMaterial,subdivisions:5))
-            sageBeard.addChildNode(tuft)
+            let f=Float(i)/2,z=f*0.062,tipZ=f*0.012
+            let length:Float=1.03-abs(f)*0.22,width:Float=0.037,curve:Float=0.085
+            beardLock([SIMD3(0.105,-0.09,z),SIMD3(0.187,-0.21,z),
+                       SIMD3(0.225+curve,-length*0.52,z*0.85+tipZ*0.15),
+                       SIMD3(0.24+curve*0.65,-length*0.80,tipZ*0.75+z*0.25),
+                       SIMD3(0.25+curve*0.2,-length,tipZ)],
+                      [SIMD2(0.035,width*0.65),SIMD2(0.057,width),
+                       SIMD2(0.045,width*0.85),SIMD2(0.025,width*0.48),SIMD2(0.001,0.002)],
+                      i==0 ? beardLight:beardIvory)
+        }
+        for side:Float in [-1,1] {
+            beardLock([SIMD3(0.166,-0.040,side*0.086),SIMD3(0.208,-0.095,side*0.182),
+                       SIMD3(0.247,-0.240,side*0.267),SIMD3(0.28,-0.43,side*0.23)],
+                      [SIMD2(0.027,0.035),SIMD2(0.041,0.045),SIMD2(0.025,0.029),SIMD2(0.002,0.004)],beardLight)
         }
 
         for side: Float in [-1, 1] {
@@ -1766,6 +1780,13 @@ final class Goose3DView: NSView {
         let idlePitch:Float = -Float(liftBlend)*0.20 + Float(gazePitch)*0.5 + Float(thinkBlend)*0.15*sin(p*1.4)
         let actionPitch:Float = walk * 0.041 * sin(p + 0.9) + Float(carryBlend) * 0.035 - 0.08*tuck + 0.08*calling
         let chatPitch:Float = (dance*0.052+talk*0.085)*motion.nod
+        // Keep the beard clear of the chest when the elder tucks its head.
+        // This is a local pose correction; the authored upright silhouette is unchanged.
+        if !sageBeard.isHidden {
+            let clearance=min(1,max(0.64,(duckNeck-0.50)/0.48))
+            let folded=max(rest,backTuck,peck,dive)
+            sageBeard.simdScale=SIMD3(1,clearance*(1-0.32*folded),1)
+        }
         headRig.simdEulerAngles.z = idlePitch+actionPitch+chatPitch+routine.nod-1.30*backTuck-0.24*peck+0.10*emerge
         // At rest the neck bends back and the head is independently turned
         // towards the wing. Resolve the bill direction in body space rather
