@@ -4,6 +4,15 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+- Redesign all five setup wizard screens with aligned cards, compact navigation, clearer explanations, live settings application, and responsive layouts that keep the default window uncluttered.
+- Smooth off-screen delivery movement with continuous varied curves, gradual acceleration and deceleration, and safer multi-display routing.
+- Add a brief panic run when a cursor catches the goose leaving muddy footprints, and occasional hide-and-peek scenes at exposed display edges with a bounded return time.
+- Add an occasional boombox dance with rising musical notes and an original short tune; make idle animations slightly more frequent.
+- Show acquisition dates in the wardrobe and sort by rarity or acquisition date. New purchases and capsule rewards record their dates; existing undated items remain undated.
+- Add a local statistics screen with collection, favorite hat, cursor theft, separate content counters, steps, movement distances, naps, honks and running time.
+- Refine settings with rounded navigation and softer surfaces, fewer outlines, and preserved rarity and selection accents.
+- Sculpt real head recesses into 39 closed hats while preserving their silhouettes and fit. Refresh the shop and capsule previews from the corrected geometry.
+
 ## 0.23.1 — 2026-12-30
 
 - Give the sage a longer, sculpted Old Master beard with swept moustaches.
