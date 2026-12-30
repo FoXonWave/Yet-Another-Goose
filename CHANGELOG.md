@@ -8,6 +8,7 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 - A seventh plumage option inspired by the Mandarin duck, with curved, layered feathers, detailed plumage and a shorter neck.
 - A configurable white, rounded sticker-style outline around the goose (0–12 px).
 - Twenty 3D wearable hats and accessories, plus a no-hat option; move with the head and fit all body styles.
+- QuackCoins: earn one per running minute, 30 for a successful cursor theft, and five per delivered meme, GIF, joke or tip. The local wallet preserves purchases, balance and equipped hat across updates; Santa’s hat is free, all others cost 15–500 coins, and 30-second try-ons never spend coins.
 - Five named size and body proportion presets, from a tiny duckling to a plump goose, with size-specific animation tempo, plus a separate rigid rubber duck.
 - Continue saved chats directly from the conversation history in Settings, with a shared, consent-aware provider flow.
 - Adjustable rendering antialiasing and percentage-based render resolution.
