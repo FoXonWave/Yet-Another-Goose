@@ -528,8 +528,8 @@ struct MemeJourney {
     let side:CGFloat // left = -1, right = 1
     var exit:CGPoint
     var drop:CGPoint = .zero
-    var route:[CGPoint]=[]
-    var waypoint=0
+    let verticalExit:Bool
+    var motion:GooseDeliveryMotion
     var edgeAt:Double=0
     let started:Double
     var remark:GooseRemark
@@ -538,23 +538,22 @@ struct MemeJourney {
     var note=false
     var coinEligible=true
     var coinManual=false
+    var statisticsKind:GooseContentKind?
     var hasCard:Bool {note || asset != nil}
-    static func make(screen:CGRect,position:CGPoint,goose:CGSize,remark:GooseRemark,now:Double)->MemeJourney {
-        let side:CGFloat = position.x+goose.width/2 < screen.midX ? -1 : 1
-        let y=max(screen.minY+12,min(position.y+CGFloat.random(in:-65...65),screen.maxY-goose.height-12))
-        let exit=P(side<0 ? screen.minX-goose.width-25 : screen.maxX+25,y)
-        var journey=MemeJourney(screen:screen,side:side,exit:exit,started:now,remark:remark)
-        journey.route=journey.scamperPath(from:position,to:exit,goose:goose)
-        return journey
+    static func make(screen:CGRect,position:CGPoint,goose:CGSize,remark:GooseRemark,now:Double,
+                     physical:CGRect?=nil,otherFrames:[CGRect]=[])->MemeJourney {
+        let edge=GooseDeliveryExit.choose(screen:screen,physical:physical ?? screen,otherFrames:otherFrames,
+                                          position:position,pet:goose,jitter:CGFloat.random(in:-65...65))
+        let curve=GooseDeliveryCurve(from:position,to:edge.point,screen:screen,pet:goose,vertical:edge.vertical,
+                                     seed:UInt64.random(in:UInt64.min...UInt64.max))
+        return MemeJourney(screen:screen,side:edge.side,exit:edge.point,verticalExit:edge.vertical,
+                           motion:GooseDeliveryMotion(curve:curve,speed:CGFloat.random(in:211...242)),started:now,remark:remark)
     }
-    func scamperPath(from:CGPoint,to:CGPoint,goose:CGSize)->[CGPoint] {
-        let span=abs(to.x-from.x)
-        if span<120{return [P((from.x+to.x)/2,max(screen.minY+8,min(screen.maxY-goose.height-8,(from.y+to.y)/2+CGFloat.random(in:-35...35)))),to]}
-        let jitter:CGFloat=CGFloat.random(in:28...65)*(Bool.random() ? 1:-1)
-        func point(_ t:CGFloat,_ offset:CGFloat)->CGPoint{
-            P(from.x+(to.x-from.x)*t,max(screen.minY+8,min(screen.maxY-goose.height-8,from.y+(to.y-from.y)*t+offset)))
-        }
-        return [point(0.31,jitter),point(0.66,-jitter*0.65),to]
+    mutating func beginReturn(goose:CGSize) {
+        let curve=GooseDeliveryCurve(from:exit,to:drop,screen:screen,pet:goose,vertical:verticalExit,
+                                     seed:UInt64.random(in:UInt64.min...UInt64.max))
+        motion=GooseDeliveryMotion(curve:curve,speed:CGFloat.random(in:180...205))
+        phase = .returning
     }
     func destination(goose:CGSize,card:CGSize)->CGPoint {
         let w=goose.width

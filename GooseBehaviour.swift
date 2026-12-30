@@ -69,16 +69,20 @@ extension GooseApp {
         guard !hidden,!isNapping,journey==nil,activeTask==nil else{return}
         beginDelivery(GooseRemark(text:"Смотри, что я откопал!",meme:true,source:"Случайный мем"),category:"general computer use",preferGIF:true,manual:manual)
     }
-    func beginDelivery(_ remark:GooseRemark,category:String,preferGIF:Bool=false,withNote:Bool=false,rewardContent:Bool=true,manual:Bool=false) {
+    func beginDelivery(_ remark:GooseRemark,category:String,preferGIF:Bool=false,withNote:Bool=false,rewardContent:Bool=true,manual:Bool=false,statisticsKind:GooseContentKind?=nil) {
         guard featureEnabled(.jokes),!hidden,!isNapping,journey==nil,dragOffset==nil else{return}
         releaseCursor()
         bubble.orderOut(nil);bubbleUntil=0;goose.carrying=false
         memePanel.orderOut(nil);memeUntil=0
         let now=Date().timeIntervalSinceReferenceDate
         lastRemarkTime=now
-        let frame=screenFor(position).visibleFrame
-        journey=MemeJourney.make(screen:frame,position:position,goose:petSize,remark:remark,now:now)
+        let display=screenFor(position)
+        let others=NSScreen.screens.map(\.frame).filter{$0 != display.frame}
+        journey=MemeJourney.make(screen:display.visibleFrame,position:position,goose:petSize,remark:remark,now:now,
+                                 physical:display.frame,otherFrames:others)
+        walkingSpeed=0
         journey?.note=withNote;journey?.coinEligible=rewardContent;journey?.coinManual=manual
+        journey?.statisticsKind=rewardContent ? (statisticsKind ?? (preferGIF ? .gif:withNote ? .joke:.meme)):nil
         applyLayer(forceFront:true)
         if withNote{recordResult("Записка · "+remark.source);return}
         if !internetMemes {journey?.failed=true;recordResult("Интернет отключён");return}
@@ -224,20 +228,39 @@ extension GooseApp {
         let anchor=P(position.x+beak.x,position.y+beak.y)
         guard let window=carriedWindow else{return}
         let card=window.frame.size
-        window.setFrameOrigin(P(j.side<0 ? anchor.x-card.width+8 : anchor.x-8,anchor.y-card.height*0.19))
+        let raw=P(j.side<0 ? anchor.x-card.width+8 : anchor.x-8,anchor.y-card.height*0.19)
+        // The card follows the bill throughout the run. Ease only the
+        // final handoff into the screen bounds to avoid a last-frame snap.
+        if j.phase == .returning {
+            let t=max(0,min(1,(j.motion.progress-0.85)/0.15)),ease=t*t*(3-2*t)
+            let settled=P(max(j.screen.minX+8,min(j.screen.maxX-card.width-8,raw.x)),
+                          max(j.screen.minY+8,min(j.screen.maxY-card.height-8,raw.y)))
+            window.setFrameOrigin(P(raw.x+(settled.x-raw.x)*ease,raw.y+(settled.y-raw.y)*ease))
+        }else{window.setFrameOrigin(raw)}
+    }
+    /// Apply a sample of the continuous, arc-length-parametrized route.
+    /// Never brake at intermediate points or change speed at a bend.
+    private func advanceJourney(_ j:inout MemeJourney,dt:Double,backward:Bool=false)->Bool {
+        let before=position,sample=j.motion.advance(dt:dt)
+        position=sample.point
+        let dx=position.x-before.x,dy=position.y-before.y
+        walkingSpeed=sample.done ? 0:sample.moved/max(0.001,dt)
+        if abs(dx)>0.02 {goose.facing=(dx>0 ? 1:-1)*(backward ? -1:1)}
+        goose.screenHeading=sample.heading+(backward ? CGFloat.pi:0)
+        goose.walking = !sample.done
+        if sample.moved>0 {advanceGait(distance:hypot(dx,dy),dt:dt,backward:backward)}
+        return sample.done
     }
     private func tickJourney(now:Double,dt:Double)->Bool {
         guard var j=journey else{return false}
         if now-j.started>35 && !j.hasCard {j.failed=true;memeTask?.cancel();recordResult("Тайм-аут загрузки")}
         switch j.phase {
         case .outbound:
-            let target=j.route.isEmpty ? j.exit : j.route[min(j.waypoint,j.route.count-1)]
-            if moveSpecial(to:target,dt:dt,speed:205+CGFloat(j.waypoint%2)*25) {
-                position=target
-                if j.waypoint+1<j.route.count{j.waypoint+=1}
-                else {position=j.exit;j.phase = .waiting;j.edgeAt=now;panel.orderOut(nil)}
+            if advanceJourney(&j,dt:dt) {
+                j.phase = .waiting;j.edgeAt=now;panel.orderOut(nil)
             }
         case .waiting:
+            goose.walking=false;walkingSpeed=0
             if now-j.edgeAt>18 && !j.hasCard {j.failed=true;memeTask?.cancel();recordResult("Тайм-аут загрузки")}
             if now-j.edgeAt>0.5 && (j.hasCard || j.failed) {
                 if j.hasCard {
@@ -248,16 +271,17 @@ extension GooseApp {
                     goose.carrying=true
                     placeCard(j);w.orderFrontRegardless()
                 } else {
-                    j.drop=P(j.side<0 ? j.screen.minX+30 : j.screen.maxX-petSize.width-30,j.exit.y)
+                    j.drop=GooseScreenMotion.safeOrigin(P(j.verticalExit ? j.exit.x:(j.side<0 ? j.screen.minX+30:j.screen.maxX-petSize.width-30),j.exit.y),visible:j.screen,pet:petSize)
                 }
-                j.phase = .returning;j.route=j.scamperPath(from:j.exit,to:j.drop,goose:petSize);j.waypoint=0;panel.orderFrontRegardless()
+                j.beginReturn(goose:petSize)
+                // The pet is already outside the display: settle the model
+                // towards the return tangent before it becomes visible.
+                goose.screenHeading=j.motion.curve.heading(at:0)+(j.hasCard ? CGFloat.pi:0)
+                panel.orderFrontRegardless()
             }
         case .returning:
-            let target=j.route.isEmpty ? j.drop : j.route[min(j.waypoint,j.route.count-1)]
-            if moveSpecial(to:target,dt:dt,speed:182+CGFloat(j.waypoint%2)*25,backward:j.hasCard) {
-                position=target
-                if j.waypoint+1<j.route.count{j.waypoint+=1;journey=j;if j.hasCard{placeCard(j)};return true}
-                position=j.drop;goal=position;goose.walking=false;goose.carrying=false
+            if advanceJourney(&j,dt:dt,backward:j.hasCard) {
+                goal=position;goose.walking=false;goose.carrying=false
                 if j.hasCard {
                     placeCard(j)
                     if let w=carriedWindow {
@@ -265,7 +289,15 @@ extension GooseApp {
                         w.setFrameOrigin(P(max(j.screen.minX+8,min(j.screen.maxX-s.width-8,origin.x)),max(j.screen.minY+8,min(j.screen.maxY-s.height-8,origin.y))))
                         (w as? CarriedMemeWindow)?.beingCarried=false;w.ignoresMouseEvents=false;w.level = .normal;carriedWindow=nil
                         w.orderFrontRegardless()
-                        if j.coinEligible && w.isVisible {awardQuackCoins(GooseWallet.contentReward,manual:j.coinManual)}
+                        if j.coinEligible && w.isVisible {
+                            if statisticsActive,let kind=j.statisticsKind {
+                                // Classify the media actually displayed rather
+                                // than just the requested action.
+                                let actual=GooseContentKind.displayed(kind,hasImage:!j.note && j.asset != nil,animated:j.asset?.isAnimated == true)
+                                gooseStatistics.delivered(actual,window:true)
+                            }
+                            awardQuackCoins(GooseWallet.contentReward,manual:j.coinManual)
+                        }
                     }
                     speak(j.remark)
                     lastSource=(j.note ? "Записка":j.asset?.sourceName ?? "Интернет")+" · "+j.remark.source
@@ -274,7 +306,7 @@ extension GooseApp {
                 nextMove=now+3;triggerHonk(now:now,force:false);applyLayer()
                 if !j.hasCard {
                     let genuineFallback=j.coinEligible && j.remark.source != "GIF недоступен" && j.remark.source != "Случайный мем" && !j.remark.text.isEmpty
-                    showLocal(GooseRemark(text:j.remark.text,meme:true,source:internetMemes ? "Локальный мем · интернет недоступен" : "Локальный мем"),duration:15,rewardContent:genuineFallback,manual:j.coinManual)
+                    showLocal(GooseRemark(text:j.remark.text,meme:true,source:internetMemes ? "Локальный мем · интернет недоступен" : "Локальный мем"),duration:15,rewardContent:genuineFallback,manual:j.coinManual,statisticsKind:j.statisticsKind)
                 }
                 return true
             }
@@ -359,7 +391,7 @@ extension GooseApp {
             if hypot(mouse.x-target.x,mouse.y-target.y)>0.8 || now-plan.start>=plan.duration {
                 if !warpCursor(to:target,mouse:mouse) {prankEnabled=false;releaseCursor();lastStatus="Захват курсора недоступен в системе";return false}
                 if !cursorCoinAwarded && hypot(target.x-plan.origin.x,target.y-plan.origin.y)>1 {
-                    cursorCoinAwarded=true;awardQuackCoins(GooseWallet.cursorReward,manual:cursorRewardManual)
+                    cursorCoinAwarded=true;if statisticsActive {gooseStatistics.stoleCursor()};awardQuackCoins(GooseWallet.cursorReward,manual:cursorRewardManual)
                 }
             }
             lastWarp=target

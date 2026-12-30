@@ -261,6 +261,7 @@ final class DustView:NSView {
         p.orderFrontRegardless()
         // Identical lifetime per stamp ensures the oldest always dissolves first.
         tracks.append(MudTrack(panel:p,born:now,lifespan:19))
+        if statisticsActive,p.isVisible {gooseStatistics.dirtyFootprint()}
         if tracks.count>64 {tracks.removeFirst().panel.orderOut(nil)}
     }
     @objc func toggleMud(){mudEnabled.toggle();prefs.set(mudEnabled,forKey:"mudEnabled");if !mudEnabled{clearTracks()}}
@@ -270,7 +271,7 @@ final class DustView:NSView {
         let now=Date().timeIntervalSinceReferenceDate
         // Explicit preview: a single quiet quack, not a new queued antic.
         guard honkEnabled,!synth.isSpeaking,honkRemaining==0,now>=honkUntil else{return}
-        playHonk(now:now,quietQuack:true)
+        playHonk(now:now,quietQuack:true,countStatistics:false)
     }
     func triggerHonk(now:Double,force:Bool=false) {
         guard featureEnabled(.sounds),!hidden,!isNapping,goose.burrow<0.2,journey==nil || force else{return}
@@ -304,10 +305,11 @@ final class DustView:NSView {
         }
         lastChatPose=pose
     }
-    func playHonk(now:Double,quietQuack:Bool=false) {
+    func playHonk(now:Double,quietQuack:Bool=false,countStatistics:Bool=true) {
         guard featureEnabled(.sounds) else{honkRemaining=0;return}
         honkRemaining=max(0,honkRemaining-1)
         honkStart=now;honkUntil=now+0.85
+        if countStatistics && statisticsActive && !isNapping && panel?.isVisible==true {gooseStatistics.honked()}
         let testing=CommandLine.arguments.contains(where:{$0.hasPrefix("--probe-") || $0=="--smoke-ui"})
         if honkEnabled && !testing && soundVolume*honkVolume>0 {
             let name=quietQuack ? ["quack","honk-high"].randomElement()! : ["honk","quack","honk-low","honk-high"].randomElement()!
@@ -538,10 +540,102 @@ final class GooseFXView:NSView {
 }
 
 @MainActor extension GooseApp {
+    /// Rare idle scene. A manual action asks the goose to return before
+    /// being dispatched; dragging cancels at its present visible position.
+    func cancelEdgeHide(now:Double,restore:Bool) {
+        guard edgeHide != nil else{return}
+        edgeHide=nil;nextEdgeHide=now+Double.random(in:160...420)
+        if restore {
+            position=clampGoal(position,screen:screenFor(position));goal=position
+            walkingSpeed=0;goose.walking=false
+            if panel != nil {placeGoose();goose.syncPose()}
+        }
+    }
+    @discardableResult func tickEdgeHide(now:Double,dt:Double,allowStart:Bool)->Bool {
+        if var scene=edgeHide {
+            // If a monitor is removed, its old invisible coordinates are
+            // invalid. Recover at the nearest actual monitor once.
+            guard NSScreen.screens.contains(where:{$0.frame==scene.physical}),scene.pet==petSize,!hidden,!isNapping else {
+                cancelEdgeHide(now:now,restore:true);return false
+            }
+            if dragOffset != nil {
+                cancelEdgeHide(now:now,restore:false);return false
+            }
+            let manual=interactionMenuVisible || chatInProgress || follow || GooseUpdater.shared.isPresentingAlert || actionQueue.entries.contains(where:{$0.manual})
+            if manual || journey != nil || pull != nil || chaseAt != nil || layerTransition != nil {scene.requestReturn(now:now)}
+            let sample=scene.advance(now:now,dt:dt)
+            position=sample.point;goal=position
+            goose.walking=sample.walking;walkingSpeed=sample.distance/max(0.001,dt)
+            if let angle=sample.heading {
+                let heading=angle+(sample.backward ? CGFloat.pi:0)
+                goose.screenHeading=heading
+                if abs(cos(heading))>0.025{goose.facing=cos(heading)>0 ? 1:-1}
+            }
+            if sample.distance>0 {advanceGait(distance:sample.distance,dt:dt,backward:sample.backward)}
+            else {goose.phase+=dt*1.7*goose.effectiveTempo}
+            if sample.done {
+                edgeHide=nil;walkingSpeed=0
+                nextMove=now+2.5;nextLayer=max(nextLayer,now+12)
+                nextEdgeHide=now+Double.random(in:160...420)
+                if !hidden,!panel.isVisible {panel.orderFrontRegardless()}
+            }else{edgeHide=scene}
+            return true
+        }
+        guard allowStart,now>=nextEdgeHide,!hidden,!actionBusy,!contextThinking,
+              !follow,!returningHome,now>=fleeUntil,!actualUnder,!goose.walking,
+              actionQueue.isEmpty,!goose.thinking,bubble?.isVisible != true,
+              activeIdleRoutine==nil,NSEvent.pressedMouseButtons==0 else{return false}
+        let display=screenFor(position)
+        let others=NSScreen.screens.map(\.frame).filter{$0 != display.frame}
+        guard let scene=GooseEdgeHide(now:now,position:position,physical:display.frame,
+                    screen:display.visibleFrame,otherFrames:others,pet:petSize,
+                    seed:UInt64.random(in:UInt64.min...UInt64.max)) else {
+            nextEdgeHide=now+70;return false
+        }
+        cancelIdleRoutine();edgeHide=scene;walkingSpeed=0;goal=position
+        return true
+    }
+    private func finishMudPanic(now:Double) {
+        goal=position;returningHome=false
+        fleeUntil=0;nextMove=max(nextMove,now+1.5)
+        reactionUntil=max(reactionUntil,now+3)
+        nextPrank=max(nextPrank,now+3)
+        actionQueue.remove{!$0.manual && $0.action == .steal}
+    }
+    @discardableResult func tickMudPanic(now:Double,dt:Double,mouse:CGPoint)->Bool {
+        guard mudPanic.busy else{return false}
+        let display=screenFor(position)
+        let result=mudPanic.advance(dt:dt,position:position,mouse:mouse,visible:display.visibleFrame,pet:petSize,scale:sizeFactor)
+        let distance=hypot(result.point.x-position.x,result.point.y-position.y)
+        position=result.point;goal=position;walkingSpeed=result.speed
+        goose.screenHeading=result.heading
+        if abs(cos(result.heading))>0.025{goose.facing=cos(result.heading)>0 ? 1:-1}
+        goose.walking=distance>0.01
+        if distance>0{advanceGait(distance:distance,dt:dt)}
+        return true
+    }
     func reactToMouse(now:Double,dt:Double,mouse:CGPoint) {
         let center=P(position.x+petSize.width/2,position.y+petSize.height/2)
         let near=hypot(mouse.x-center.x,mouse.y-center.y)<125*sizeFactor
-        let allowed = !interactionMenuVisible && !GooseUpdater.shared.isPresentingAlert && !chatInProgress && !isNapping && activeTask==nil && actionQueue.isEmpty && !manualPrank && honkRemaining==0 && now>=honkUntil && dragOffset==nil && journey==nil && layerTransition==nil && chaseAt==nil && pull==nil && !contextThinking && !actualUnder && NSEvent.pressedMouseButtons==0
+        let safe = edgeHide==nil && !hidden && !interactionMenuVisible && !GooseUpdater.shared.isPresentingAlert && !chatInProgress && !isNapping && activeTask==nil && !manualPrank && dragOffset==nil && journey==nil && layerTransition==nil && chaseAt==nil && pull==nil && !contextThinking && !actualUnder && NSEvent.pressedMouseButtons==0
+        let allowed=safe && actionQueue.isEmpty && honkRemaining==0 && now>=honkUntil
+        let fresh=muddySteps>0 || (tracks.last.map{now-$0.born<=1.1} ?? false)
+        let panic=mudPanic.observe(now:now,dt:dt,mouse:mouse,center:center,scale:sizeFactor,fresh:fresh,
+            allowed:safe && mudEnabled && goose.hasFeet,mayStart:allowed,duration:Double.random(in:3...7))
+        switch panic {
+        case .started:
+            cancelIdleRoutine();returningHome=false;fleeUntil=0
+            actionQueue.remove{!$0.manual && $0.action == .steal}
+            _=gesture.sample(now:now,mouse:mouse,near:false)
+            return
+        case .running:
+            _=gesture.sample(now:now,mouse:mouse,near:false)
+            return
+        case .ended:
+            finishMudPanic(now:now);_=gesture.sample(now:now,mouse:mouse,near:false)
+            return
+        case .none:break
+        }
         let triggered=gesture.sample(now:now,mouse:mouse,near:near && allowed)
         guard triggered,allowed,now>reactionUntil else{return}
         reactionUntil=now+5
