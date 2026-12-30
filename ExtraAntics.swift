@@ -266,10 +266,59 @@ struct GooseGesture {
     }
 }
 
+/// Original compact coin emblem, drawn at a 128-point art board. The
+/// crowned duck is a high-contrast silhouette for small UI sizes.
+enum QuackCoinArt {
+    static func draw(in rect:CGRect) {
+        NSGraphicsContext.saveGraphicsState()
+        let scale=min(rect.width,rect.height)/128
+        let tr=NSAffineTransform();tr.translateX(by:rect.midX-64*scale,yBy:rect.midY-64*scale);tr.scale(by:scale);tr.concat()
+        let edge=NSBezierPath(ovalIn:CGRect(x:3,y:3,width:122,height:122))
+        rgb(0x8e4c0c).setFill();edge.fill()
+        let rim=NSBezierPath(ovalIn:CGRect(x:6,y:8,width:116,height:116))
+        NSGradient(colors:[rgb(0xffef96),rgb(0xf6b838),rgb(0xd68113)])?.draw(in:rim,angle:90)
+        rgb(0xffdd70).setStroke();rim.lineWidth=2;rim.stroke()
+        let inner=NSBezierPath(ovalIn:CGRect(x:15,y:17,width:98,height:98))
+        NSGradient(colors:[rgb(0xffe87a),rgb(0xffcb45),rgb(0xed9f20)])?.draw(in:inner,angle:90)
+        rgb(0xae620f).setStroke();inner.lineWidth=4;inner.stroke()
+        let inside=NSBezierPath(ovalIn:CGRect(x:20,y:22,width:88,height:88))
+        rgb(0xffed91).withAlphaComponent(0.72).setStroke();inside.lineWidth=1.5;inside.stroke()
+        // Embossed duck: bill, chest, wing and swept tail. Crown is separate
+        // with wide prongs, remaining legible on a tiny floating reward.
+        let duck=NSBezierPath();duck.move(to:P(29,65))
+        duck.curve(to:P(44,56),controlPoint1:P(32,58),controlPoint2:P(38,55))
+        duck.curve(to:P(60,64),controlPoint1:P(52,56),controlPoint2:P(56,60))
+        duck.curve(to:P(65,78),controlPoint1:P(64,68),controlPoint2:P(62,73))
+        duck.curve(to:P(83,83),controlPoint1:P(67,86),controlPoint2:P(76,89))
+        duck.curve(to:P(91,73),controlPoint1:P(89,82),controlPoint2:P(91,78))
+        duck.line(to:P(101,67));duck.curve(to:P(92,62),controlPoint1:P(102,62),controlPoint2:P(96,61))
+        duck.line(to:P(87,61));duck.curve(to:P(86,46),controlPoint1:P(88,54),controlPoint2:P(88,50))
+        duck.curve(to:P(63,34),controlPoint1:P(81,36),controlPoint2:P(73,34))
+        duck.curve(to:P(36,42),controlPoint1:P(49,33),controlPoint2:P(43,37))
+        duck.curve(to:P(29,65),controlPoint1:P(30,48),controlPoint2:P(28,57));duck.close()
+        rgb(0x8e470d).setFill();duck.fill()
+        rgb(0xffe991).setStroke();duck.lineWidth=1.3;duck.stroke()
+        let wing=NSBezierPath();wing.move(to:P(43,49));wing.curve(to:P(68,48),controlPoint1:P(50,57),controlPoint2:P(62,57));wing.curve(to:P(43,49),controlPoint1:P(62,40),controlPoint2:P(49,42));wing.close()
+        rgb(0xc7781b).setFill();wing.fill()
+        ellipse(CGRect(x:80,y:76,width:4.3,height:4.3),rgb(0xffe991))
+        let crown=NSBezierPath();crown.move(to:P(63,90));crown.line(to:P(59,102));crown.line(to:P(69,97));crown.line(to:P(76,107));crown.line(to:P(83,97));crown.line(to:P(94,102));crown.line(to:P(89,90));crown.close()
+        rgb(0x8e470d).setFill();crown.fill()
+        rgb(0xffe991).setStroke();crown.lineWidth=1.3;crown.lineJoinStyle = .round;crown.stroke()
+        for dot in [P(59,103),P(76,108),P(94,103)] {ellipse(CGRect(x:dot.x-2.4,y:dot.y-2.4,width:4.8,height:4.8),rgb(0x8e470d))}
+        NSGraphicsContext.restoreGraphicsState()
+    }
+    static let image:NSImage = {
+        if let url=Bundle.main.url(forResource:"QuackCoin",withExtension:"png"),let asset=NSImage(contentsOf:url){return asset}
+        return NSImage(size:CGSize(width:128,height:128),flipped:false){ rect in draw(in:rect);return true }
+    }()
+}
+
 final class GooseFXView:NSView {
     var head=CGPoint.zero,bill=CGPoint.zero
     var honk:CGFloat=0,heart:CGFloat=0,thinking=false,sleeping=false
     var time:CGFloat=0
+    var coinAmount=0
+    var coinProgress:CGFloat=1
     override var isOpaque:Bool{false}
     override func draw(_ dirtyRect:CGRect) {
         if honk>0 {
@@ -313,6 +362,24 @@ final class GooseFXView:NSView {
                 let label=i==0 ? "Z":"z"
                 (label as NSString).draw(at:pos,withAttributes:[.font:NSFont.systemFont(ofSize:11+t*10,weight:.bold),.foregroundColor:rgb(0x799bd7,alpha)])
             }
+        }
+        if coinAmount>0 && coinProgress>=0 && coinProgress<1 {
+            // Short, non-blocking reward drift; positive rewards only. The
+            // same crown/duck icon appears in the persistent wallet.
+            let t=coinProgress
+            let alpha=min(1,t*11)*min(1,(1-t)*4)
+            let x=head.x-7+sin(t*2.2)*4
+            let y=head.y+15+42*t
+            NSGraphicsContext.saveGraphicsState()
+            let shadow=NSShadow();shadow.shadowColor=rgb(0x201006,alpha*0.44);shadow.shadowBlurRadius=3;shadow.shadowOffset=CGSize(width:0,height:-1);shadow.set()
+            let label="+\(coinAmount)" as NSString
+            let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.monospacedDigitSystemFont(ofSize:17,weight:.heavy),.foregroundColor:rgb(0xffd452,alpha),.strokeColor:rgb(0x6a3b0e,alpha),.strokeWidth:-2.8]
+            let textWidth=label.size(withAttributes:attrs).width
+            let width=textWidth+22
+            let start=x-width/2
+            label.draw(at:P(start,y),withAttributes:attrs)
+            QuackCoinArt.image.draw(in:CGRect(x:start+textWidth+3,y:y-1,width:21,height:21),from:.zero,operation:.sourceOver,fraction:alpha)
+            NSGraphicsContext.restoreGraphicsState()
         }
         if thinking {
             // Elliptical orbit of stars, paired with head wobble in the 3D rig.
@@ -359,7 +426,9 @@ final class GooseFXView:NSView {
         let hearts=(now-heartStart)/1.45
         let think=goose.thinking
         let sleep=isNapping
-        guard !hidden,!actualUnder,goose.burrow<0.2,(goose.honk>0 || (hearts>0 && hearts<1) || think || sleep) else{fxPanel.orderOut(nil);return}
+        let coinProgress=(now-coinRewardAt)/1.65
+        let coin=coinRewardAmount>0 && coinRewardAt>0 && coinProgress>=0 && coinProgress<1
+        guard !hidden,!actualUnder,goose.burrow<0.2,(goose.honk>0 || (hearts>0 && hearts<1) || think || sleep || coin) else{fxPanel.orderOut(nil);return}
         // Anchor the effect panel to the head, not the entire desktop.
         let head=goose.headAnchor,bill=goose.beakAnchor
         let origin=P(position.x+head.x-110,position.y+head.y-60)
@@ -367,6 +436,7 @@ final class GooseFXView:NSView {
         let level=NSWindow.Level(rawValue:panel.level.rawValue+2);if fxPanel.level != level{fxPanel.level=level}
         fxView.head=P(110,60);fxView.bill=P(110+bill.x-head.x,60+bill.y-head.y)
         fxView.honk=goose.honk;fxView.heart=CGFloat(max(0,min(1,hearts)));fxView.thinking=think;fxView.sleeping=sleep
+        fxView.coinAmount=coin ? coinRewardAmount:0;fxView.coinProgress=CGFloat(max(0,min(1,coinProgress)))
         // Ambient thinking is visual only; the chat owns its textual progress.
         fxView.time=CGFloat(now.truncatingRemainder(dividingBy:1000))
         fxView.needsDisplay=true

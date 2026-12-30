@@ -20,6 +20,10 @@ import Combine
     var gooseRenderResolution: Int
     var gooseColorIndex: Int
     var selectedHat: Int
+    var coinBalance: Int
+    var ownedHatIDs: [Int]
+    var trialHat: Int?
+    var trialSeconds: Int
     var settingsTheme: Int
     var sarcasmLevel: Int
     var activityLevel: Int
@@ -62,7 +66,9 @@ import Combine
         mud = app.mudEnabled; honk = app.honkEnabled; voice = app.sound; soundVolume = app.soundVolume
         honkVolume = app.honkVolume; speechVolume = app.speechVolume
         gooseOutline=app.gooseOutline;gooseAntialias=app.gooseAntialias;gooseRenderResolution=app.gooseRenderResolution
-        gooseColorIndex = app.gooseColorIndex; selectedHat=app.selectedHat.rawValue; settingsTheme = app.settingsTheme
+        gooseColorIndex = app.gooseColorIndex; selectedHat=app.selectedHat.rawValue
+        coinBalance=app.coinBalance;ownedHatIDs=app.ownedHatIDs;trialHat=app.trialHat?.rawValue;trialSeconds=app.trialSeconds
+        settingsTheme = app.settingsTheme
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
         activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode; contentPriorities = app.contentPriorities
         automaticMemes = app.autoMemesEnabled; automaticGIF = app.autoGIFEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
@@ -104,6 +110,7 @@ import Combine
     @Published var observationNavigationRequest: UUID?
     @Published var logSection: Int = 0
     @Published var funSection: Int = 0
+    @Published var shopFilter: Int = 0
     @Published var selectedConversationID: UUID? {
         didSet {
             guard selectedConversationID != oldValue else{return}
@@ -196,12 +203,13 @@ import Combine
 }
 
 private enum GooseSettingsTab: String, CaseIterable, Identifiable {
-    case behaviour, appearance, sounds, audio, fun, intelligence, activity, conversations, about
+    case behaviour, appearance, shop, sounds, audio, fun, intelligence, activity, conversations, about
     var id: Self { self }
     var title: String {
         switch self {
         case .behaviour: return "Поведение"
         case .appearance: return "Внешность"
+        case .shop: return "Магазин"
         case .fun: return "Шутки и мемы"
         case .sounds: return "Характер"
         case .audio: return "Звуки"
@@ -215,6 +223,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .behaviour: return "pawprint.fill"
         case .appearance: return "paintpalette.fill"
+        case .shop: return "bag.fill"
         case .fun: return "quote.bubble.fill"
         case .sounds: return "face.smiling.inverse"
         case .audio: return "waveform"
@@ -228,6 +237,7 @@ private enum GooseSettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .behaviour: return "Где гуляет гусь, как проказничает и отдыхает."
         case .appearance: return "Цвет перьев, размер, следы и тема настроек."
+        case .shop: return "Примеряй новые шапки и пополняй гусиный гардероб."
         case .fun: return "Выбери, сколько приятного хаоса впускать в свой день."
         case .sounds: return "Активность, внимательность и чувство юмора твоего гуся."
         case .audio: return "Настрой кряканье, озвучивание и общую громкость."
@@ -263,6 +273,9 @@ private enum GoosePalette {
     static let pale = adaptive(0xEFF2E7, 0x252D23)
     static let orange = adaptive(0x985018, 0xF3AE6E)
     static let orangeWash = adaptive(0xFCECD3, 0x4B3625)
+    static let coinInk = adaptive(0x815319, 0xFFE1A0)
+    static let coinWash = adaptive(0xFFF1CC, 0x4D3D24)
+    static let coinStroke = adaptive(0xEBD7A2, 0x6F5834)
     static let selectionInk = adaptive(0xFFFFFF, 0x202D1C)
 }
 
@@ -464,6 +477,7 @@ private struct GooseLevelSlider: View {
                                 switch tab {
                                 case .behaviour: behaviour
                                 case .appearance: appearance
+                                case .shop: shop
                                 case .fun: fun
                                 case .sounds: sounds
                                 case .audio: audio
@@ -534,6 +548,26 @@ private struct GooseLevelSlider: View {
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(GoosePalette.muted)
             }
             .frame(maxWidth: .infinity)
+            Button {
+                withAnimation(.easeInOut(duration:0.15)){model.tab = .shop}
+            } label:{
+                HStack(spacing:8) {
+                    coinIcon(size:25)
+                    VStack(alignment:.leading,spacing:1) {
+                        Text(model.state.coinBalance.formatted()).font(.system(size:16,weight:.heavy,design:.rounded)).monospacedDigit()
+                        Text("QuackCoin").font(.system(size:10,weight:.medium))
+                    }
+                    Spacer(minLength:3)
+                    Image(systemName:"chevron.right").font(.system(size:9,weight:.semibold))
+                }
+                .foregroundStyle(GoosePalette.coinInk)
+                .padding(.horizontal,10).padding(.vertical,8)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .background(GoosePalette.coinWash,in:RoundedRectangle(cornerRadius:11))
+                .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(GoosePalette.coinStroke,lineWidth:1)}
+            }.buttonStyle(.plain)
+             .accessibilityLabel("Баланс: \(model.state.coinBalance) QuackCoin")
+             .accessibilityHint("Открыть магазин")
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("НАСТРОЙКИ").font(.system(size: 10, weight: .bold)).tracking(1)
@@ -770,6 +804,238 @@ private struct GooseLevelSlider: View {
             .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(selected ? GoosePalette.sage:GoosePalette.stroke,lineWidth:selected ? 1.5:1)}
         }.buttonStyle(.plain).accessibilityLabel(style.title).accessibilityAddTraits(selected ? [.isSelected]:[])
     }
+    @ViewBuilder private func coinIcon(size:CGFloat)->some View {
+        if let url=Bundle.main.url(forResource:"QuackCoin",withExtension:"png"),let art=NSImage(contentsOf:url) {
+            Image(nsImage:art).resizable().scaledToFit().frame(width:size,height:size)
+                .accessibilityHidden(true)
+        } else {
+            ZStack {
+                Circle().fill(Color(red:1,green:0.79,blue:0.33))
+                Circle().strokeBorder(Color(red:0.74,green:0.46,blue:0.13),lineWidth:max(1,size/12))
+                Image(systemName:"pawprint.fill").font(.system(size:size*0.43,weight:.bold))
+                    .foregroundStyle(Color(red:0.52,green:0.31,blue:0.07))
+            }.frame(width:size,height:size).accessibilityHidden(true)
+        }
+    }
+    private func owns(_ hat:GooseHat)->Bool {
+        hat.price==0 || model.state.ownedHatIDs.contains(hat.rawValue)
+    }
+    private func shopImage(_ hat:GooseHat,size:CGFloat=100)->some View {
+        Group {
+            if let url=Bundle.main.url(forResource:"Hat-\(hat.rawValue)",withExtension:"png"),let art=NSImage(contentsOf:url) {
+                Image(nsImage:art).resizable().scaledToFit()
+            } else if let art=plumageImage(0) {
+                Image(nsImage:art).resizable().scaledToFit()
+            } else {
+                Text("🪿").font(.system(size:42))
+            }
+        }.frame(width:size,height:size*0.84).accessibilityHidden(true)
+    }
+    private var trialNotice:some View {
+        Group {
+            if let raw=model.state.trialHat,let hat=GooseHat(rawValue:raw) {
+                HStack(spacing:10) {
+                    Image(systemName:"timer").font(.system(size:17,weight:.semibold)).foregroundStyle(GoosePalette.orange)
+                    VStack(alignment:.leading,spacing:3) {
+                        Text("Примерка: "+hat.title).font(.system(size:12,weight:.semibold))
+                        Text("Через \(max(0,model.state.trialSeconds)) сек. вернётся прежний наряд.")
+                            .font(.system(size:11)).foregroundStyle(GoosePalette.muted).monospacedDigit()
+                    }
+                    Spacer(minLength:3)
+                    Button("Завершить"){model.perform{$0.cancelHatTrial()}}
+                        .buttonStyle(.borderless).foregroundStyle(GoosePalette.orange).font(.system(size:12,weight:.semibold))
+                }.padding(11).frame(maxWidth:.infinity,alignment:.leading)
+                .background(GoosePalette.orangeWash,in:RoundedRectangle(cornerRadius:10))
+            }
+        }
+    }
+    private var wardrobe:some View {
+        GooseSettingsCard("ГАРДЕРОБ",icon:"theatermasks.fill") {
+            HStack(spacing:10) {
+                let equipped=GooseHat(rawValue:model.state.selectedHat) ?? .none
+                shopImage(equipped,size:83)
+                VStack(alignment:.leading,spacing:4) {
+                    Text("Сейчас выбран наряд").font(.system(size:11)).foregroundStyle(GoosePalette.muted)
+                    Text(equipped.title).font(.system(size:14,weight:.semibold))
+                    Text("В гардеробе: \(GooseHat.allCases.filter{owns($0) && $0 != .none}.count) из \(GooseHat.allCases.count-1)")
+                        .font(.system(size:11)).foregroundStyle(GoosePalette.sage)
+                }
+                Spacer(minLength:4)
+                Button {
+                    model.shopFilter=0
+                    withAnimation(.easeInOut(duration:0.15)){model.tab = .shop}
+                } label:{
+                    Label("В магазин",systemImage:"bag.fill").font(.system(size:12,weight:.semibold))
+                        .foregroundStyle(GoosePalette.selectionInk).padding(.horizontal,12).padding(.vertical,9)
+                        .background(GoosePalette.sage,in:RoundedRectangle(cornerRadius:9))
+                }.buttonStyle(.plain)
+            }.padding(.vertical,5)
+            trialNotice
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
+                ForEach(GooseHat.allCases.filter{owns($0)},id:\.rawValue){hat in
+                    let active=model.state.selectedHat==hat.rawValue
+                    Button {model.perform{$0.setGooseHat(hat.rawValue)}} label:{
+                        VStack(spacing:4) {
+                            ZStack(alignment:.bottomTrailing) {
+                                shopImage(hat,size:90)
+                                if active{Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:18))
+                                    .background(Circle().fill(GoosePalette.card))}
+                            }
+                            Text(hat.title).font(.system(size:11,weight:active ? .semibold:.medium))
+                                .lineLimit(2).multilineTextAlignment(.center).frame(minHeight:28)
+                        }.foregroundStyle(GoosePalette.ink)
+                        .frame(maxWidth:.infinity).padding(.vertical,7)
+                        .background(active ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
+                        .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? GoosePalette.sage:GoosePalette.stroke,lineWidth:active ? 1.5:1)}
+                    }.buttonStyle(.plain).accessibilityAddTraits(active ? [.isSelected]:[])
+                }
+            }.padding(.top,7)
+        }
+    }
+    private var visibleShopHats:[GooseHat] {
+        switch model.shopFilter {
+        case 1:return GooseHat.allCases.filter{owns($0)}
+        case 2:return GooseHat.allCases.filter{!owns($0) && $0.price<=model.state.coinBalance}
+        default:return GooseHat.allCases
+        }
+    }
+    private var shop:some View {
+        VStack(alignment:.leading,spacing:13) {
+            VStack(alignment:.leading,spacing:13) {
+            HStack(spacing:15) {
+                coinIcon(size:55)
+                VStack(alignment:.leading,spacing:4) {
+                    Text("Твой кошелёк").font(.system(size:12,weight:.medium))
+                    HStack(alignment:.firstTextBaseline,spacing:6) {
+                        Text(model.state.coinBalance.formatted()).font(.system(size:32,weight:.heavy,design:.rounded)).monospacedDigit()
+                        Text("QuackCoin").font(.system(size:13,weight:.semibold))
+                    }
+                    Text("Виртуальные монеты для гусиного гардероба, без реальных денег.")
+                        .font(.system(size:11)).fixedSize(horizontal:false,vertical:true)
+                }
+                Spacer(minLength:0)
+            }
+            Divider().overlay(GoosePalette.coinStroke)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:92),spacing:8),count:3),spacing:8) {
+                earningCard("+1 / мин","Пока гусь открыт",icon:"clock")
+                earningCard("+30","Кража курсора",icon:"cursorarrow")
+                earningCard("+5","Показ контента",icon:"sparkles")
+                    .help("Мем, GIF, шутка, совет или заметка")
+            }
+            }
+            .foregroundStyle(GoosePalette.coinInk)
+             .padding(18).frame(maxWidth:.infinity,alignment:.leading)
+             .background(GoosePalette.coinWash,in:RoundedRectangle(cornerRadius:17))
+             .overlay{RoundedRectangle(cornerRadius:17).strokeBorder(GoosePalette.coinStroke,lineWidth:1)}
+            trialNotice
+            GooseSettingsCard("ШАПКИ",icon:"theatermasks.fill") {
+                HStack(alignment:.firstTextBaseline) {
+                    Text("Лавка гусиных нарядов").font(.system(size:17,weight:.semibold,design:.rounded))
+                    Spacer(minLength:3)
+                    Text("\(GooseHat.allCases.filter{owns($0) && $0 != .none}.count) / \(GooseHat.allCases.count-1) в гардеробе")
+                        .font(.system(size:11,weight:.medium)).foregroundStyle(GoosePalette.sage)
+                }
+                Text("Любую закрытую шапку можно бесплатно примерить на 30 секунд. Покупка навсегда добавит её в гардероб.")
+                    .font(.system(size:12)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
+                    .padding(.top,4).padding(.bottom,10)
+                GooseChoice(options:[.init(0,"Все",icon:"square.grid.2x2"),.init(1,"Мои",icon:"checkmark.circle"),.init(2,"По карману",icon:"wallet.bifold")],
+                            selection:$model.shopFilter)
+                    .padding(.bottom,11)
+                if visibleShopHats.isEmpty {
+                    VStack(spacing:8) {
+                        coinIcon(size:32)
+                        Text("Пока нет доступных новых нарядов").font(.system(size:14,weight:.semibold))
+                        Text("Примеряй любые шапки во вкладке «Все».").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                    }.frame(maxWidth:.infinity).padding(.vertical,26)
+                } else {
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:139),spacing:9)],spacing:9) {
+                        ForEach(visibleShopHats,id:\.rawValue){hat in shopCard(hat)}
+                    }
+                }
+            }
+        }
+    }
+    private func earningCard(_ amount:String,_ title:String,icon:String)->some View {
+        VStack(alignment:.leading,spacing:3) {
+            Label(amount,systemImage:icon)
+                .font(.system(size:13,weight:.bold,design:.rounded)).lineLimit(1)
+            Text(title).font(.system(size:10,weight:.medium)).lineLimit(2)
+                .frame(minHeight:25,alignment:.top)
+        }.padding(.horizontal,9).padding(.vertical,7)
+         .frame(maxWidth:.infinity,alignment:.leading)
+         .background(GoosePalette.card.opacity(0.45),in:RoundedRectangle(cornerRadius:8))
+    }
+    private func shopCard(_ hat:GooseHat)->some View {
+        let owned=owns(hat)
+        let equipped=owned && model.state.selectedHat==hat.rawValue
+        let trial=model.state.trialHat==hat.rawValue
+        let affordable=hat.price<=model.state.coinBalance
+        return VStack(spacing:6) {
+            ZStack(alignment:.topTrailing) {
+                shopImage(hat,size:102)
+                    .frame(maxWidth:.infinity)
+                if equipped || trial || owned {
+                    Image(systemName:trial ? "timer":equipped ? "checkmark.circle.fill":"checkmark.seal")
+                        .font(.system(size:16,weight:.semibold))
+                        .foregroundStyle(trial ? GoosePalette.orange:GoosePalette.sage)
+                        .background(Circle().fill(GoosePalette.card))
+                        .padding(3)
+                } else {
+                    Image(systemName:"lock.fill").font(.system(size:10,weight:.semibold))
+                        .foregroundStyle(GoosePalette.muted)
+                        .padding(6).background(GoosePalette.card,in:Circle())
+                }
+            }
+            Text(hat.title).font(.system(size:12,weight:.semibold))
+                .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.85)
+                .frame(height:30)
+            HStack(spacing:4) {
+                if trial {
+                    Text("Примерка · \(max(0,model.state.trialSeconds)) с").foregroundStyle(GoosePalette.orange).monospacedDigit()
+                }else if equipped {
+                    Text("Выбрана").foregroundStyle(GoosePalette.sage)
+                }else if owned {
+                    Text(hat.price==0 ? "Бесплатно":"Куплено").foregroundStyle(GoosePalette.sage)
+                }else {
+                    coinIcon(size:17)
+                    Text(hat.price.formatted()).foregroundStyle(GoosePalette.coinInk).monospacedDigit()
+                }
+            }.font(.system(size:11,weight:.semibold)).frame(height:19)
+            if owned {
+                shopAction(equipped ? "Выбрана":hat == .none ? "Снять":"Надеть",icon:equipped ? "checkmark":"checkmark.circle",primary:!equipped) {
+                    model.perform{$0.setGooseHat(hat.rawValue)}
+                }.disabled(equipped).opacity(equipped ? 0.72:1)
+                // Preserve consistent row height while distinguishing inventory.
+                Text(hat.price==0 ? "Всегда доступна":"В твоём гардеробе").font(.system(size:10))
+                    .foregroundStyle(GoosePalette.muted).frame(height:26)
+            } else {
+                shopAction(affordable ? "Купить":"Не хватает "+String(max(0,hat.price-model.state.coinBalance)),icon:affordable ? "bag.fill":"lock",primary:true) {
+                    model.perform{$0.buyGooseHat(hat.rawValue)}
+                }.disabled(!affordable)
+                 .opacity(affordable ? 1:0.5)
+                 .help(affordable ? "Купить за \(hat.price) QuackCoin":"Не хватает \(max(0,hat.price-model.state.coinBalance)) QuackCoin")
+                shopAction(trial ? "Завершить":"Примерить",icon:trial ? "xmark":"timer",primary:false) {
+                    model.perform{app in
+                        if trial {app.cancelHatTrial()}else{app.tryGooseHat(hat.rawValue)}
+                    }
+                }
+            }
+        }.padding(9).frame(maxWidth:.infinity)
+         .background(equipped ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:12))
+         .overlay{RoundedRectangle(cornerRadius:12).strokeBorder(trial ? GoosePalette.orange:equipped ? GoosePalette.sage:GoosePalette.stroke,lineWidth:equipped || trial ? 1.5:1)}
+         .accessibilityElement(children:.contain)
+         .accessibilityLabel(hat.title)
+    }
+    private func shopAction(_ title:String,icon:String,primary:Bool,action:@escaping()->Void)->some View {
+        Button(action:action) {
+            Label(title,systemImage:icon)
+                .font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth:.infinity).frame(height:25)
+                .foregroundStyle(primary ? GoosePalette.selectionInk:GoosePalette.sage)
+                .background(primary ? GoosePalette.sage:GoosePalette.card,in:RoundedRectangle(cornerRadius:7))
+                .overlay{RoundedRectangle(cornerRadius:7).strokeBorder(primary ? Color.clear:GoosePalette.stroke,lineWidth:1)}
+        }.buttonStyle(.plain)
+    }
     private var appearance: some View {
         VStack(alignment: .leading, spacing: 13) {
             GooseSettingsCard("ОКРАС", icon: "paintpalette.fill") {
@@ -847,31 +1113,7 @@ private struct GooseLevelSlider: View {
                     .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(model.state.bodyStyle==GooseBodyStyle.rubber.rawValue ? GoosePalette.sage:GoosePalette.stroke,lineWidth:1.5)}
                 }.buttonStyle(.plain).accessibilityLabel(GooseBodyStyle.rubber.title)
             }
-            GooseSettingsCard("ШАПКИ", icon: "theatermasks.fill") {
-                Text("Гусиный гардероб").font(.system(size:15,weight:.semibold))
-                Text("Выбранная шапка следует за головой и подходит любому телосложению.")
-                    .font(.system(size:12)).foregroundStyle(GoosePalette.muted).padding(.bottom,8)
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:105),spacing:8)],spacing:8) {
-                    ForEach(GooseHat.allCases,id:\.rawValue){hat in
-                        let active=model.state.selectedHat==hat.rawValue
-                        Button {model.perform{$0.setGooseHat(hat.rawValue)}} label:{
-                            VStack(spacing:5){
-                                ZStack(alignment:.bottomTrailing){
-                                    if let url=Bundle.main.url(forResource:"Hat-\(hat.rawValue)",withExtension:"png"),let icon=NSImage(contentsOf:url){
-                                        Image(nsImage:icon).resizable().scaledToFit().frame(width:92,height:76)
-                                    }else if let icon=plumageImage(0){Image(nsImage:icon).resizable().scaledToFit().frame(width:92,height:76)}
-                                    if active{Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:17))}
-                                }
-                                Text(hat.title).font(.system(size:11,weight:active ? .semibold:.medium))
-                                    .lineLimit(2).multilineTextAlignment(.center).foregroundStyle(GoosePalette.ink)
-                                    .frame(minHeight:27,alignment:.top)
-                            }.frame(maxWidth:.infinity).padding(.vertical,8)
-                             .background(active ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
-                             .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? GoosePalette.sage:GoosePalette.stroke,lineWidth:active ? 1.5:1)}
-                        }.buttonStyle(.plain).accessibilityLabel(hat.title).accessibilityAddTraits(active ? [.isSelected]:[])
-                    }
-                }
-            }
+            wardrobe
             GooseSettingsCard("КАЧЕСТВО РЕНДЕРА", icon: "sparkles") {
                 renderSlider("Белая обводка", value:"\(model.state.gooseOutline) px", range:0...12, step:1,
                              current:model.state.gooseOutline){ value in model.perform{$0.setGooseOutline(value)} }
@@ -2842,6 +3084,30 @@ private struct GooseLevelSlider: View {
 
 // Offscreen settings QA uses only an isolated temporary preference suite.
 @MainActor enum GooseSettingsFixture {
+    static func renderShop(app:GooseApp)->Bool {
+        var rendered=0
+        let originalTheme=app.settingsTheme
+        defer{app.settingsTheme=originalTheme}
+        for theme in [1,2] {
+            app.settingsTheme=theme
+            let model=GooseSettingsModel(app);model.tab = .shop
+            let view=NSHostingView(rootView:GooseSettingsView(model:model))
+            let size=CGSize(width:1100,height:850)
+            let window=NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled],backing:.buffered,defer:false)
+            window.isReleasedWhenClosed=false
+            window.appearance=NSAppearance(named:theme==2 ? .darkAqua:.aqua)
+            window.contentView=view;view.frame=NSRect(origin:.zero,size:size)
+            view.layoutSubtreeIfNeeded();view.displayIfNeeded()
+            if let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                view.cacheDisplay(in:view.bounds,to:bitmap)
+                let name=theme==1 ? "light":"dark"
+                if let png=bitmap.representation(using:.png,properties:[:]),png.count>5000,
+                    (try? png.write(to:URL(fileURLWithPath:"/tmp/goose-shop-"+name+".png"))) != nil {rendered+=1}
+            }
+            window.close()
+        }
+        return rendered==2
+    }
     static func renderArchive(app:GooseApp)->Bool {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent("goose-archive-preview-"+UUID().uuidString)
         defer{try? FileManager.default.removeItem(at:dir)}

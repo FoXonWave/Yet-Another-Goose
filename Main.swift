@@ -205,6 +205,19 @@ final class GoosePanel: NSPanel {
     var speechVolume=1.0
     var gooseColorIndex=0
     var selectedHat:GooseHat = .none
+    lazy var coinWallet=GooseWallet(prefs:prefs)
+    var coinBalance:Int {coinWallet.balance}
+    var ownedHatIDs:[Int] {coinWallet.ownedHatIDs}
+    var trialHat:GooseHat?
+    private var trialDeadline:Double=0
+    private var trialTask:Task<Void,Never>?
+    var trialSeconds:Int {trialHat==nil ? 0:max(0,min(30,Int(ceil(trialDeadline-ProcessInfo.processInfo.systemUptime))))}
+    var coinRewardAmount=0
+    var coinRewardAt:Double=0
+    var cursorCoinAwarded=false
+    private var pendingBubbleCoinReward=false
+    private var lastCoinTick:Double?
+    private var economyRuntimeEnabled:Bool {!CommandLine.arguments.contains(where:{$0.hasPrefix("--")})}
     var gooseOutline=0
     var gooseAntialias=1
     var gooseRenderResolution=100
@@ -353,7 +366,8 @@ final class GoosePanel: NSPanel {
         if let saved=prefs.array(forKey:"contentPriorities") as? [Int],saved.count==4 {contentPriorities=saved.map{max(0,min(4,$0))}}
         else if (1...4).contains(contentPriority){contentPriorities[contentPriority-1]=3}
         gooseColorIndex=Self.migratedPlumageIndex(prefs.integer(forKey:"gooseColorIndex"),version:prefs.integer(forKey:"plumagePaletteVersion"))
-        selectedHat=GooseHat(rawValue:prefs.integer(forKey:"gooseHat")) ?? .none
+        selectedHat=coinWallet.equipped
+        if economyRuntimeEnabled {lastCoinTick=ProcessInfo.processInfo.systemUptime}
         if prefs.integer(forKey:"plumagePaletteVersion")<2 && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}){
             prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         }
@@ -712,8 +726,45 @@ final class GoosePanel: NSPanel {
         goose.setPlumage(index:gooseColorIndex)
     }
     func setGooseHat(_ index:Int){
+        guard let hat=GooseHat(rawValue:index),coinWallet.equip(hat) else{return}
+        selectedHat=coinWallet.equipped;prefs.set(selectedHat.rawValue,forKey:"gooseHat")
+        cancelHatTrial()
+    }
+    func buyGooseHat(_ index:Int){
+        guard let hat=GooseHat(rawValue:index),coinWallet.purchase(hat) else{return}
+        selectedHat=coinWallet.equipped;prefs.set(selectedHat.rawValue,forKey:"gooseHat")
+        cancelHatTrial()
+    }
+    func tryGooseHat(_ index:Int){
         guard let hat=GooseHat(rawValue:index) else{return}
-        selectedHat=hat;prefs.set(hat.rawValue,forKey:"gooseHat");goose.setHat(hat)
+        trialTask?.cancel();trialHat=hat;trialDeadline=ProcessInfo.processInfo.systemUptime+30
+        goose.setHat(hat)
+        trialTask=Task{@MainActor [weak self] in
+            try? await Task.sleep(for:.seconds(30))
+            guard !Task.isCancelled else{return}
+            self?.cancelHatTrial()
+        }
+    }
+    func cancelHatTrial(){
+        trialTask?.cancel();trialTask=nil;trialHat=nil;trialDeadline=0
+        if goose.selectedHat != selectedHat {goose.setHat(selectedHat)}
+    }
+    func expireHatTrial(at uptime:Double){if trialHat != nil && uptime>=trialDeadline {cancelHatTrial()}}
+    private func updateQuackClock(){
+        let now=ProcessInfo.processInfo.systemUptime
+        expireHatTrial(at:now)
+        guard economyRuntimeEnabled else{return}
+        if let last=lastCoinTick {coinWallet.advance(seconds:max(0,now-last))}
+        lastCoinTick=now
+    }
+    func awardQuackCoins(_ points:Int){
+        guard economyRuntimeEnabled,points==5 || points==30 else{return}
+        let earned=coinWallet.earn(points)
+        if earned>0 {coinRewardAmount=earned;coinRewardAt=Date().timeIntervalSinceReferenceDate}
+    }
+    private func deliverBubbleCoinIfVisible(){
+        guard pendingBubbleCoinReward,bubble?.isVisible==true,bubbleUntil>Date().timeIntervalSinceReferenceDate else{return}
+        pendingBubbleCoinReward=false;awardQuackCoins(5)
     }
     static func clampedOutline(_ value:Int)->Int {max(0,min(12,value))}
     static func clampedAntialias(_ value:Int)->Int {max(0,min(2,value))}
@@ -777,7 +828,7 @@ final class GoosePanel: NSPanel {
                 if e.manual && !SystemLanguageModel.default.isAvailable {
                     recordResult("AI недоступна · локальная шутка")
                     let r=randomRemark()
-                    showLocal(GooseRemark(text:"Apple Intelligence недоступна. "+r.text,meme:false,source:"AI недоступна"),duration:20)
+                    showLocal(GooseRemark(text:"Apple Intelligence недоступна. "+r.text,meme:false,source:"AI недоступна"),duration:20,rewardContent:true)
                 }else{freeBanter()}
             case .randomMeme: randomInternetMeme()
             case .trendingGIF: randomGIF()
@@ -816,12 +867,12 @@ final class GoosePanel: NSPanel {
             let index=Array(tips.indices).filter{$0 != lastSettingsTip}.randomElement() ?? 0
             lastSettingsTip=index
             let r=GooseRemark(text:tips[index],meme:false,source:"Совет по настройкам")
-            recordResult(r.source);show(r);return
+            recordResult(r.source);show(r,rewardContent:true);return
         }
         guard SystemLanguageModel.default.isAvailable else {
             let r=tip ? GooseRemark(text:"Совет гуся: сделай короткий перерыв, расправь крылья и вернись к одному конкретному делу.",meme:false,source:"Локальный совет") : randomRemark()
             recordResult(r.source)
-            show(r);return
+            show(r,rewardContent:true);return
         }
         let nonce=generation
         activeStarted=Date().timeIntervalSinceReferenceDate
@@ -837,7 +888,7 @@ final class GoosePanel: NSPanel {
             self.memeCategory="general computer use"
             let fresh=tip || r.source.contains("Apple Intelligence") ? r:self.randomRemark()
             self.recordResult(fresh.source)
-            self.show(GooseRemark(text:fresh.text,meme:false,source:fresh.source))
+            self.show(GooseRemark(text:fresh.text,meme:false,source:fresh.source),rewardContent:true)
         }
     }
     func demo(forceMeme:Bool){
@@ -852,6 +903,7 @@ final class GoosePanel: NSPanel {
         }
     }
     func check() {
+        updateQuackClock()
         let now=Date().timeIntervalSinceReferenceDate
         if activeTask != nil && now-activeStarted>45 {
             generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false
@@ -953,7 +1005,7 @@ final class GoosePanel: NSPanel {
                         self.recordResult(r.source,context:r.contextSummary)
                         let matched=GooseRemark(text:r.text,meme:forceMeme,source:r.source,contextSummary:r.contextSummary,searchTerms:r.searchTerms,category:r.category)
                         if preferGIF {self.beginDelivery(matched,category:self.memeCategory,preferGIF:true)}
-                        else {self.show(matched)}
+                        else {self.show(matched,rewardContent:true)}
                     } else {self.recordResult("Окно сменилось · результат пропущен")}
                 }
             }
@@ -962,19 +1014,20 @@ final class GoosePanel: NSPanel {
 
         }
     }
-    func show(_ r:GooseRemark,duration:Double=20) {
+    func show(_ r:GooseRemark,duration:Double=20,rewardContent:Bool=false) {
         if hidden{return}
-        if r.meme {beginDelivery(r,category:r.category,withNote:!internetMemes);return}
+        if r.meme {beginDelivery(r,category:r.category,withNote:!internetMemes,rewardContent:rewardContent);return}
         // Most actual jokes arrive as persistent native notes. Status and
         // permission messages remain immediate balloons.
         let joke=r.source.contains("Apple Intelligence") || r.source.contains("Внешний контекст") || r.source=="Свободная реплика" || r.source=="Локальная шутка"
         if joke && Double.random(in:0..<1)<0.80 && journey==nil {
-            beginDelivery(r,category:"general computer use",withNote:true);return
+            beginDelivery(r,category:"general computer use",withNote:true,rewardContent:rewardContent);return
         }
-        showLocal(r,duration:duration)
+        showLocal(r,duration:duration,rewardContent:rewardContent)
     }
-    func showLocal(_ r:GooseRemark,duration:Double=20) {
+    func showLocal(_ r:GooseRemark,duration:Double=20,rewardContent:Bool=false) {
         if hidden{return}
+        pendingBubbleCoinReward=rewardContent
         // All speech, including offline fallback memes, is an unlabeled balloon.
         speechView.text=r.text
         let size=SpeechBubbleView.sizeFor(r.text)
@@ -983,6 +1036,7 @@ final class GoosePanel: NSPanel {
         goose.carrying=false;bubble.alphaValue=0
         placeBubble()
         if layerTransition==nil{bubble.orderFrontRegardless()}
+        deliverBubbleCoinIfVisible()
         NSAnimationContext.runAnimationGroup {ctx in ctx.duration=0.17;bubble.animator().alphaValue=1}
         speak(r)
     }
@@ -1057,7 +1111,8 @@ final class GoosePanel: NSPanel {
         if isNapping && now>=sleepUntil {wakeNap()}
         let mouse=NSEvent.mouseLocation
         let previous=position
-        if now>bubbleUntil,bubble.isVisible{bubble.orderOut(nil)}
+        if now>bubbleUntil {pendingBubbleCoinReward=false;if bubble.isVisible{bubble.orderOut(nil)}}
+        deliverBubbleCoinIfVisible()
         updateHonk(now:now)
         let dialogPose:GooseChatPose = chatInProgress && layerTransition==nil && !actualUnder &&
             !isNapping && !interactionMenuVisible && dragOffset==nil && journey==nil && pull==nil &&
@@ -1308,7 +1363,7 @@ final class GoosePanel: NSPanel {
         if GooseUpdater.shared.isInstalling {GooseUpdater.shared.checkNow();return}
         pause(reason:"Выход");NSApp.terminate(nil)
     }
-    func applicationWillTerminate(_ n:Notification){contextSelectionWatch?.cancel();GooseContextProviderStore.shared.resetToLocal();GooseUpdater.shared.stop();closeInteractionMenu();closeGooseChat();animation?.invalidate();checkTimer?.invalidate();activeTask?.cancel();memeTask?.cancel();hotkey.unregister();releaseCursor();clearTracks();honkPlayer?.stop();synth.stopSpeaking(at:.immediate)}
+    func applicationWillTerminate(_ n:Notification){if economyRuntimeEnabled {updateQuackClock();coinWallet.flush()};cancelHatTrial();contextSelectionWatch?.cancel();GooseContextProviderStore.shared.resetToLocal();GooseUpdater.shared.stop();closeInteractionMenu();closeGooseChat();animation?.invalidate();checkTimer?.invalidate();activeTask?.cancel();memeTask?.cancel();hotkey.unregister();releaseCursor();clearTracks();honkPlayer?.stop();synth.stopSpeaking(at:.immediate)}
 }
 
 @main struct Entry {
@@ -1357,12 +1412,18 @@ final class GoosePanel: NSPanel {
             fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.v19-fixture")
             fixture.setSoundVolume(0.75);fixture.setHonkVolume(0.4);fixture.setSpeechVolume(0.25)
             fixture.setGooseColor(6);fixture.setSettingsTheme(2)
-            fixture.setBodyStyle(GooseBodyStyle.young.rawValue);fixture.setGooseHat(5)
+            fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
+            fixture.coinWallet.earn(GooseHat.teemo.price+92);fixture.buyGooseHat(GooseHat.teemo.rawValue)
+            let trialBefore=fixture.coinBalance
+            fixture.tryGooseHat(GooseHat.crown.rawValue)
+            let trialStarted=fixture.trialHat == .crown && fixture.goose.selectedHat == .crown && fixture.selectedHat == .teemo
+            fixture.expireHatTrial(at:ProcessInfo.processInfo.systemUptime+31)
+            let trialRestored=trialStarted && fixture.trialHat==nil && fixture.goose.selectedHat == .teemo && fixture.coinBalance==trialBefore && !fixture.coinWallet.owns(.crown)
             fixture.setGooseOutline(6);fixture.setGooseAntialias(0);fixture.setGooseRenderResolution(70)
             fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
             let saved=fixture.prefs
-            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
-            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil}
+            let controls=trialRestored && saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil} && GooseSettingsFixture.renderShop(app:fixture)
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
                 return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1
@@ -2131,6 +2192,7 @@ final class GoosePanel: NSPanel {
             let canadaNeck=Goose3DView.plumageRGB(index:4,spine:8,side:0.5),canadaCheek=Goose3DView.plumageRGB(index:4,spine:11.23,side:0.45)
             ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==7,"Canada goose black neck and white cheeks")
             ensure(GooseIdleMotion.fixtureChecks(),"five bounded idle bone animations")
+            ensure(GooseWallet.fixtureChecks(),"quackcoins, persistent ownership, idempotent purchases and passive time")
             ensure(GooseBodyStyle.tiny.tempo>1 && GooseBodyStyle.giant.tempo<1 && GooseBodyStyle.adult.tempo==1,"small and large geese have distinct animation tempos")
             ensure(GooseApp.idleRoutineInterval(level:2)==45...120 && GooseApp.idleRoutineInterval(level:0).lowerBound>GooseApp.idleRoutineInterval(level:5).lowerBound,"idle routine frequency varies with temperament")
             ensure(GooseChatDance.fixtureChecks(),"bounded stationary chat dance")

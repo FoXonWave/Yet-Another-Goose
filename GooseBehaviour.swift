@@ -69,7 +69,7 @@ extension GooseApp {
         guard !hidden,!isNapping,journey==nil,activeTask==nil else{return}
         beginDelivery(GooseRemark(text:"Смотри, что я откопал!",meme:true,source:"Случайный мем"),category:"general computer use",preferGIF:true)
     }
-    func beginDelivery(_ remark:GooseRemark,category:String,preferGIF:Bool=false,withNote:Bool=false) {
+    func beginDelivery(_ remark:GooseRemark,category:String,preferGIF:Bool=false,withNote:Bool=false,rewardContent:Bool=true) {
         guard !hidden,!isNapping,journey==nil,dragOffset==nil else{return}
         releaseCursor()
         bubble.orderOut(nil);bubbleUntil=0;goose.carrying=false
@@ -78,7 +78,7 @@ extension GooseApp {
         lastRemarkTime=now
         let frame=screenFor(position).visibleFrame
         journey=MemeJourney.make(screen:frame,position:position,goose:petSize,remark:remark,now:now)
-        journey?.note=withNote
+        journey?.note=withNote;journey?.coinEligible=rewardContent
         applyLayer(forceFront:true)
         if withNote{recordResult("Записка · "+remark.source);return}
         if !internetMemes {journey?.failed=true;recordResult("Интернет отключён");return}
@@ -236,13 +236,17 @@ extension GooseApp {
                         w.setFrameOrigin(P(max(j.screen.minX+8,min(j.screen.maxX-s.width-8,origin.x)),max(j.screen.minY+8,min(j.screen.maxY-s.height-8,origin.y))))
                         (w as? CarriedMemeWindow)?.beingCarried=false;w.ignoresMouseEvents=false;w.level = .normal;carriedWindow=nil
                         w.orderFrontRegardless()
+                        if j.coinEligible && w.isVisible {awardQuackCoins(5)}
                     }
                     speak(j.remark)
                     lastSource=(j.note ? "Записка":j.asset?.sourceName ?? "Интернет")+" · "+j.remark.source
                 }
                 journey=nil;memeTask?.cancel();memeTask=nil
                 nextMove=now+3;triggerHonk(now:now,force:false);applyLayer()
-                if !j.hasCard {showLocal(GooseRemark(text:j.remark.text,meme:true,source:internetMemes ? "Локальный мем · интернет недоступен" : "Локальный мем"),duration:15)}
+                if !j.hasCard {
+                    let genuineFallback=j.coinEligible && j.remark.source != "GIF недоступен" && j.remark.source != "Случайный мем" && !j.remark.text.isEmpty
+                    showLocal(GooseRemark(text:j.remark.text,meme:true,source:internetMemes ? "Локальный мем · интернет недоступен" : "Локальный мем"),duration:15,rewardContent:genuineFallback)
+                }
                 return true
             }
             if j.hasCard {placeCard(j)}
@@ -269,7 +273,7 @@ extension GooseApp {
     }
     @objc func releaseCursor() {
         let wasPrank=chaseAt != nil || pull != nil || manualPrank
-        chaseAt=nil;pull=nil;lastWarp=nil;pullAnchor=nil;pullBodyOrigin=nil;captureReadyAt=0;manualPrank=false;manualPrankExpires=0;chaseMoving=false
+        chaseAt=nil;pull=nil;cursorCoinAwarded=false;lastWarp=nil;pullAnchor=nil;pullBodyOrigin=nil;captureReadyAt=0;manualPrank=false;manualPrankExpires=0;chaseMoving=false
         if wasPrank {if historyPreview.first?.title==GooseAction.steal.title {recordResult("Курсор отпущен")};nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:temperament.prankInterval)}
         mouseIdleSince=Date().timeIntervalSinceReferenceDate
         if panel != nil {applyLayer(forceFront:journey != nil)}
@@ -318,6 +322,9 @@ extension GooseApp {
             // physically; skip redundant server calls if already on target.
             if hypot(mouse.x-target.x,mouse.y-target.y)>0.8 || now-plan.start>=plan.duration {
                 if !warpCursor(to:target,mouse:mouse) {prankEnabled=false;releaseCursor();lastStatus="Захват курсора недоступен в системе";return false}
+                if !cursorCoinAwarded && hypot(target.x-plan.origin.x,target.y-plan.origin.y)>1 {
+                    cursorCoinAwarded=true;awardQuackCoins(30)
+                }
             }
             lastWarp=target
             if now-plan.start>=plan.duration {goal=position;releaseCursor();return true}
@@ -345,7 +352,7 @@ extension GooseApp {
                 goose.walking=false
                 if now-captureReadyAt>0.22 {
                     let plan=PullPlan.create(at:mouse,in:screenFor(mouse).visibleFrame,time:now)
-                    pull=plan;pullBodyOrigin=position;pullAnchor=goose.beakAnchor
+                    pull=plan;cursorCoinAwarded=false;pullBodyOrigin=position;pullAnchor=goose.beakAnchor
                     forceMudUntil=now+0.18;distanceSinceTrack=0;lastWarp=mouse;chaseAt=nil;chaseMoving=false;captureReadyAt=0
                 }
             } else {captureReadyAt=0}

@@ -536,6 +536,7 @@ struct MemeJourney {
     var asset:MemeAsset?
     var failed=false
     var note=false
+    var coinEligible=true
     var hasCard:Bool {note || asset != nil}
     static func make(screen:CGRect,position:CGPoint,goose:CGSize,remark:GooseRemark,now:Double)->MemeJourney {
         let side:CGFloat = position.x+goose.width/2 < screen.midX ? -1 : 1
