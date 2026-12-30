@@ -4,6 +4,9 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+- Blend the native macOS titlebar with the selected settings theme while keeping the standard window controls.
+- Extend the illustrated interface to the right-click interaction menu with raised ribbons, enamel-style icons, the same light/dark palette, and compact-screen scaling.
+
 ## 0.23.2 — 2026-12-30
 
 - Added an optional storybook settings skin with parchment textures, ribbon section headers, botanical accents and warm light/dark palettes. Switch back to the classic UI at any time without changing other preferences. The ribbons are rounded and folded with raised surfaces; illustrated glyphs and five randomly distributed botanical ornaments add depth and variety.
