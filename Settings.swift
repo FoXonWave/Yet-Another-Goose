@@ -1190,7 +1190,7 @@ private struct GooseLevelSlider: View {
                     else {Image(systemName:icon).font(.system(size:20,weight:.semibold)).foregroundStyle(palette.sage)}
                 }.frame(width:44,height:44)
                 VStack(alignment:.leading,spacing:3) {
-                    Text(title).font(.system(size:13,weight:.semibold)).foregroundStyle(palette.ink).lineLimit(1)
+                    Text(title).font(.system(size:13,weight:.semibold)).foregroundStyle(palette.ink).lineLimit(1).minimumScaleFactor(0.82)
                     Text(detail).font(.system(size:11,weight:.medium)).foregroundStyle(palette.muted)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
@@ -1220,8 +1220,8 @@ private struct GooseLevelSlider: View {
                 GooseSeparator()
                 Text("Где меня найти").font(.system(size:13,weight:.semibold)).foregroundStyle(palette.muted)
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:180),spacing:10)],spacing:10) {
-                    resourceLink("Личный сайт",detail:"foxonwave.dev",icon:"globe",url:"https://foxonwave.dev/")
-                    resourceLink("GitHub",detail:"FoXonWave · проекты",icon:"chevron.left.forwardslash.chevron.right",url:"https://github.com/FoXonWave")
+                    resourceLink("Сайт",detail:"foxonwave.dev",icon:"globe",url:"https://foxonwave.dev/")
+                    resourceLink("GitHub",detail:"FoXonWave",icon:"chevron.left.forwardslash.chevron.right",url:"https://github.com/FoXonWave")
                     resourceLink("Telegram",detail:"@foxonwave",icon:"paperplane.fill",url:"https://t.me/foxonwave")
                     resourceLink("X",detail:"@foxonwave",icon:"at",url:"https://x.com/foxonwave")
                 }
@@ -1232,7 +1232,7 @@ private struct GooseLevelSlider: View {
                 Text("Спасибо, что поселили гуся на своём Mac! Если он поднимает вам настроение, вы можете поддержать разработку или предложить идею на GitHub.")
                     .font(.system(size:13)).foregroundStyle(palette.ink)
                     .fixedSize(horizontal:false,vertical:true)
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:200),spacing:10)],spacing:10) {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:260),spacing:10)],spacing:10) {
                     resourceLink("Поддержать проект",detail:"foxonwave.dev",icon:"heart.fill",url:"https://foxonwave.dev/#support",primary:true)
                     resourceLink("Предложить идею",detail:"GitHub Issues",icon:"lightbulb.fill",url:"https://github.com/FoXonWave/Yet-Another-Goose/issues")
                 }
