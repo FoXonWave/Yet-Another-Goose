@@ -4,6 +4,18 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.21.1 — 2026-12-30
+
+### Fixed
+- Corrected vertical orientation of the live Metal overlay at non-native render scales and when a sticker outline is enabled.
+- Skipped updates are no longer offered again, including on a manual check.
+
+### Changed
+- Render resolution now ranges from 50% to 150%, including supersampling.
+- Quiet hourly background release checks and the current version displayed in the Settings sidebar.
+- The rigid rubber duck floats with gentle rocking and a fading directional water wake instead of a walking animation.
+- Autonomous successful cursor theft earns 15 QuackCoins; delivered content earns five. Explicitly commanded antics earn one third, with fractional remainders saved locally.
+
 ## 0.21.0 — 2026-12-30
 
 ### Added
