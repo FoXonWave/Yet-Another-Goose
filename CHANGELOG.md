@@ -7,6 +7,7 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 ### Added
 - A seventh plumage option inspired by the Mandarin duck, with curved, layered feathers, detailed plumage and a shorter neck.
 - A configurable white, rounded sticker-style outline around the goose (0–12 px).
+- Twenty 3D wearable hats and accessories, plus a no-hat option; move with the head and fit all body styles.
 - Five named size and body proportion presets, from a tiny duckling to a plump goose, with size-specific animation tempo, plus a separate rigid rubber duck.
 - Continue saved chats directly from the conversation history in Settings, with a shared, consent-aware provider flow.
 - Adjustable rendering antialiasing and percentage-based render resolution.
@@ -17,6 +18,8 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 ### Changed
 - Ambient thinking is animation-only; textual progress appears in chat.
 - Idle animations happen more often and include a short post-nap wake-up routine.
+- Reworked breakdance into a full backspin with a foot push and two rotations.
+- Moved the local conversation-history note out of the composer.
 - The README now focuses on installation, features, controls and privacy in English.
 - Release documentation and the changelog are maintained in English.
 - The author's name uses its Latin spelling, Vlad Gorokhov.
