@@ -204,6 +204,7 @@ final class GoosePanel: NSPanel {
     var honkVolume=1.0
     var speechVolume=1.0
     var gooseColorIndex=0
+    var selectedHat:GooseHat = .none
     var gooseOutline=0
     var gooseAntialias=1
     var gooseRenderResolution=100
@@ -352,6 +353,7 @@ final class GoosePanel: NSPanel {
         if let saved=prefs.array(forKey:"contentPriorities") as? [Int],saved.count==4 {contentPriorities=saved.map{max(0,min(4,$0))}}
         else if (1...4).contains(contentPriority){contentPriorities[contentPriority-1]=3}
         gooseColorIndex=Self.migratedPlumageIndex(prefs.integer(forKey:"gooseColorIndex"),version:prefs.integer(forKey:"plumagePaletteVersion"))
+        selectedHat=GooseHat(rawValue:prefs.integer(forKey:"gooseHat")) ?? .none
         if prefs.integer(forKey:"plumagePaletteVersion")<2 && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}){
             prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         }
@@ -398,6 +400,7 @@ final class GoosePanel: NSPanel {
         setupWindows()
         goose.setPlumage(index:gooseColorIndex)
         goose.setBodyStyle(bodyStyle)
+        goose.setHat(selectedHat)
         applyGooseRendering()
         contextSelectionWatch=GooseContextProviderStore.shared.$selectedID.dropFirst().removeDuplicates().sink { [weak self] _ in
             self?.cancelContextProviderAction()
@@ -707,6 +710,10 @@ final class GoosePanel: NSPanel {
     func setGooseColor(_ index:Int){
         gooseColorIndex=max(0,min(Goose3DView.plumageNames.count-1,index));prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         goose.setPlumage(index:gooseColorIndex)
+    }
+    func setGooseHat(_ index:Int){
+        guard let hat=GooseHat(rawValue:index) else{return}
+        selectedHat=hat;prefs.set(hat.rawValue,forKey:"gooseHat");goose.setHat(hat)
     }
     static func clampedOutline(_ value:Int)->Int {max(0,min(12,value))}
     static func clampedAntialias(_ value:Int)->Int {max(0,min(2,value))}
@@ -1350,12 +1357,12 @@ final class GoosePanel: NSPanel {
             fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.v19-fixture")
             fixture.setSoundVolume(0.75);fixture.setHonkVolume(0.4);fixture.setSpeechVolume(0.25)
             fixture.setGooseColor(6);fixture.setSettingsTheme(2)
-            fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
+            fixture.setBodyStyle(GooseBodyStyle.young.rawValue);fixture.setGooseHat(5)
             fixture.setGooseOutline(6);fixture.setGooseAntialias(0);fixture.setGooseRenderResolution(70)
             fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
             let saved=fixture.prefs
-            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
-            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil}
+            let controls=saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil}
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
                 return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1

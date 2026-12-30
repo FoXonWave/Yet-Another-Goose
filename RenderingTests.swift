@@ -2,7 +2,7 @@ import AppKit
 import Metal
 
 /// Native scene-only fixture: no window or desktop capture, no saved user settings.
-/// Compile with Goose3D.swift and run on a Mac with a Metal GPU.
+/// Compile with GooseHats.swift and Goose3D.swift and run on a Mac with a Metal GPU.
 @main struct RenderingTests {
     @MainActor static func main() {
         _ = NSApplication.shared
@@ -58,6 +58,25 @@ import Metal
         goose.walking=true;goose.phase=2;goose.syncPose()
         check(goose.plantedFeet.allSatisfy{!$0} && goose.footHeadings.isEmpty,"Rubber duck must never stamp footprints")
         goose.setBodyStyle(.adult);check(goose.hasFeet && goose.footAnchors.count==2,"Restoring goose returns articulated feet")
+        check(GooseIdleMotion.fixtureChecks(),"Backspin timeline must finish two rotations and push while inverted")
+        goose.walking=false;goose.phase=0;goose.lookHeading=nil;goose.idleRoutine=0;goose.idleRoutineProgress=0.5
+        goose.syncPose()
+        check(goose.uprightVectorY < -0.99 && goose.plantedFeet.allSatisfy{!$0},"Backspin rotates the complete rig onto the back")
+        goose.idleRoutineProgress=1;goose.syncPose();goose.idleRoutine=nil
+        check(goose.uprightVectorY > 0.99,"Backspin recovers upright")
+        check(GooseHat.allCases.count==21 && GooseHat.make(.none)==nil,"Twenty accessories and no-hat default")
+        for hat in GooseHat.allCases {
+            goose.setHat(hat)
+            check(goose.hatMountValid && goose.hasHat == (hat != .none),"Hat mount/removal: \(hat.title)")
+            check(goose.renderingFixture(outline:3,antialias:2,resolution:70) != nil,"Hat render: \(hat.title)")
+        }
+        goose.setHat(.teemo)
+        for style in GooseBodyStyle.allCases {
+            goose.setBodyStyle(style)
+            check(goose.hatMountValid && goose.hasHat,"Accessory follows each size and the rigid duck")
+            check(goose.renderingFixture(outline:12,antialias:2,resolution:70) != nil,"Accessory render on body style: \(style.title)")
+        }
+        goose.setHat(.none);check(!goose.hasHat && goose.hatMountValid,"Removing hat leaves no model node")
         print("RENDERING_TESTS_OK: \(checked) checks")
     }
 }

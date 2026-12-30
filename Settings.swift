@@ -19,6 +19,7 @@ import Combine
     var gooseAntialias: Int
     var gooseRenderResolution: Int
     var gooseColorIndex: Int
+    var selectedHat: Int
     var settingsTheme: Int
     var sarcasmLevel: Int
     var activityLevel: Int
@@ -61,7 +62,7 @@ import Combine
         mud = app.mudEnabled; honk = app.honkEnabled; voice = app.sound; soundVolume = app.soundVolume
         honkVolume = app.honkVolume; speechVolume = app.speechVolume
         gooseOutline=app.gooseOutline;gooseAntialias=app.gooseAntialias;gooseRenderResolution=app.gooseRenderResolution
-        gooseColorIndex = app.gooseColorIndex; settingsTheme = app.settingsTheme
+        gooseColorIndex = app.gooseColorIndex; selectedHat=app.selectedHat.rawValue; settingsTheme = app.settingsTheme
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
         activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode; contentPriorities = app.contentPriorities
         automaticMemes = app.autoMemesEnabled; automaticGIF = app.autoGIFEnabled; automaticAdvice = app.autoAdviceEnabled; internet = app.internetMemes
@@ -845,6 +846,31 @@ private struct GooseLevelSlider: View {
                     .background(model.state.bodyStyle==GooseBodyStyle.rubber.rawValue ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
                     .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(model.state.bodyStyle==GooseBodyStyle.rubber.rawValue ? GoosePalette.sage:GoosePalette.stroke,lineWidth:1.5)}
                 }.buttonStyle(.plain).accessibilityLabel(GooseBodyStyle.rubber.title)
+            }
+            GooseSettingsCard("ШАПКИ", icon: "theatermasks.fill") {
+                Text("Гусиный гардероб").font(.system(size:15,weight:.semibold))
+                Text("Выбранная шапка следует за головой и подходит любому телосложению.")
+                    .font(.system(size:12)).foregroundStyle(GoosePalette.muted).padding(.bottom,8)
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:105),spacing:8)],spacing:8) {
+                    ForEach(GooseHat.allCases,id:\.rawValue){hat in
+                        let active=model.state.selectedHat==hat.rawValue
+                        Button {model.perform{$0.setGooseHat(hat.rawValue)}} label:{
+                            VStack(spacing:5){
+                                ZStack(alignment:.bottomTrailing){
+                                    if let url=Bundle.main.url(forResource:"Hat-\(hat.rawValue)",withExtension:"png"),let icon=NSImage(contentsOf:url){
+                                        Image(nsImage:icon).resizable().scaledToFit().frame(width:92,height:76)
+                                    }else if let icon=plumageImage(0){Image(nsImage:icon).resizable().scaledToFit().frame(width:92,height:76)}
+                                    if active{Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:17))}
+                                }
+                                Text(hat.title).font(.system(size:11,weight:active ? .semibold:.medium))
+                                    .lineLimit(2).multilineTextAlignment(.center).foregroundStyle(GoosePalette.ink)
+                                    .frame(minHeight:27,alignment:.top)
+                            }.frame(maxWidth:.infinity).padding(.vertical,8)
+                             .background(active ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
+                             .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? GoosePalette.sage:GoosePalette.stroke,lineWidth:active ? 1.5:1)}
+                        }.buttonStyle(.plain).accessibilityLabel(hat.title).accessibilityAddTraits(active ? [.isSelected]:[])
+                    }
+                }
             }
             GooseSettingsCard("КАЧЕСТВО РЕНДЕРА", icon: "sparkles") {
                 renderSlider("Белая обводка", value:"\(model.state.gooseOutline) px", range:0...12, step:1,

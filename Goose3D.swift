@@ -395,6 +395,30 @@ final class Goose3DView: NSView {
     private var mandarinFeatures:[SCNNode]=[]
     private var currentPlumage=0
     private(set) var bodyStyle:GooseBodyStyle = .adult
+    private(set) var selectedHat:GooseHat = .none
+    private var hatNode:SCNNode?
+    func setHat(_ hat:GooseHat){
+        selectedHat=hat;hatNode?.removeFromParentNode();hatNode=GooseHat.make(hat)
+        attachHat();renderFrame()
+    }
+    private func attachHat(){
+        guard let hatNode else{return}
+        let parent=bodyStyle.isRubber ? rubberRoot:headRig
+        if hatNode.parent !== parent {hatNode.removeFromParentNode();parent.addChildNode(hatNode)}
+        if bodyStyle.isRubber {
+            hatNode.simdPosition=SIMD3(0.78,1.66,0);hatNode.simdScale=SIMD3(repeating:1.45)
+        }else{
+            // The actual articulated head bone already compensates for the
+            // different juvenile/adult head proportions and the Mandarin crest.
+            hatNode.simdPosition=SIMD3(0.02,currentPlumage==6 ? 0.20:0.16,0);hatNode.simdScale=SIMD3(repeating:1)
+        }
+    }
+    var hasHat:Bool {hatNode != nil}
+    var hatMountValid:Bool {
+        if selectedHat == .none {return hatNode==nil}
+        return hatNode?.parent === (bodyStyle.isRubber ? rubberRoot:headRig)
+    }
+    var uprightVectorY:Float {yawRoot.simdOrientation.act(SIMD3<Float>(0,1,0)).y}
     private let rubberRoot=SCNNode()
     var hasFeet:Bool {!bodyStyle.isRubber}
     func setBodyStyle(_ style:GooseBodyStyle){
@@ -402,7 +426,7 @@ final class Goose3DView: NSView {
         for leg in legs {leg.thigh.isHidden=style.isRubber}
         // Reset the rigid duck's gait immediately and preserve normal skin.
         if style.isRubber {planted=[false,false];trackingHead=false}
-        syncPose()
+        attachHat();syncPose()
     }
     func setPlumage(index:Int) {
         let i=max(0,min(Self.plumageColors.count-1,index))
@@ -419,7 +443,7 @@ final class Goose3DView: NSView {
         eyeMaterial?.diffuse.contents=Self.color(i==5 ? 0xffffff : 0x171b1c)
         nostrilMaterial?.diffuse.contents=Self.color(i==3 ? 0xa78423 : i==4 ? 0x161719 : 0xd36b16)
         for node in mandarinFeatures {node.isHidden=i != 6}
-        syncPose()
+        attachHat();syncPose()
     }
     /// Open bill and stretch the neck, driven by the caller in 0...1.
     var honk: CGFloat = 0
