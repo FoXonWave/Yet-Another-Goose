@@ -143,6 +143,51 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
     }
 }
 
+/// The wardrobe keeps its existing catalogue order as the default. Unknown
+/// dates (including the built-in Santa gift) stay below dated hats in either
+/// chronological direction, rather than pretending they were acquired today.
+enum GooseWardrobeSort:Int,CaseIterable,Identifiable {
+    case catalogue,dateAscending,dateDescending,rarityAscending,rarityDescending
+    var id:Int {rawValue}
+    var title:String {
+        ["По умолчанию","Дата получения: сначала старые","Дата получения: сначала новые","Редкость: от обычных","Редкость: от легендарных"][rawValue]
+    }
+    func sorted(_ hats:[GooseHat],dates:[Int:Date])->[GooseHat] {
+        hats.sorted {a,b in
+            if a == .none || b == .none {return a == .none && b != .none}
+            switch self {
+            case .catalogue:break
+            case .dateAscending,.dateDescending:
+                let left=dates[a.rawValue],right=dates[b.rawValue]
+                if let left,let right,left != right {return self == .dateAscending ? left<right:left>right}
+                // Unknown dates have no meaningful chronological position.
+                if (left == nil) != (right == nil) {return left != nil}
+            case .rarityAscending,.rarityDescending:
+                if a.rarity != b.rarity {return self == .rarityAscending ? a.rarity.rawValue<b.rarity.rawValue:a.rarity.rawValue>b.rarity.rawValue}
+            }
+            return a.rawValue<b.rawValue
+        }
+    }
+    static func fixtureChecks()->Bool {
+        let first=Date(timeIntervalSince1970:1_800_000_000),second=first.addingTimeInterval(86400)
+        let hats:[GooseHat]=[.santa,.beret,.devil,.none,.teemo,.crown]
+        let dates=[GooseHat.teemo.rawValue:first,GooseHat.crown.rawValue:second,GooseHat.devil.rawValue:first]
+        let expectedOld:[GooseHat]=[.none,.devil,.teemo,.crown,.santa,.beret]
+        let expectedNew:[GooseHat]=[.none,.crown,.devil,.teemo,.santa,.beret]
+        guard dateAscending.sorted(hats,dates:dates)==expectedOld,
+              dateDescending.sorted(hats,dates:dates)==expectedNew,
+              dateAscending.sorted(Array(hats.reversed()),dates:dates)==expectedOld,
+              dateDescending.sorted(Array(hats.reversed()),dates:dates)==expectedNew else{return false}
+        for mode in [rarityAscending,rarityDescending] {
+            let sorted=mode.sorted(hats,dates:dates)
+            guard sorted.first == GooseHat.none, Set(sorted)==Set(hats),
+                zip(sorted.dropFirst(),sorted.dropFirst(2)).allSatisfy({mode == .rarityAscending ? $0.rarity.rawValue<=$1.rarity.rawValue:$0.rarity.rawValue>=$1.rarity.rawValue}),
+                sorted==mode.sorted(Array(hats.reversed()),dates:dates) else{return false}
+        }
+        return true
+    }
+}
+
 /// One Codable snapshot keeps ownership, equipped hat, and balance together,
 /// so a purchase cannot be separated from its debit across app updates.
 @MainActor final class GooseWallet {
@@ -156,6 +201,8 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
         var rewardThirds:Int?=nil
         var lastGachaHat:Int?=nil
         var lastCapReminder:Double?=nil
+        // Missing in earlier snapshots. Do not assign guessed dates to old hats.
+        var acquisitionDates:[Int:Date]?=nil
     }
     static let key="gooseQuackCoinWalletV1"
     private let prefs:UserDefaults
@@ -181,6 +228,11 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
             if clean.balance>=Self.balanceLimit {clean.remainder=0;clean.rewardThirds=0}
             if let reminder=clean.lastCapReminder,!reminder.isFinite {clean.lastCapReminder=nil}
             if let id=clean.lastGachaHat,!clean.owned.contains(id) {clean.lastGachaHat=nil}
+            if let dates=clean.acquisitionDates {
+                clean.acquisitionDates=dates.filter {id,date in
+                    clean.owned.contains(id) && (GooseHat(rawValue:id)?.price ?? 0)>0 && date.timeIntervalSinceReferenceDate.isFinite
+                }
+            }
             state=clean
         } else {
             // Earlier development versions stored an outfit but no purchases.
@@ -196,6 +248,7 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
     var balance:Int {state.balance}
     var isAtCap:Bool {state.balance>=Self.balanceLimit}
     var ownedHatIDs:[Int] {state.owned}
+    var hatAcquisitionDates:[Int:Date] {state.acquisitionDates ?? [:]}
     var lastGachaHat:GooseHat? {state.lastGachaHat.flatMap{GooseHat(rawValue:$0)}}
     var equipped:GooseHat {GooseHat(rawValue:state.equipped) ?? .none}
     var remainderSeconds:Double {state.remainder}
@@ -246,18 +299,26 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
         guard owns(hat) else{return false}
         state.equipped=hat.rawValue;flush();return true
     }
-    @discardableResult func purchase(_ hat:GooseHat)->Bool {
+    @discardableResult func purchase(_ hat:GooseHat,now:Date=Date())->Bool {
         if owns(hat){return equip(hat)}
         guard hat.price>0,balance>=hat.price else{return false}
         state.balance-=hat.price;spentCoins();state.owned.append(hat.rawValue);state.owned.sort()
+        recordAcquisition(hat,now:now)
         state.equipped=hat.rawValue;flush();return true
+    }
+    private func recordAcquisition(_ hat:GooseHat,now:Date) {
+        guard hat.price>0,now.timeIntervalSinceReferenceDate.isFinite else{return}
+        if state.acquisitionDates == nil {state.acquisitionDates=[:]}
+        // Equip / repeat purchases should never overwrite the original timestamp.
+        if state.acquisitionDates?[hat.rawValue] == nil {state.acquisitionDates?[hat.rawValue]=now}
     }
 
     /// One atomic wallet transaction: the reward is saved with its debit
     /// before any animation starts, so a closed window cannot lose a prize.
-    func spin(rarityRoll:Double=Double.random(in:0..<1),hatRoll:Double=Double.random(in:0..<1))->GooseGachaReceipt? {
+    func spin(rarityRoll:Double=Double.random(in:0..<1),hatRoll:Double=Double.random(in:0..<1),now:Date=Date())->GooseGachaReceipt? {
         guard state.balance>=GooseGacha.cost,let hat=GooseGacha.pick(owned:state.owned,rarityRoll:rarityRoll,hatRoll:hatRoll) else{return nil}
         state.balance-=GooseGacha.cost;spentCoins();state.owned.append(hat.rawValue);state.owned.sort();state.lastGachaHat=hat.rawValue
+        recordAcquisition(hat,now:now)
         flush()
         return GooseGachaReceipt(hat:hat,balance:state.balance,owned:state.owned)
     }
@@ -266,15 +327,17 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
         guard let prefs=UserDefaults(suiteName:name) else{return false}
         defer{prefs.removePersistentDomain(forName:name)}
         let w=GooseWallet(prefs:prefs)
-        guard w.balance==Self.initialBalance,GooseGacha.candidates(owned:w.ownedHatIDs).count==GooseHat.allCases.count-2 else{return false}
+        let acquisition=Date(timeIntervalSince1970:1_800_000_000)
+        guard w.hatAcquisitionDates.isEmpty,w.balance==Self.initialBalance,GooseGacha.candidates(owned:w.ownedHatIDs).count==GooseHat.allCases.count-2 else{return false}
         let odds=GooseGacha.odds(owned:w.ownedHatIDs)
         guard abs(odds.reduce(0,+)-1)<0.000001,odds==[0.48,0.28,0.16,0.07,0.01] else{return false}
         let remainder=Self.initialBalance-GooseGacha.cost*3
-        guard let first=w.spin(rarityRoll:0,hatRoll:0),first.hat.rarity == .common,first.balance==GooseGacha.cost*2+remainder,w.owns(first.hat),
-              let second=w.spin(rarityRoll:0.999,hatRoll:0.999),second.hat.rarity == .legendary,second.balance==GooseGacha.cost+remainder,
-              let third=w.spin(rarityRoll:0,hatRoll:0),third.hat != first.hat,third.balance==remainder,w.spin()==nil else{return false}
+        guard let first=w.spin(rarityRoll:0,hatRoll:0,now:acquisition),first.hat.rarity == .common,first.balance==GooseGacha.cost*2+remainder,w.owns(first.hat),
+              let second=w.spin(rarityRoll:0.999,hatRoll:0.999,now:acquisition.addingTimeInterval(42)),second.hat.rarity == .legendary,second.balance==GooseGacha.cost+remainder,
+              let third=w.spin(rarityRoll:0,hatRoll:0,now:acquisition.addingTimeInterval(60)),third.hat != first.hat,third.balance==remainder,w.spin()==nil else{return false}
         let restored=GooseWallet(prefs:prefs)
-        guard restored.balance==remainder,restored.owns(first.hat),restored.owns(second.hat),restored.owns(third.hat),restored.lastGachaHat==third.hat,restored.equipped == .none else{return false}
+        guard restored.balance==remainder,restored.owns(first.hat),restored.owns(second.hat),restored.owns(third.hat),restored.lastGachaHat==third.hat,restored.equipped == .none,
+              restored.hatAcquisitionDates == [first.hat.rawValue:acquisition,second.hat.rawValue:acquisition.addingTimeInterval(42),third.hat.rawValue:acquisition.addingTimeInterval(60)] else{return false}
         let allExceptCrown=GooseHat.allCases.filter{$0 != .crown}.map{$0.rawValue}
         guard GooseGacha.odds(owned:allExceptCrown)==[0,0,0,0,1],GooseGacha.pick(owned:allExceptCrown,rarityRoll:0,hatRoll:0) == .crown else{return false}
         return GooseGacha.pick(owned:GooseHat.allCases.map{$0.rawValue},rarityRoll:0,hatRoll:0)==nil
@@ -286,17 +349,18 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
         guard let prefs=UserDefaults(suiteName:name) else{return false}
         defer{prefs.removePersistentDomain(forName:name)}
         let wallet=GooseWallet(prefs:prefs)
-        guard GooseHat.allCases.count==55,GooseHat.allCases.filter{$0.price==0}==[.none,.santa],
+        let boughtAt=Date(timeIntervalSince1970:1_800_000_000)
+        guard GooseWardrobeSort.fixtureChecks(),wallet.hatAcquisitionDates.isEmpty,GooseHat.allCases.count==55,GooseHat.allCases.filter{$0.price==0}==[.none,.santa],
               GooseHat.allCases.filter{$0.price>0}.allSatisfy{(23...6666).contains($0.price)},GooseHat.crown.price==6666,GooseHat.devil.price==45,GooseHat.teemo.price==270,
               wallet.balance==Self.initialBalance,wallet.equipped == .none,wallet.owns(.santa),!wallet.owns(.teemo),
               !wallet.purchase(.teemo),!wallet.equip(.teemo) else{return false}
         guard wallet.advance(seconds:299.5)==0,wallet.advance(seconds:0.5)==1,wallet.balance==251,
               wallet.advance(seconds:750)==2,wallet.remainderSeconds==150,wallet.earn(30)==30,wallet.earn(5)==5,wallet.balance==288 else{return false}
-        guard wallet.purchase(.beret),wallet.balance==288-GooseHat.beret.price,wallet.owns(.beret),wallet.equipped == .beret,
-              wallet.purchase(.beret),wallet.balance==288-GooseHat.beret.price else{return false}
+        guard wallet.purchase(.beret,now:boughtAt),wallet.balance==288-GooseHat.beret.price,wallet.owns(.beret),wallet.equipped == .beret,
+              wallet.purchase(.beret,now:boughtAt.addingTimeInterval(3600)),wallet.balance==288-GooseHat.beret.price,wallet.hatAcquisitionDates == [GooseHat.beret.rawValue:boughtAt] else{return false}
         wallet.flush()
         let restored=GooseWallet(prefs:prefs)
-        guard restored.balance==wallet.balance,restored.ownedHatIDs==wallet.ownedHatIDs,restored.equipped == .beret,
+        guard restored.balance==wallet.balance,restored.ownedHatIDs==wallet.ownedHatIDs,restored.equipped == .beret,restored.hatAcquisitionDates == wallet.hatAcquisitionDates,
               restored.advance(seconds:150)==1,restored.remainderSeconds==0,restored.equip(.santa),restored.earn(-2)==0,
               !restored.purchase(.crown) else{return false}
         let final=GooseWallet(prefs:prefs)
@@ -321,10 +385,10 @@ enum GooseHatSort:Int,CaseIterable,Identifiable {
         let empty=GooseWallet(prefs:prefs)
         guard empty.balance==0,empty.owns(.crown),empty.advance(seconds:300)==1 else{return false}
         // A pre-update wallet above the new limit is preserved, but cannot earn more.
-        var existing=Snapshot();existing.balance=7000
+        var existing=Snapshot();existing.balance=7000;existing.owned.append(GooseHat.chef.rawValue);existing.equipped=GooseHat.chef.rawValue
         guard let data=try? JSONEncoder().encode(existing) else{return false}
         prefs.set(data,forKey:Self.key)
         let grandfathered=GooseWallet(prefs:prefs)
-        return grandfathered.balance==7000 && grandfathered.earn(10)==0 && grandfathered.advance(seconds:900)==0 && grandfathered.purchase(.crown) && grandfathered.balance==334
+        return grandfathered.balance==7000 && grandfathered.equipped == .chef && grandfathered.owns(.chef) && grandfathered.hatAcquisitionDates.isEmpty && grandfathered.purchase(.chef,now:boughtAt) && grandfathered.hatAcquisitionDates.isEmpty && grandfathered.earn(10)==0 && grandfathered.advance(seconds:900)==0 && grandfathered.purchase(.crown,now:boughtAt) && grandfathered.balance==334 && grandfathered.hatAcquisitionDates == [GooseHat.crown.rawValue:boughtAt]
     }
 }
