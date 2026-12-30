@@ -4,6 +4,12 @@ Notable changes to Yet Another Goose. Upcoming changes are listed under **Unrele
 
 ## Unreleased
 
+## 0.23.1 — 2026-12-30
+
+- Give the sage a longer, sculpted Old Master beard with swept moustaches.
+- Add ten independent rubber-duck sizes, retaining the selected size when switching species.
+- Align the hat-shop sorting label with its picker and add an optional standalone 3D hat preview for every accessory.
+
 ## 0.23.0 — 2026-12-30
 
 - Add a five-step first-run setup wizard with naming, optional features, graphics presets, appearance, and behavior. Resume the saved wizard after macOS screen-recording permission requires a restart.
