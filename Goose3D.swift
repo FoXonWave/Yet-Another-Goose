@@ -1216,7 +1216,7 @@ final class Goose3DView: NSView {
     /// Continuous rounded tube whose local X/Y/Z samples express a true
     /// three-dimensional silhouette. Neighbouring rings share normals.
     private static func loft(_ points: [SIMD3<Float>], radii: [SIMD2<Float>],
-                             sides: Int = 28, material: SCNMaterial, skinUV:Bool=false,rubberUV:Bool=false) -> SCNGeometry {
+                             sides: Int = 28, material: SCNMaterial, skinUV:Bool=false,rubberUV:Bool=false,sealEnds:Bool=false) -> SCNGeometry {
         precondition(points.count == radii.count && points.count > 1)
         var vertices = [SCNVector3]()
         var normals = [SCNVector3]()
@@ -1263,7 +1263,30 @@ final class Goose3DView: NSView {
                 indices.append(contentsOf: [a, b, c, b, d, c])
             }
         }
-        // Endcaps are hidden inside the body/head or rounded to fine tips.
+        if sealEnds {
+            // Fine tip radii are deliberately nonzero for stable normals,
+            // so the ends still need geometry. Cap both rings with correctly
+            // wound radial triangles (tail points opposite the spine).
+            // Reuse the boundary vertices and their normals/UVs, then append
+            // one axial-normal vertex per cap for the softly rounded tip.
+            for j in [0,points.count-1] {
+                let leading=j==0
+                let tangent=simd_normalize(leading ? points[1]-points[0]:points[j]-points[j-1])
+                let outward=leading ? -tangent:tangent
+                let p=points[j],center=Int32(vertices.count)
+                vertices.append(SCNVector3(CGFloat(p.x),CGFloat(p.y),CGFloat(p.z)))
+                normals.append(SCNVector3(CGFloat(outward.x),CGFloat(outward.y),CGFloat(outward.z)))
+                if rubberUV {uv.append(CGPoint(x:leading ? 0:1,y:0.5))}
+                else if skinUV {uv.append(CGPoint(x:0.5,y:leading ? 0:1))}
+                // For the rubber UV seam the duplicated endpoint has
+                // distinct U/V coordinates but the same spatial position.
+                for k in 0..<sides {
+                    let a=Int32(j*ringSize+k)
+                    let b=Int32(j*ringSize+(rubberUV ? k+1:(k+1)%sides))
+                    indices.append(contentsOf:leading ? [center,b,a]:[center,a,b])
+                }
+            }
+        }
         let n = SCNGeometrySource(normals: normals)
         var sources=[SCNGeometrySource(vertices:vertices),n]
         if skinUV || rubberUV{sources.append(SCNGeometrySource(textureCoordinates:uv))}
@@ -1308,7 +1331,7 @@ final class Goose3DView: NSView {
 
     /// Cubic Catmull-Rom interpolation of the sculpted neck and tapered radii.
     private static func smoothLoft(_ control: [SIMD3<Float>], radii: [SIMD2<Float>],
-                                   material: SCNMaterial, subdivisions: Int = 7, rubberUV:Bool=false) -> SCNGeometry {
+                                   material: SCNMaterial, subdivisions: Int = 7, rubberUV:Bool=false,sealEnds:Bool=false) -> SCNGeometry {
         var centerline = [SIMD3<Float>]()
         var smoothR = [SIMD2<Float>]()
         for i in 0..<(control.count - 1) {
@@ -1331,11 +1354,11 @@ final class Goose3DView: NSView {
         }
         centerline.append(control.last!)
         smoothR.append(radii.last!)
-        return loft(centerline, radii: smoothR, material: material,rubberUV:rubberUV)
+        return loft(centerline, radii: smoothR, material: material,rubberUV:rubberUV,sealEnds:sealEnds)
     }
 
     /// Single continuous sculpted mesh. The body, tail, neck and head are
-    /// one surface and use three actual SceneKit skinning bones. The
+    /// one closed surface with actual SceneKit skinning bones. The
     /// broad pear-shaped rump narrows naturally through the S-neck.
     private func makeContinuousBody(material: SCNMaterial) {
         let control: [SIMD3<Float>] = [
@@ -1385,7 +1408,7 @@ final class Goose3DView: NSView {
         points.append(control.last!)
         radii.append(sections.last!)
         spineSample.append(Float(control.count-1))
-        let geometry = Self.loft(points, radii:radii, sides:sides, material:material,skinUV:true)
+        let geometry = Self.loft(points, radii:radii, sides:sides, material:material,skinUV:true,sealEnds:true)
 
         // The body-motion root stays orthonormal. Body shape belongs to
         // BodySkinBone, each neck segment is an independent weighted bone,
@@ -1413,9 +1436,13 @@ final class Goose3DView: NSView {
                 indices.append(contentsOf:[UInt16(lo),UInt16(lo+1),0,0])
             }
         }
+        // The two appended cap centres must deform with the same bones
+        // as their rings: torso at the tail, rigid head at the bill end.
+        weights.append(contentsOf:[1,0,0,0,1,0,0,0])
+        indices.append(contentsOf:[0,0,0,0,UInt16(knots.count-1),0,0,0])
         let weightData=weights.withUnsafeBufferPointer { Data(buffer:$0) }
         let indexData=indices.withUnsafeBufferPointer { Data(buffer:$0) }
-        let count=points.count*sides
+        let count=points.count*sides+2
         let weightSource=SCNGeometrySource(data:weightData,semantic:.boneWeights,
             vectorCount:count,usesFloatComponents:true,componentsPerVector:4,
             bytesPerComponent:MemoryLayout<Float>.size,dataOffset:0,dataStride:4*MemoryLayout<Float>.size)
@@ -1450,7 +1477,7 @@ final class Goose3DView: NSView {
         let gleam=Self.material("Painted eye highlight",0xffffff);gleam.lightingModel = .constant
         let points:[SIMD3<Float>]=[SIMD3(-1.06,0.83,0),SIMD3(-0.84,0.65,0),SIMD3(-0.48,0.52,0),SIMD3(-0.05,0.52,0),SIMD3(0.35,0.62,0),SIMD3(0.55,0.88,0),SIMD3(0.56,1.18,0),SIMD3(0.68,1.43,0),SIMD3(0.88,1.44,0),SIMD3(1.08,1.39,0),SIMD3(1.18,1.32,0)]
         let radii:[SIMD2<Float>]=[SIMD2(0.01,0.025),SIMD2(0.21,0.27),SIMD2(0.40,0.48),SIMD2(0.43,0.56),SIMD2(0.39,0.49),SIMD2(0.28,0.30),SIMD2(0.25,0.26),SIMD2(0.26,0.28),SIMD2(0.26,0.27),SIMD2(0.15,0.16),SIMD2(0.006,0.018)]
-        let shell=SCNNode(geometry:Self.smoothLoft(points,radii:radii,material:yellow,subdivisions:7,rubberUV:true))
+        let shell=SCNNode(geometry:Self.smoothLoft(points,radii:radii,material:yellow,subdivisions:7,rubberUV:true,sealEnds:true))
         shell.name="Rigid rubber shell";rubberRoot.addChildNode(shell)
         let beak=SCNNode(geometry:Self.smoothLoft([SIMD3(1.04,1.29,0),SIMD3(1.18,1.23,0),SIMD3(1.36,1.24,0),SIMD3(1.47,1.27,0)],radii:[SIMD2(0.075,0.15),SIMD2(0.070,0.165),SIMD2(0.052,0.125),SIMD2(0.008,0.052)],material:orange,subdivisions:6))
         beak.name="Fixed rubber bill";rubberRoot.addChildNode(beak)
@@ -2199,6 +2226,69 @@ final class Goose3DView: NSView {
     /// Scene-only regression fixture. Inspect the actual posed hierarchy:
     /// head axes must remain orthogonal, uniform and independent of the
     /// requested neck length even during sleep, yaw and honking.
+    /// Both live shell meshes must be closed, including the physically
+    /// welded rubber UV seam. Also validate normal/UV and skin-source counts
+    /// so morphing the tail can never leave a cap behind at its bind pose.
+    func tailShellFixture()->Bool {
+        guard let bird=bodyRig.childNodes.first(where:{$0.name=="Seamless body-neck-head mesh"}),
+              let skin=bird.skinner,let feathered=bird.geometry,
+              let rubber=rubberRoot.childNodes.first(where:{$0.name=="Rigid rubber shell"})?.geometry else{return false}
+        func closed(_ geometry:SCNGeometry)->Bool {
+            guard let vertices=geometry.sources(for:.vertex).first,
+                  let normals=geometry.sources(for:.normal).first,
+                  let uv=geometry.sources(for:.texcoord).first,
+                  vertices.vectorCount==normals.vectorCount,vertices.vectorCount==uv.vectorCount,
+                  vertices.componentsPerVector==3,vertices.usesFloatComponents else{return false}
+            let count=vertices.vectorCount
+            // Quantise positions rather than vertex IDs: cylindrical UVs
+            // intentionally duplicate one seam vertex on each rubber ring.
+            let ids:[Int]=vertices.data.withUnsafeBytes{data in
+                var canonical=[SIMD3<Int32>:Int](),result=[Int]()
+                for i in 0..<count {
+                    let offset=vertices.dataOffset+i*vertices.dataStride
+                    let xyz=(0..<3).map {j -> Double in
+                        let at=offset+j*vertices.bytesPerComponent
+                        return vertices.bytesPerComponent==8 ? data.loadUnaligned(fromByteOffset:at,as:Double.self):
+                            Double(data.loadUnaligned(fromByteOffset:at,as:Float.self))
+                    }
+                    guard xyz.allSatisfy({$0.isFinite && abs($0)<100}) else{return []}
+                    let key=SIMD3<Int32>(Int32((xyz[0]*100000).rounded()),Int32((xyz[1]*100000).rounded()),Int32((xyz[2]*100000).rounded()))
+                    if let known=canonical[key]{result.append(known)}
+                    else{let added=canonical.count;canonical[key]=added;result.append(added)}
+                }
+                return result
+            }
+            guard ids.count==count else{return false}
+            var edgeCounts=[SIMD2<Int>:Int](),windings=[SIMD2<Int>:Int]()
+            for element in geometry.elements {
+                guard element.primitiveType == .triangles else{return false}
+                let rawIndices:[Int]=element.data.withUnsafeBytes{data in
+                    (0..<element.primitiveCount*3).map{i in
+                        let offset=i*element.bytesPerIndex
+                        switch element.bytesPerIndex {
+                        case 1:return Int(data.loadUnaligned(fromByteOffset:offset,as:UInt8.self))
+                        case 2:return Int(data.loadUnaligned(fromByteOffset:offset,as:UInt16.self))
+                        default:return Int(data.loadUnaligned(fromByteOffset:offset,as:UInt32.self))
+                        }
+                    }
+                }
+                guard rawIndices.allSatisfy({$0<count}) else{return false}
+                for i in stride(from:0,to:rawIndices.count,by:3){
+                    let a=ids[rawIndices[i]],b=ids[rawIndices[i+1]],c=ids[rawIndices[i+2]]
+                    guard a != b,b != c,c != a else{return false}
+                    for (start,end) in [(a,b),(b,c),(c,a)] {
+                        let key=SIMD2<Int>(min(start,end),max(start,end))
+                        edgeCounts[key,default:0]+=1
+                        windings[key,default:0]+=start<end ? 1:-1
+                    }
+                }
+            }
+            return !edgeCounts.isEmpty && edgeCounts.values.allSatisfy{$0==2} && windings.values.allSatisfy{$0==0}
+        }
+        guard let count=feathered.sources(for:.vertex).first?.vectorCount,
+              skin.boneWeights.vectorCount==count,skin.boneIndices.vectorCount==count else{return false}
+        return closed(feathered) && closed(rubber)
+    }
     func neckRigFixture()->Bool {
         guard !bodyStyle.isRubber,headRig.parent === bodyRig,neckBones.count==5,
               neckBones.allSatisfy({$0.parent === bodyRig}) else{return false}

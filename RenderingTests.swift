@@ -15,6 +15,44 @@ import AVFoundation
             guard condition() else { fatalError(message) }
             checked += 1
         }
+        if CommandLine.arguments.contains("--tail-only") {
+            func render(_ profile:String,save:Bool=false) {
+                // View the exposed tail from behind and slightly to one
+                // side, so an unsealed end would be visible on a dark duck.
+                goose.screenHeading=CGFloat.pi/2
+                for _ in 0..<55{goose.syncPose()}
+                check(goose.tailShellFixture(),"Closed tail/face mesh: \(profile)")
+                guard let (image,_,_,_)=goose.renderingFixture(outline:0,antialias:2,resolution:100,backing:save ? 2:1) else{
+                    fatalError("Rear tail native render: \(profile)")
+                }
+                check(image.tiffRepresentation != nil,"Tail image: \(profile)")
+                if save,let tiff=image.tiffRepresentation,let b=NSBitmapImageRep(data:tiff),
+                   let png=b.representation(using:.png,properties:[:]){
+                    try? png.write(to:URL(fileURLWithPath:"/tmp/goose-tail-qa-\(profile).png"))
+                }
+            }
+            func canvas() {
+                goose.configureSafeCanvas(logicalFrame:CGRect(x:0,y:0,width:194*goose.effectiveFactor,height:156*goose.effectiveFactor))
+            }
+            goose.setPlumage(index:5);goose.setHat(.none)
+            for style in GooseBodyStyle.livingPresets where style != .custom {
+                goose.setBodyStyle(style);canvas();render("style-\(style.rawValue)",save:style == .giant)
+            }
+            goose.setBodyStyle(.custom)
+            for size in 0...9 {
+                goose.setCustomBody(GooseCustomBody(size:size,age:size,plumpness:size,neck:9-size))
+                canvas();render("custom-\(size)")
+                check(goose.neckRigFixture(),"Capped skinned mesh retains neck rig")
+            }
+            goose.setPlumage(index:6);canvas();render("mandarin",save:true)
+            goose.setBodyStyle(.rubber);goose.setRubberColor(2)
+            for size in 0...9 {
+                goose.setRubberSize(size);canvas();render("rubber-\(size)",save:size==9)
+            }
+            print("TAIL_SHELL_OK \(checked) checks")
+            return
+        }
+        check(goose.tailShellFixture(),"Feathered and rubber shells watertight, UV seam welded and cap weights present")
         if CommandLine.arguments.contains("--neck-only") {
             goose.setBodyStyle(.custom);goose.screenHeading=CGFloat.pi/5;goose.setPlumage(index:0)
             goose.setHat(.none)
