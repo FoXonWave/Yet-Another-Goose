@@ -89,11 +89,13 @@ struct GooseWakeTrail {
         let heading:CGFloat
         let born:Double
         let scale:CGFloat
+        let variant:Int
         func progress(at now:Double)->CGFloat {CGFloat(max(0,min(1,(now-born)/GooseWakeTrail.lifetime)))}
     }
     static let lifetime=1.45
     private(set) var ripples=[Ripple]()
     private var travelled:CGFloat=0
+    private var sequence=0
     mutating func reset(){ripples.removeAll();travelled=0}
     mutating func advance(now:Double,anchor:CGPoint,delta:CGPoint,scale:CGFloat,swimming:Bool) {
         ripples.removeAll{now-$0.born>=Self.lifetime}
@@ -102,12 +104,13 @@ struct GooseWakeTrail {
         if d>100 {reset();return}
         guard d>0.05 else{return}
         travelled+=d
-        let spacing=max(10,18*scale)
+        let spacing=max(12,[22.0,25,21,27,23][sequence%5]*scale)
         guard travelled>=spacing else{return}
         travelled=travelled.truncatingRemainder(dividingBy:spacing)
         let heading=atan2(delta.y,delta.x)
         let behind=max(6,15*scale)
-        ripples.append(Ripple(point:P(anchor.x-cos(heading)*behind,anchor.y-sin(heading)*behind),heading:heading,born:now,scale:scale))
+        ripples.append(Ripple(point:P(anchor.x-cos(heading)*behind,anchor.y-sin(heading)*behind),heading:heading,born:now,scale:scale,variant:sequence%7))
+        sequence=(sequence+1)%35
         if ripples.count>16 {ripples.removeFirst(ripples.count-16)}
     }
     static func fixtureChecks()->Bool {
@@ -116,7 +119,7 @@ struct GooseWakeTrail {
             trail.advance(now:Double(i)*0.02,anchor:P(CGFloat(i)*3,100),delta:P(3,0),scale:1,swimming:true)
         }
         guard let first=trail.ripples.first,let last=trail.ripples.last,trail.ripples.count<=16,
-              first.born<last.born,last.heading==0,last.point.x<297,first.progress(at:2)>last.progress(at:2) else{return false}
+              first.born<last.born,last.heading==0,last.point.x<297,first.progress(at:2)>last.progress(at:2),Set(trail.ripples.map{$0.variant}).count>2 else{return false}
         trail.advance(now:4,anchor:P(300,100),delta:.zero,scale:1,swimming:false)
         guard trail.ripples.isEmpty else{return false}
         trail.advance(now:5,anchor:P(100,100),delta:P(20,0),scale:1,swimming:true)
@@ -131,9 +134,12 @@ final class GooseWakeView:NSView {
     override var isOpaque:Bool{false}
     override func draw(_ dirtyRect:CGRect) {
         for r in ripples {
-            let t=r.progress(at:now),alpha=min(1,t*9+0.22)*pow(1-t,1.4)
+            let t=r.progress(at:now),alpha=min(1,t*9+0.22)*pow(1-t,1.4)*[0.92,0.73,1.10,0.86,0.77,1.0,0.88][r.variant]
             guard alpha>0.01 else{continue}
-            let width=(13+15*t)*r.scale,depth=(5+8*t)*r.scale
+            let width=(13+15*t)*r.scale*[0.92,1.06,0.82,1.16,0.97,1.04,0.88][r.variant]
+            let depth=(5+8*t)*r.scale*[1.05,0.75,1.22,0.88,1.15,0.93,1.02][r.variant]
+            let asymmetry:[CGFloat]=[0.97,0.80,1.03,0.91,1.10,0.87,1.0]
+            let opposite=width*asymmetry[r.variant]
             NSGraphicsContext.saveGraphicsState()
             let transform=NSAffineTransform()
             transform.translateX(by:r.point.x-origin.x,yBy:r.point.y-origin.y)
@@ -142,7 +148,7 @@ final class GooseWakeView:NSView {
             // Curved V-like water ripples, expanding gently outwards.
             let arc=NSBezierPath();arc.move(to:P(depth*0.45,-width))
             arc.curve(to:P(-depth,0),controlPoint1:P(-depth*0.30,-width*0.72),controlPoint2:P(-depth,-width*0.35))
-            arc.curve(to:P(depth*0.45,width),controlPoint1:P(-depth,width*0.35),controlPoint2:P(-depth*0.30,width*0.72))
+            arc.curve(to:P(depth*0.45,opposite),controlPoint1:P(-depth,opposite*0.35),controlPoint2:P(-depth*0.30,opposite*0.72))
             arc.lineCapStyle = .round
             rgb(0x57b8e3,0.33*alpha).setStroke();arc.lineWidth=max(1.8,2.7*r.scale);arc.stroke()
             rgb(0xd9f8ff,0.68*alpha).setStroke();arc.lineWidth=max(0.75,1.15*r.scale);arc.stroke()
@@ -199,7 +205,7 @@ final class DustView:NSView {
         // A single bounded, click-through panel instead of a window per wave.
         // It follows only the short wake, never captures desktop contents.
         let bounds=wakeTrail.ripples.reduce(CGRect.null){rect,r in
-            let pad=36*r.scale
+            let pad=42*r.scale
             return rect.union(CGRect(x:r.point.x-pad,y:r.point.y-pad,width:pad*2,height:pad*2))
         }.integral
         if wakePanel==nil {
@@ -425,7 +431,7 @@ enum QuackCoinArt {
 
 final class GooseFXView:NSView {
     var head=CGPoint.zero,bill=CGPoint.zero
-    var honk:CGFloat=0,heart:CGFloat=0,thinking=false,sleeping=false
+    var honk:CGFloat=0,heart:CGFloat=0,anger:CGFloat=1,thinking=false,sleeping=false
     var time:CGFloat=0
     var coinAmount=0
     var coinProgress:CGFloat=1
@@ -463,6 +469,23 @@ final class GooseFXView:NSView {
                 rgb(i%2==0 ? 0xf05b7a:0xff9fb0, min(1,t*8)*(1-t)).setFill();p.fill()
                 NSGraphicsContext.restoreGraphicsState()
             }
+        }
+        if anger>0 && anger<1 {
+            let t=anger
+            let alpha=min(1,t*12)*min(1,(1-t)*4)
+            let center=P(head.x+16+sin(time*8)*1.5,head.y+19+t*12)
+            let scale=1+sin(t*CGFloat.pi)*0.32
+            NSGraphicsContext.saveGraphicsState()
+            let tr=NSAffineTransform();tr.translateX(by:center.x,yBy:center.y);tr.scale(by:scale);tr.concat()
+            let p=NSBezierPath()
+            for sx:CGFloat in [-1,1] {for sy:CGFloat in [-1,1] {
+                p.move(to:P(sx*7,sy*1))
+                p.curve(to:P(sx*1,sy*7),controlPoint1:P(sx*2.5,sy*1.5),controlPoint2:P(sx*1.5,sy*2.5))
+            }}
+            p.lineCapStyle = .round;p.lineWidth=3.2
+            let shadow=NSShadow();shadow.shadowColor=rgb(0x842026,alpha*0.34);shadow.shadowBlurRadius=2;shadow.set()
+            rgb(0xf14751,alpha).setStroke();p.stroke()
+            NSGraphicsContext.restoreGraphicsState()
         }
         if sleeping {
             for i in 0..<3 {
@@ -536,16 +559,18 @@ final class GooseFXView:NSView {
         let hearts=(now-heartStart)/1.45
         let think=goose.thinking
         let sleep=isNapping
+        let anger=(now-angerStart)/1.55
+        let angry=angerStart>0 && anger>0 && anger<1 && !sleep
         let coinProgress=(now-coinRewardAt)/1.65
         let coin=coinRewardAmount>0 && coinRewardAt>0 && coinProgress>=0 && coinProgress<1
-        guard !hidden,!actualUnder,goose.burrow<0.2,(goose.honk>0 || (hearts>0 && hearts<1) || think || sleep || coin) else{fxPanel.orderOut(nil);return}
+        guard !hidden,!actualUnder,goose.burrow<0.2,(goose.honk>0 || (hearts>0 && hearts<1) || think || sleep || coin || angry) else{fxPanel.orderOut(nil);return}
         // Anchor the effect panel to the head, not the entire desktop.
         let head=goose.headAnchor,bill=goose.beakAnchor
         let origin=P(position.x+head.x-110,position.y+head.y-60)
         if hypot(fxPanel.frame.minX-origin.x,fxPanel.frame.minY-origin.y)>0.45{fxPanel.setFrameOrigin(origin)}
         let level=NSWindow.Level(rawValue:panel.level.rawValue+2);if fxPanel.level != level{fxPanel.level=level}
         fxView.head=P(110,60);fxView.bill=P(110+bill.x-head.x,60+bill.y-head.y)
-        fxView.honk=goose.honk;fxView.heart=CGFloat(max(0,min(1,hearts)));fxView.thinking=think;fxView.sleeping=sleep
+        fxView.honk=goose.honk;fxView.heart=CGFloat(max(0,min(1,hearts)));fxView.anger=angry ? CGFloat(anger):1;fxView.thinking=think;fxView.sleeping=sleep
         fxView.coinAmount=coin ? coinRewardAmount:0;fxView.coinProgress=CGFloat(max(0,min(1,coinProgress)))
         // Ambient thinking is visual only; the chat owns its textual progress.
         fxView.time=CGFloat(now.truncatingRemainder(dividingBy:1000))

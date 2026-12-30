@@ -187,8 +187,37 @@ extension GooseApp {
     }
     func windowWillClose(_ notification:Notification) {
         guard let w=notification.object as? NSWindow else{return}
+        let wasDelivered=memeWindows.contains{$0===w} && carriedWindow !== w
+        let userClosed=(w as? CarriedMemeWindow)?.userRequestedClose == true
         memeWindows.removeAll{$0===w}
         if carriedWindow===w {carriedWindow=nil;cancelDelivery()}
+        if wasDelivered && userClosed {
+            let now=Date().timeIntervalSinceReferenceDate
+            _=dismissalReaction.consider(now:now,profile:temperament,userClosed:true,
+                enabled:prankEnabled && hotkey.registered,awake:!hidden && !isNapping,
+                roll:Double.random(in:0..<1))
+        }
+    }
+    func processDismissalReaction(now:Double,mouse:CGPoint) {
+        guard dismissalReaction.pending else{return}
+        // Do not interrupt a chat, an existing antic or an explicit request.
+        // Briefly wait for the closing click to finish, then abandon stale
+        // reactions instead of stealing the cursor minutes later.
+        let busy=actionBusy || contextThinking || actionQueue.entries.contains(where:{$0.manual})
+        let safe=safeMouse(mouse)
+        guard dismissalReaction.take(now:now,enabled:prankEnabled && hotkey.registered,
+            awake:!hidden && !isNapping,busy:busy,safe:safe) else{return}
+        cancelIdleRoutine()
+        actionQueue.remove{!$0.manual && $0.action == .steal}
+        recordAction(GooseActionQueue.Entry(action:.steal,manual:false))
+        recordResult("Гусь обиделся — окно закрыто")
+        angerStart=now
+        // Same emergency stop and bounded pursuit as an ordinary prank.
+        // Reward remains autonomous, not a manually commanded action.
+        manualPrank=true;manualPrankExpires=now+8;cursorRewardManual=false
+        captureReadyAt=0;nextPrank=now+0.15
+        applyLayer(forceFront:true)
+        triggerHonk(now:now,force:false)
     }
     private func placeCard(_ j:MemeJourney) {
         let beak=goose.beakAnchor
@@ -259,7 +288,7 @@ extension GooseApp {
         prankEnabled.toggle()
         if prankEnabled {
             let alert=NSAlert();alert.messageText="Разрешить гусю хватать курсор?"
-            alert.informativeText="Гусь иногда подбежит к неподвижному курсору или среагирует на быстрое движение рядом и утащит его на случайное расстояние от 100 до 800 точек за 1–5 секунд (в границах экрана). Во время захвата гусь преодолевает движение мыши, но не блокирует клики и клавиатуру. Нажатие кнопки мыши, ⌘G, сон или выход немедленно останавливают захват."
+            alert.informativeText="Гусь иногда хватает курсор и уносит его. Клик мыши или ⌘G сразу остановит проказу."
             alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
             NSApp.activate(ignoringOtherApps:true)
             if alert.runModal() != .alertFirstButtonReturn {prankEnabled=false;prefs.set(false,forKey:"prankEnabled");return}
@@ -272,6 +301,7 @@ extension GooseApp {
         enqueue(.steal)
     }
     @objc func releaseCursor() {
+        dismissalReaction.cancel();angerStart=0
         let wasPrank=chaseAt != nil || pull != nil || manualPrank
         chaseAt=nil;pull=nil;cursorCoinAwarded=false;cursorRewardManual=false;lastWarp=nil;pullAnchor=nil;pullBodyOrigin=nil;captureReadyAt=0;manualPrank=false;manualPrankExpires=0;chaseMoving=false
         if wasPrank {if historyPreview.first?.title==GooseAction.steal.title {recordResult("Курсор отпущен")};nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:temperament.prankInterval)}

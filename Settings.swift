@@ -16,12 +16,18 @@ import Combine
     var honkVolume: Double
     var speechVolume: Double
     var gooseOutline: Int
+    var gooseOutlineColor:UInt32
     var gooseAntialias: Int
     var gooseRenderResolution: Int
     var gooseColorIndex: Int
+    var rubberColorIndex: Int
+    var rubberCustomColor:UInt32
+    var rubberPattern:Int
+    var rubberPatternColors:[UInt32]
     var selectedHat: Int
     var coinBalance: Int
     var ownedHatIDs: [Int]
+    var lastGachaHat:Int?
     var trialHat: Int?
     var trialSeconds: Int
     var settingsTheme: Int
@@ -65,9 +71,9 @@ import Combine
         follows = app.follow; grabs = app.prankEnabled; canGrab = app.hotkey.registered
         mud = app.mudEnabled; honk = app.honkEnabled; voice = app.sound; soundVolume = app.soundVolume
         honkVolume = app.honkVolume; speechVolume = app.speechVolume
-        gooseOutline=app.gooseOutline;gooseAntialias=app.gooseAntialias;gooseRenderResolution=app.gooseRenderResolution
-        gooseColorIndex = app.gooseColorIndex; selectedHat=app.selectedHat.rawValue
-        coinBalance=app.coinBalance;ownedHatIDs=app.ownedHatIDs;trialHat=app.trialHat?.rawValue;trialSeconds=app.trialSeconds
+        gooseOutline=app.gooseOutline;gooseOutlineColor=app.gooseOutlineColor;gooseAntialias=app.gooseAntialias;gooseRenderResolution=app.gooseRenderResolution
+        gooseColorIndex = app.gooseColorIndex; rubberColorIndex=app.rubberColorIndex; rubberCustomColor=app.rubberCustomColor; rubberPattern=app.rubberPattern.rawValue; rubberPatternColors=app.rubberPatternColors; selectedHat=app.selectedHat.rawValue
+        coinBalance=app.coinBalance;ownedHatIDs=app.ownedHatIDs;lastGachaHat=app.lastGachaHat?.rawValue;trialHat=app.trialHat?.rawValue;trialSeconds=app.trialSeconds
         settingsTheme = app.settingsTheme
         sarcasmLevel = app.sarcasmLevel; randomRemarks = app.randomRemarksEnabled
         activityLevel = app.activityLevel; attentionLevel = app.attentionLevel; frequencyMode = app.frequencyMode; contentPriorities = app.contentPriorities
@@ -111,6 +117,7 @@ import Combine
     @Published var logSection: Int = 0
     @Published var funSection: Int = 0
     @Published var shopFilter: Int = 0
+    @Published var showGacha=false
     @Published var selectedConversationID: UUID? {
         didSet {
             guard selectedConversationID != oldValue else{return}
@@ -122,13 +129,15 @@ import Combine
     private let suppliedConversationStore: GooseConversationStore?
     var conversationStore: GooseConversationStore {suppliedConversationStore ?? .shared}
     private let archiveFixture:Bool
+    let gachaFixture:Bool
     @Published private(set) var roleDraft: String
 
-    init(_ app: GooseApp, conversationStore: GooseConversationStore?=nil, archiveFixture:Bool=false) {
+    init(_ app: GooseApp, conversationStore: GooseConversationStore?=nil, archiveFixture:Bool=false,gachaFixture:Bool=false) {
         self.app = app; self.state = GooseSettingsState(app)
         self.roleDraft = app.gooseRole
         self.suppliedConversationStore=conversationStore
         self.archiveFixture=archiveFixture
+        self.gachaFixture=gachaFixture
     }
 
     func cancelArchiveTurn() {
@@ -184,6 +193,10 @@ import Combine
         })
     }
 
+    func spinGacha()->GooseGachaReceipt? {
+        guard let app else{return nil}
+        let receipt=gachaFixture ? app.coinWallet.spin(rarityRoll:0.999,hatRoll:0):app.spinGacha();refresh();return receipt
+    }
     func perform(_ action: (GooseApp) -> Void) {
         guard let app else { return }
         action(app); refresh()
@@ -514,6 +527,15 @@ private struct GooseLevelSlider: View {
         .tint(GoosePalette.sage)
         .foregroundStyle(GoosePalette.ink)
         .preferredColorScheme(model.state.settingsTheme == 1 ? .light : model.state.settingsTheme == 2 ? .dark : nil)
+        .disabled(model.showGacha)
+        .accessibilityHidden(model.showGacha)
+        .overlay {
+            if model.showGacha {
+                GooseGachaView(balance:model.state.coinBalance,owned:model.state.ownedHatIDs,lastHat:model.state.lastGachaHat.flatMap{GooseHat(rawValue:$0)},
+                    onRoll:{model.spinGacha()},onEquip:{hat in model.perform{$0.setGooseHat(hat.rawValue)}},onClose:{withAnimation(.easeOut(duration:0.20)){model.showGacha=false}},autoFixtureSpin:model.gachaFixture)
+                    .transition(.opacity)
+            }
+        }
         .onReceive(timer) { _ in
             if GooseSettingsController.shared.isVisible { model.refresh() }
         }
@@ -779,8 +801,59 @@ private struct GooseLevelSlider: View {
     }
 
     private var plumageOptions: [(name: String, color: Color)] {
-        zip(Goose3DView.plumageNames,Goose3DView.plumageColors).map { name,hex in
-            (name,Color(red:Double((hex>>16)&255)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255))
+        let rubber=model.state.bodyStyle==GooseBodyStyle.rubber.rawValue
+        var options=zip(rubber ? Goose3DView.rubberNames:Goose3DView.plumageNames,rubber ? Goose3DView.rubberColors:Goose3DView.plumageColors).map { name,hex in
+            (name,Self.rgbColor(hex))
+        }
+        if rubber {options.append(("Свой цвет",Self.rgbColor(model.state.rubberCustomColor)))}
+        return options
+    }
+    private static func rgbColor(_ hex:UInt32)->Color {
+        Color(red:Double((hex>>16)&255)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255)
+    }
+    private static func rgbHex(_ color:Color)->UInt32? {
+        guard let c=NSColor(color).usingColorSpace(.sRGB) else{return nil}
+        let r=UInt32((max(0,min(1,c.redComponent))*255).rounded()),g=UInt32((max(0,min(1,c.greenComponent))*255).rounded()),b=UInt32((max(0,min(1,c.blueComponent))*255).rounded())
+        return r<<16 | g<<8 | b
+    }
+    private func rubberColorPicker(_ title:String,hex:UInt32,apply:@escaping(UInt32)->Void)->some View {
+        ColorPicker(title,selection:Binding(get:{Self.rgbColor(hex)},set:{newValue in
+            if let value=Self.rgbHex(newValue){apply(value)}
+        }),supportsOpacity:false)
+        .font(.system(size:12,weight:.medium)).foregroundStyle(GoosePalette.ink)
+    }
+    private var rubberPatternCard:some View {
+        GooseSettingsCard("УЗОР",icon:"circle.grid.3x3.fill") {
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:98),spacing:8)],spacing:8) {
+                ForEach(RubberPattern.allCases,id:\.rawValue){pattern in
+                    let active=model.state.rubberPattern==pattern.rawValue
+                    Button {model.perform{$0.setRubberPattern(pattern.rawValue)}} label:{
+                        VStack(spacing:6){
+                            ZStack(alignment:.bottomTrailing) {
+                                if let url=Bundle.main.url(forResource:"RubberPattern-\(pattern.rawValue)",withExtension:"png"),let art=NSImage(contentsOf:url){
+                                    Image(nsImage:art).resizable().scaledToFit().frame(width:84,height:64)
+                                }else{
+                                    Image(systemName:["circle.fill","circle.grid.3x3.fill","line.3.horizontal","heart.fill","water.waves","viewfinder"][pattern.rawValue]).font(.system(size:25)).frame(width:84,height:64)
+                                }
+                                if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(GoosePalette.sage).font(.system(size:17))}
+                            }
+                            Text(pattern.title).font(.system(size:11,weight:active ? .semibold:.medium)).foregroundStyle(GoosePalette.ink)
+                        }
+                        .frame(maxWidth:.infinity).padding(.vertical,10)
+                        .background(active ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
+                        .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? GoosePalette.sage:GoosePalette.stroke,lineWidth:active ? 1.5:1)}
+                    }.buttonStyle(.plain).accessibilityLabel(pattern.title).accessibilityAddTraits(active ? [.isSelected]:[])
+                }
+            }
+            if model.state.rubberColorIndex==Goose3DView.rubberColors.count,
+               let pattern=RubberPattern(rawValue:model.state.rubberPattern),pattern.colorCount>0 {
+                Divider().padding(.vertical,6)
+                ForEach(0..<pattern.colorCount,id:\.self){index in
+                    rubberColorPicker(pattern.colorCount==1 ? "Цвет узора":"Цвет узора \(index+1)",hex:model.state.rubberPatternColors[index]) {value in
+                        model.perform{$0.setRubberPatternColor(index,value)}
+                    }
+                }
+            }
         }
     }
     private func plumageImage(_ index:Int)->NSImage? {
@@ -853,6 +926,14 @@ private struct GooseLevelSlider: View {
             }
         }
     }
+    private func rarityBackground(_ hat:GooseHat,active:Bool)->some ShapeStyle {
+        if hat == .none {return AnyShapeStyle(GoosePalette.pale)}
+        return AnyShapeStyle(hat.rarity.tint.opacity(active ? 0.22:0.13))
+    }
+    private func rarityBorder(_ hat:GooseHat,active:Bool)->Color {
+        if hat == .none {return active ? GoosePalette.sage:GoosePalette.stroke}
+        return hat.rarity == .common ? GoosePalette.stroke:hat.rarity.tint.opacity(active ? 1:0.73)
+    }
     private var wardrobe:some View {
         GooseSettingsCard("ГАРДЕРОБ",icon:"theatermasks.fill") {
             HStack(spacing:10) {
@@ -887,10 +968,11 @@ private struct GooseLevelSlider: View {
                             }
                             Text(hat.title).font(.system(size:11,weight:active ? .semibold:.medium))
                                 .lineLimit(2).multilineTextAlignment(.center).frame(minHeight:28)
+                            if hat != .none {Text(hat.rarity.title).font(.system(size:9)).foregroundStyle(GoosePalette.muted)}
                         }.foregroundStyle(GoosePalette.ink)
                         .frame(maxWidth:.infinity).padding(.vertical,7)
-                        .background(active ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:11))
-                        .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(active ? GoosePalette.sage:GoosePalette.stroke,lineWidth:active ? 1.5:1)}
+                        .background(rarityBackground(hat,active:active),in:RoundedRectangle(cornerRadius:11))
+                        .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(rarityBorder(hat,active:active),lineWidth:active ? 2:1)}
                     }.buttonStyle(.plain).accessibilityAddTraits(active ? [.isSelected]:[])
                 }
             }.padding(.top,7)
@@ -900,6 +982,7 @@ private struct GooseLevelSlider: View {
         switch model.shopFilter {
         case 1:return GooseHat.allCases.filter{owns($0)}
         case 2:return GooseHat.allCases.filter{!owns($0) && $0.price<=model.state.coinBalance}
+        case 3:return GooseHat.allCases.filter{$0.isTF2}
         default:return GooseHat.allCases
         }
     }
@@ -933,6 +1016,20 @@ private struct GooseLevelSlider: View {
              .padding(18).frame(maxWidth:.infinity,alignment:.leading)
              .background(GoosePalette.coinWash,in:RoundedRectangle(cornerRadius:17))
              .overlay{RoundedRectangle(cornerRadius:17).strokeBorder(GoosePalette.coinStroke,lineWidth:1)}
+            Button {withAnimation(.easeIn(duration:0.20)){model.showGacha=true}} label:{
+                HStack(spacing:13){
+                    GooseGachaMachineIcon()
+                    VStack(alignment:.leading,spacing:4){
+                        Text("Кряк-автомат").font(.system(size:17,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.ink)
+                        Text("Испытай удачу и открой случайную шапку.").font(.system(size:12)).foregroundStyle(GoosePalette.muted)
+                    }
+                    Spacer()
+                    HStack(spacing:4){coinIcon(size:22);Text("50").font(.system(size:16,weight:.heavy,design:.rounded)).foregroundStyle(GoosePalette.coinInk)}
+                    Image(systemName:"chevron.right").foregroundStyle(GoosePalette.sage)
+                }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(GoosePalette.card,in:RoundedRectangle(cornerRadius:16))
+                    .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(GoosePalette.coinStroke,lineWidth:1.5)}
+            }.buttonStyle(.plain).accessibilityLabel("Открыть кряк-автомат")
             trialNotice
             GooseSettingsCard("ШАПКИ",icon:"theatermasks.fill") {
                 HStack(alignment:.firstTextBaseline) {
@@ -944,7 +1041,7 @@ private struct GooseLevelSlider: View {
                 Text("Любую закрытую шапку можно бесплатно примерить на 30 секунд. Покупка навсегда добавит её в гардероб.")
                     .font(.system(size:12)).foregroundStyle(GoosePalette.muted).fixedSize(horizontal:false,vertical:true)
                     .padding(.top,4).padding(.bottom,10)
-                GooseChoice(options:[.init(0,"Все",icon:"square.grid.2x2"),.init(1,"Мои",icon:"checkmark.circle"),.init(2,"По карману",icon:"wallet.bifold")],
+                GooseChoice(options:[.init(0,"Все",icon:"square.grid.2x2"),.init(1,"Мои",icon:"checkmark.circle"),.init(2,"По карману",icon:"wallet.bifold"),.init(3,"TF2",icon:"gamecontroller")],
                             selection:$model.shopFilter)
                     .padding(.bottom,11)
                 if visibleShopHats.isEmpty {
@@ -995,6 +1092,10 @@ private struct GooseLevelSlider: View {
             Text(hat.title).font(.system(size:12,weight:.semibold))
                 .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.85)
                 .frame(height:30)
+            HStack(spacing:4){
+                Circle().fill(hat.rarity.tint).frame(width:8,height:8).overlay{Circle().strokeBorder(GoosePalette.stroke,lineWidth:0.7)}
+                Text(hat.rarity.title).font(.system(size:10,weight:.medium)).foregroundStyle(GoosePalette.muted)
+            }
             HStack(spacing:4) {
                 if trial {
                     Text("Примерка · \(max(0,model.state.trialSeconds)) с").foregroundStyle(GoosePalette.orange).monospacedDigit()
@@ -1027,8 +1128,8 @@ private struct GooseLevelSlider: View {
                 }
             }
         }.padding(9).frame(maxWidth:.infinity)
-         .background(equipped ? GoosePalette.lightSage:GoosePalette.pale,in:RoundedRectangle(cornerRadius:12))
-         .overlay{RoundedRectangle(cornerRadius:12).strokeBorder(trial ? GoosePalette.orange:equipped ? GoosePalette.sage:GoosePalette.stroke,lineWidth:equipped || trial ? 1.5:1)}
+         .background(rarityBackground(hat,active:equipped || trial),in:RoundedRectangle(cornerRadius:12))
+         .overlay{RoundedRectangle(cornerRadius:12).strokeBorder(rarityBorder(hat,active:equipped || trial),lineWidth:equipped || trial ? 2:1)}
          .accessibilityElement(children:.contain)
          .accessibilityLabel(hat.title)
     }
@@ -1045,21 +1146,21 @@ private struct GooseLevelSlider: View {
     private var appearance: some View {
         VStack(alignment: .leading, spacing: 13) {
             GooseSettingsCard("ОКРАС", icon: "paintpalette.fill") {
-                Text("Цвет перьев").font(.system(size: 14, weight: .semibold))
-                Text("Выбери новый наряд для гуся. Белый — классика.")
+                let rubber=model.state.bodyStyle==GooseBodyStyle.rubber.rawValue
+                Text(rubber ? "Цвет резиновой уточки":"Цвет перьев").font(.system(size: 14, weight: .semibold))
+                Text(rubber ? "Выбери цвет своей уточки. Жёлтый — классика.":"Выбери новый наряд для гуся. Белый — классика.")
                     .font(.system(size: 12)).foregroundStyle(GoosePalette.muted)
                     .padding(.top, 4).padding(.bottom, 12)
-                if model.state.bodyStyle==GooseBodyStyle.rubber.rawValue {Text("Уточка для ванны имеет собственный жёлтый окрас. Выбор перьев сохранён для обычного гуся.").font(.system(size:12)).foregroundStyle(GoosePalette.muted)}
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 8)], spacing: 8) {
                     ForEach(plumageOptions.indices, id: \.self) { index in
                         let item = plumageOptions[index]
-                        let active = model.state.gooseColorIndex == index
+                        let active = (rubber ? model.state.rubberColorIndex:model.state.gooseColorIndex) == index
                         Button {
-                            model.perform { $0.setGooseColor(index) }
+                            model.perform { if rubber {$0.setRubberColor(index)} else {$0.setGooseColor(index)} }
                         } label: {
                             VStack(spacing: 7) {
                                 ZStack(alignment: .bottomTrailing) {
-                                    if let modelImage=plumageImage(index){
+                                    if let modelImage=rubber ? Bundle.main.url(forResource:"RubberColor-\(index)",withExtension:"png").flatMap({NSImage(contentsOf:$0)}):plumageImage(index){
                                         Image(nsImage:modelImage).resizable().scaledToFit().frame(width:84,height:64)
                                     }else{
                                         Circle().fill(item.color).frame(width:42,height:42)
@@ -1086,8 +1187,12 @@ private struct GooseLevelSlider: View {
                         .accessibilityAddTraits(active ? [.isSelected] : [])
                     }
                 }
-                .padding(.bottom, 6).disabled(model.state.bodyStyle==GooseBodyStyle.rubber.rawValue)
+                .padding(.bottom, 6)
+                if rubber && model.state.rubberColorIndex==Goose3DView.rubberColors.count {
+                    rubberColorPicker("Цвет уточки",hex:model.state.rubberCustomColor){value in model.perform{$0.setRubberCustomColor(value)}}
+                }
             }
+            if model.state.bodyStyle==GooseBodyStyle.rubber.rawValue {rubberPatternCard}
             GooseSettingsCard("РАЗМЕР И ТЕЛОСЛОЖЕНИЕ", icon: "arrow.up.left.and.arrow.down.right") {
                 Text("От маленького утёнка до солидного крякенделя")
                     .font(.system(size: 15, weight: .semibold))
@@ -1121,8 +1226,9 @@ private struct GooseLevelSlider: View {
             }
             wardrobe
             GooseSettingsCard("КАЧЕСТВО РЕНДЕРА", icon: "sparkles") {
-                renderSlider("Белая обводка", value:"\(model.state.gooseOutline) px", range:0...12, step:1,
+                renderSlider("Обводка", value:"\(model.state.gooseOutline) px", range:0...12, step:1,
                              current:model.state.gooseOutline){ value in model.perform{$0.setGooseOutline(value)} }
+                rubberColorPicker("Цвет обводки",hex:model.state.gooseOutlineColor){value in model.perform{$0.setGooseOutlineColor(value)}}
                 Divider().padding(.vertical,6)
                 renderSlider("Сглаживание", value:["Выкл.","2× MSAA","4× MSAA"][model.state.gooseAntialias], range:0...2, step:1,
                              current:model.state.gooseAntialias){ value in model.perform{$0.setGooseAntialias(value)} }
@@ -1327,7 +1433,7 @@ private struct GooseLevelSlider: View {
                 GooseLevelSlider(title: "Язвительность", ticks: Self.sarcasmNames,
                                  detail: Self.sarcasmDetails,
                                  selection: model.pick(\.sarcasmLevel) { $0.setSarcasmLevel($1) })
-                Text("Активность определяет интервалы в режиме «По характеру гуся». Внимательность влияет на долю контекстных действий в смешанном режиме.")
+                Text("Активность определяет интервалы и то, насколько гусь обижается, когда закрывают его подарки. Внимательность влияет на долю контекстных действий.")
                     .font(.system(size: 11)).foregroundStyle(GoosePalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2).padding(.bottom, 6)
@@ -3090,6 +3196,47 @@ private struct GooseLevelSlider: View {
 
 // Offscreen settings QA uses only an isolated temporary preference suite.
 @MainActor enum GooseSettingsFixture {
+    static func liveGacha() {
+        let app=NSApplication.shared;app.setActivationPolicy(.accessory)
+        let fixture=GooseApp()
+        let suite="dev.foxonwave.goose.gacha-live-fixture"
+        fixture.prefs.removePersistentDomain(forName:suite)
+        fixture.coinWallet.earn(350);fixture.setSettingsTheme(2)
+        let model=GooseSettingsModel(fixture,gachaFixture:true);model.tab = .shop;model.showGacha=true
+        let window=NSWindow(contentRect:CGRect(x:40,y:40,width:1100,height:850),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        window.title="Yet Another Goose — 3D capsule machine fixture";window.isReleasedWhenClosed=false;window.appearance=NSAppearance(named:.darkAqua)
+        let view=NSHostingView(rootView:GooseSettingsView(model:model));window.contentView=view;window.orderFrontRegardless()
+        print("GACHA_WINDOW_ID: \(window.windowNumber)");fflush(stdout)
+        func findMachine(_ view:NSView)->GooseMachineSCNView? {
+            if let machine=view as? GooseMachineSCNView{return machine}
+            for child in view.subviews {if let result=findMachine(child){return result}}
+            return nil
+        }
+        Timer.scheduledTimer(withTimeInterval:1.15,repeats:false){_ in
+            MainActor.assumeIsolated {
+                if let machine=findMachine(view)?.sceneModel {
+                    let samples=machine.capsulePositions
+                    let bounded=samples.count==24 && samples.allSatisfy{$0.y>2.36 && $0.y<4.55 && abs($0.x)<1.4 && abs($0.z)<0.95}
+                    let depths=Set(samples.map{Int(($0.z*10).rounded())}).count
+                    print("GACHA_PHYSICS_\(bounded && depths>1 ? "OK":"FAIL") capsules=\(samples.count) depthCoordinates=\(depths)");fflush(stdout)
+                }
+            }
+        }
+        Timer.scheduledTimer(withTimeInterval:15.0,repeats:false){_ in
+            MainActor.assumeIsolated {
+                let skip=CommandLine.arguments.contains("--probe-gacha-skip")
+                let expected=skip ? 250:300
+                let count=skip ? 4:3
+                let ok=fixture.coinBalance==expected && fixture.coinWallet.owns(.crown) && fixture.coinWallet.ownedHatIDs.count==count
+                print("GACHA_LIVE_WALLET_\(ok ? "OK":"FAIL") balance=\(fixture.coinBalance) owned=\(fixture.coinWallet.ownedHatIDs.count)");fflush(stdout)
+                fixture.prefs.removePersistentDomain(forName:suite)
+                window.orderOut(nil)
+                exit(ok ? 0:1)
+            }
+        }
+        app.run()
+    }
+
     static func renderShop(app:GooseApp)->Bool {
         var rendered=0
         let originalTheme=app.settingsTheme

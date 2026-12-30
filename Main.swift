@@ -27,8 +27,48 @@ struct GooseTemperament {
     var movementInterval:ClosedRange<Double> {[18...35,12...24,5...12,3...8,2...5,1...3][level]}
     var prankInterval:ClosedRange<Double> {[150...300,95...180,45...100,35...80,25...60,20...45][level]}
     var grabChance:Double {[0.10,0.18,0.27,0.32,0.38,0.43][level]}
+    var dismissalReactionChance:Double {[0.025,0.05,0.10,0.17,0.26,0.38][level]}
+    var dismissalReactionCooldown:Double {[28,25,22,19,15,12][level]}
     var muddyInterval:ClosedRange<Double> {[150...260,95...180,48...100,32...70,20...45,12...30][level]}
     static func contextProbability(_ attention:Int)->Double {[0.10,0.25,0.45,0.65,0.82,0.95][max(0,min(5,attention))]}
+}
+/// A short-lived response to an explicitly closed delivered window. Closing
+/// a window never authorizes a cursor capture if cursor pranks are disabled.
+struct GooseDismissalReaction {
+    var readyAt=0.0
+    var expiresAt=0.0
+    var cooldownUntil=0.0
+    var pending:Bool {expiresAt>0}
+    mutating func consider(now:Double,profile:GooseTemperament,userClosed:Bool,enabled:Bool,awake:Bool,roll:Double)->Bool {
+        guard userClosed,enabled,awake,!pending,now>=cooldownUntil,roll>=0,roll<profile.dismissalReactionChance else{return false}
+        readyAt=now+0.28;expiresAt=now+6
+        cooldownUntil=now+profile.dismissalReactionCooldown
+        return true
+    }
+    mutating func take(now:Double,enabled:Bool,awake:Bool,busy:Bool,safe:Bool)->Bool {
+        guard pending else{return false}
+        guard enabled,awake,now<expiresAt else{cancel();return false}
+        guard now>=readyAt,!busy,safe else{return false}
+        cancel();return true
+    }
+    mutating func cancel(){readyAt=0;expiresAt=0}
+    static func fixtureChecks()->Bool {
+        let quiet=GooseTemperament(0),active=GooseTemperament(5)
+        var r=Self()
+        guard !r.consider(now:10,profile:active,userClosed:false,enabled:true,awake:true,roll:0),
+            !r.consider(now:10,profile:active,userClosed:true,enabled:false,awake:true,roll:0),
+            !r.consider(now:10,profile:active,userClosed:true,enabled:true,awake:false,roll:0),
+            !r.consider(now:10,profile:quiet,userClosed:true,enabled:true,awake:true,roll:0.12),
+            r.consider(now:10,profile:active,userClosed:true,enabled:true,awake:true,roll:0.12),
+            !r.take(now:10.1,enabled:true,awake:true,busy:false,safe:true),
+            !r.take(now:10.4,enabled:true,awake:true,busy:true,safe:true),
+            !r.take(now:10.5,enabled:true,awake:true,busy:false,safe:false),
+            r.take(now:11,enabled:true,awake:true,busy:false,safe:true),
+            !r.pending,!r.consider(now:12,profile:active,userClosed:true,enabled:true,awake:true,roll:0),
+            r.consider(now:25,profile:active,userClosed:true,enabled:true,awake:true,roll:0),
+            !r.take(now:32,enabled:true,awake:true,busy:false,safe:true),!r.pending else{return false}
+        return (0..<5).allSatisfy{GooseTemperament($0).dismissalReactionChance<GooseTemperament($0+1).dismissalReactionChance}
+    }
 }
 /// One-shot consent ticket used only when macOS screen permission was not
 /// available after the user's explicit "Разрешить". Never a persistent
@@ -112,6 +152,14 @@ struct GooseHistoryPreview:Identifiable,Equatable {
 }
 final class CarriedMemeWindow:NSWindow {
     var beingCarried=false
+    private(set) var userRequestedClose=false
+    override func performClose(_ sender:Any?) {
+        // Traffic light and Cmd-W go through performClose. Programmatic
+        // closure (auto eviction, cleanup, hide, cancellation) uses close().
+        userRequestedClose=true
+        defer{userRequestedClose=false}
+        super.performClose(sender)
+    }
     override func constrainFrameRect(_ frameRect:NSRect,to screen:NSScreen?)->NSRect {
         beingCarried ? frameRect:super.constrainFrameRect(frameRect,to:screen)
     }
@@ -126,7 +174,7 @@ final class GoosePanel: NSPanel {
     }
 }
 @MainActor final class GooseApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
-    let prefs=CommandLine.arguments.contains("--probe-v19-settings") ? UserDefaults(suiteName:"dev.foxonwave.goose.v19-fixture")! : CommandLine.arguments.contains("--probe-archive-continuation") ? UserDefaults(suiteName:"dev.foxonwave.goose.archive-fixture")! : UserDefaults.standard
+    let prefs=CommandLine.arguments.contains("--probe-v19-settings") ? UserDefaults(suiteName:"dev.foxonwave.goose.v19-fixture")! : CommandLine.arguments.contains("--probe-archive-continuation") ? UserDefaults(suiteName:"dev.foxonwave.goose.archive-fixture")! : CommandLine.arguments.contains("--probe-gacha-live") ? UserDefaults(suiteName:"dev.foxonwave.goose.gacha-live-fixture")! : UserDefaults.standard
     let observer=ScreenObserver()
     let synth=AVSpeechSynthesizer()
     var statusItem:NSStatusItem!
@@ -137,6 +185,8 @@ final class GoosePanel: NSPanel {
     var journey:MemeJourney?
     var memeUntil=0.0
     var memeWindows:[NSWindow]=[]
+    var dismissalReaction=GooseDismissalReaction()
+    var angerStart=0.0
     var carriedWindow:NSWindow?
     var gesture=GooseGesture()
     var reactionUntil=0.0
@@ -207,10 +257,16 @@ final class GoosePanel: NSPanel {
     var honkVolume=1.0
     var speechVolume=1.0
     var gooseColorIndex=0
+    var rubberColorIndex=0
+    var rubberCustomColor=RubberAppearance.defaultCustom
+    var rubberPattern:RubberPattern = .none
+    var rubberPatternColors=RubberAppearance.defaultPattern
     var selectedHat:GooseHat = .none
     lazy var coinWallet=GooseWallet(prefs:prefs)
     var coinBalance:Int {coinWallet.balance}
     var ownedHatIDs:[Int] {coinWallet.ownedHatIDs}
+    var lastGachaHat:GooseHat? {coinWallet.lastGachaHat}
+    func spinGacha()->GooseGachaReceipt? {coinWallet.spin()}
     var trialHat:GooseHat?
     private var trialDeadline:Double=0
     private var trialTask:Task<Void,Never>?
@@ -224,6 +280,7 @@ final class GoosePanel: NSPanel {
     private var lastCoinTick:Double?
     private var economyRuntimeEnabled:Bool {!CommandLine.arguments.contains(where:{$0.hasPrefix("--")})}
     var gooseOutline=0
+    var gooseOutlineColor:UInt32=0xffffff
     var gooseAntialias=1
     var gooseRenderResolution=100
     var settingsTheme=0
@@ -316,7 +373,8 @@ final class GoosePanel: NSPanel {
     var forceMudUntil=0.0
     var lastRandomLine=""
     let baseGooseSize=CGSize(width:194,height:156)
-    let windowPad:CGFloat=50
+    let movementSlack:CGFloat=50
+    var windowPad:CGFloat {movementSlack+Goose3DView.safeRenderMargin(for:petSize)}
     var petSize:CGSize {CGSize(width:baseGooseSize.width*sizeFactor,height:baseGooseSize.height*sizeFactor)}
     let petCanvas=NSView()
     var lastBubblePlacement=0.0
@@ -371,12 +429,17 @@ final class GoosePanel: NSPanel {
         if let saved=prefs.array(forKey:"contentPriorities") as? [Int],saved.count==4 {contentPriorities=saved.map{max(0,min(4,$0))}}
         else if (1...4).contains(contentPriority){contentPriorities[contentPriority-1]=3}
         gooseColorIndex=Self.migratedPlumageIndex(prefs.integer(forKey:"gooseColorIndex"),version:prefs.integer(forKey:"plumagePaletteVersion"))
+        rubberColorIndex=max(0,min(Goose3DView.rubberColors.count,prefs.integer(forKey:"rubberColorIndex")))
+        rubberCustomColor=RubberAppearance.clampedHex(UInt32(clamping:prefs.object(forKey:"rubberCustomColor") as? Int ?? Int(RubberAppearance.defaultCustom)))
+        rubberPattern=RubberPattern(rawValue:prefs.integer(forKey:"rubberPattern")) ?? .none
+        if let saved=prefs.array(forKey:"rubberPatternColors") as? [Int],saved.count==3 {rubberPatternColors=saved.map{RubberAppearance.clampedHex(UInt32(clamping:$0))}}
         selectedHat=coinWallet.equipped
         if economyRuntimeEnabled {lastCoinTick=ProcessInfo.processInfo.systemUptime}
         if prefs.integer(forKey:"plumagePaletteVersion")<2 && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}){
             prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         }
         gooseOutline=Self.clampedOutline(prefs.integer(forKey:"gooseOutline"))
+        gooseOutlineColor=UInt32(clamping:prefs.object(forKey:"gooseOutlineColor") as? Int ?? 0xffffff) & 0xffffff
         gooseAntialias=Self.clampedAntialias(prefs.object(forKey:"gooseAntialias") as? Int ?? 1)
         gooseRenderResolution=Self.clampedRenderResolution(prefs.object(forKey:"gooseRenderResolution") as? Int ?? 100)
         settingsTheme=max(0,min(2,prefs.integer(forKey:"settingsTheme")))
@@ -418,6 +481,7 @@ final class GoosePanel: NSPanel {
         setupMenu()
         setupWindows()
         goose.setPlumage(index:gooseColorIndex)
+        applyRubberAppearance()
         goose.setBodyStyle(bodyStyle)
         goose.setHat(selectedHat)
         applyGooseRendering()
@@ -464,7 +528,7 @@ final class GoosePanel: NSPanel {
         panel=makePanel(rect:CGRect(x:position.x-windowPad,y:position.y-windowPad,width:size.width+windowPad*2,height:size.height+windowPad*2))
         petCanvas.frame=CGRect(origin:.zero,size:panel.frame.size);petCanvas.wantsLayer=true
         petCanvas.layer?.backgroundColor=NSColor.clear.cgColor;petCanvas.layer?.isOpaque=false
-        goose.frame=CGRect(x:windowPad,y:windowPad,width:size.width,height:size.height)
+        goose.configureSafeCanvas(logicalFrame:CGRect(x:windowPad,y:windowPad,width:size.width,height:size.height))
         petCanvas.addSubview(goose);panel.contentView=petCanvas;panel.orderFrontRegardless()
         panel.mouseHandler={[weak self] event in self?.handleGooseDrag(event) ?? false}
         bubble=makePanel(rect:CGRect(x:0,y:0,width:200,height:80));speechView.frame=CGRect(origin:.zero,size:bubble.frame.size);bubble.contentView=speechView
@@ -730,6 +794,26 @@ final class GoosePanel: NSPanel {
         gooseColorIndex=max(0,min(Goose3DView.plumageNames.count-1,index));prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         goose.setPlumage(index:gooseColorIndex)
     }
+    func setRubberColor(_ index:Int){
+        rubberColorIndex=max(0,min(Goose3DView.rubberColors.count,index))
+        prefs.set(rubberColorIndex,forKey:"rubberColorIndex");applyRubberAppearance()
+    }
+    func setRubberCustomColor(_ rgb:UInt32) {
+        rubberCustomColor=RubberAppearance.clampedHex(rgb)
+        prefs.set(Int(rubberCustomColor),forKey:"rubberCustomColor");setRubberColor(Goose3DView.rubberColors.count)
+    }
+    func setRubberPattern(_ raw:Int) {
+        rubberPattern=RubberPattern(rawValue:raw) ?? .none
+        prefs.set(rubberPattern.rawValue,forKey:"rubberPattern");applyRubberAppearance()
+    }
+    func setRubberPatternColor(_ index:Int,_ rgb:UInt32) {
+        guard rubberPatternColors.indices.contains(index) else{return}
+        rubberPatternColors[index]=RubberAppearance.clampedHex(rgb)
+        prefs.set(rubberPatternColors.map{Int($0)},forKey:"rubberPatternColors");applyRubberAppearance()
+    }
+    private func applyRubberAppearance() {
+        goose.setRubberAppearance(index:rubberColorIndex,custom:rubberCustomColor,pattern:rubberPattern,patternColors:rubberPatternColors)
+    }
     func setGooseHat(_ index:Int){
         guard let hat=GooseHat(rawValue:index),coinWallet.equip(hat) else{return}
         selectedHat=coinWallet.equipped;prefs.set(selectedHat.rawValue,forKey:"gooseHat")
@@ -775,8 +859,9 @@ final class GoosePanel: NSPanel {
     static func clampedAntialias(_ value:Int)->Int {max(0,min(2,value))}
     static func clampedRenderResolution(_ value:Int)->Int {max(50,min(150,value))}
     private func applyGooseRendering(){
-        goose.configureRendering(outline:gooseOutline,antialias:gooseAntialias,resolution:gooseRenderResolution)
+        goose.configureRendering(outline:gooseOutline,antialias:gooseAntialias,resolution:gooseRenderResolution,outlineColor:gooseOutlineColor)
     }
+    func setGooseOutlineColor(_ color:UInt32){gooseOutlineColor=color & 0xffffff;prefs.set(Int(gooseOutlineColor),forKey:"gooseOutlineColor");applyGooseRendering()}
     func setGooseOutline(_ value:Int){
         gooseOutline=Self.clampedOutline(value);prefs.set(gooseOutline,forKey:"gooseOutline");applyGooseRendering()
     }
@@ -912,7 +997,7 @@ final class GoosePanel: NSPanel {
         let now=Date().timeIntervalSinceReferenceDate
         if activeTask != nil && now-activeStarted>45 {
             generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false
-            lastStatus="Обработка превысила 45 секунд";recordResult("Тайм-аут")
+            lastStatus="Не удалось закончить действие вовремя";recordResult("Действие не завершено")
             showLocal(GooseRemark(text:"Не успел додумать. Перехожу к следующему делу!",meme:false,source:"Локальный тайм-аут"),duration:8)
         }
         guard !hidden else{return}
@@ -1135,6 +1220,7 @@ final class GoosePanel: NSPanel {
             cancelIdleRoutine();goal=position;walkingSpeed=0;goose.walking=false;goose.syncPose()
             updateFX(now:now);updateDragHit(mouse:mouse);return
         }
+        processDismissalReaction(now:now,mouse:mouse)
         reactToMouse(now:now,dt:dt,mouse:mouse)
         defer { updateFX(now:now);updateDragHit(mouse:mouse) }
         if let offset=dragOffset {
@@ -1247,13 +1333,11 @@ final class GoosePanel: NSPanel {
         // Move only the layer inside a padded transparent window every frame.
         // Reposition the expensive WindowServer surface only occasionally.
         var offset=P(position.x-panel.frame.minX,position.y-panel.frame.minY)
-        if abs(offset.x-windowPad)>windowPad*0.72 || abs(offset.y-windowPad)>windowPad*0.72 {
+        if abs(offset.x-windowPad)>movementSlack*0.72 || abs(offset.y-windowPad)>movementSlack*0.72 {
             panel.setFrameOrigin(P(position.x-windowPad,position.y-windowPad))
             offset=P(position.x-panel.frame.minX,position.y-panel.frame.minY)
         }
-        if hypot(goose.frame.minX-offset.x,goose.frame.minY-offset.y)>0.12 {
-            goose.setFrameOrigin(offset)
-        }
+        goose.placeLogicalOrigin(offset)
     }
     func startNap(now:Double){
         guard !hidden,journey==nil,pull==nil,chaseAt==nil,activeTask==nil,dragOffset==nil,layerTransition==nil else{return}
@@ -1286,7 +1370,7 @@ final class GoosePanel: NSPanel {
         let now=Date().timeIntervalSinceReferenceDate
         let local=P(mouse.x-position.x,mouse.y-position.y)
         let eligible = !hidden && !actualUnder && layerTransition==nil && journey==nil && pull==nil && chaseAt==nil
-        guard eligible,goose.bounds.contains(local) else{
+        guard eligible,goose.logicalHitBounds.contains(local) else{
             if !panel.ignoresMouseEvents {panel.ignoresMouseEvents=true};lastHitPoint=nil;return
         }
         if now-lastHitTime<0.06{return}
@@ -1347,7 +1431,7 @@ final class GoosePanel: NSPanel {
         // Settings fixtures do not create a desktop panel.
         guard panel != nil else{return}
         panel.setContentSize(NSSize(width:petSize.width+windowPad*2,height:petSize.height+windowPad*2))
-        goose.setFrameSize(petSize);goose.setFrameOrigin(P(windowPad,windowPad))
+        goose.configureSafeCanvas(logicalFrame:CGRect(x:windowPad,y:windowPad,width:petSize.width,height:petSize.height))
         panel.setFrameOrigin(P(position.x-windowPad,position.y-windowPad))
         position=clampGoal(position,screen:screenFor(position));goal=position;placeGoose()
     }
@@ -1383,6 +1467,32 @@ final class GoosePanel: NSPanel {
             try? ("CURSOR_API_"+(success ? "OK" : "UNAVAILABLE")).write(to:URL(fileURLWithPath:"/tmp/context-goose-cursor-api-result.txt"),atomically:true,encoding:.utf8)
             return
         }
+        if CommandLine.arguments.contains("--probe-dismissal") {
+            // Two isolated native windows; exercise actual AppKit close
+            // dispatch without touching a real cursor, wallet or user window.
+            app.setActivationPolicy(.accessory)
+            var observed=[Bool]()
+            for userClose in [false,true] {
+                let w=CarriedMemeWindow(contentRect:CGRect(x:80,y:80,width:180,height:100),
+                    styleMask:[.titled,.closable],backing:.buffered,defer:false)
+                w.isReleasedWhenClosed=false;w.title="Synthetic dismissal test"
+                let token=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:w,queue:nil){_ in
+                    MainActor.assumeIsolated{observed.append(w.userRequestedClose)}
+                }
+                if userClose {w.performClose(nil)}else{w.close()}
+                NotificationCenter.default.removeObserver(token)
+            }
+            let ok=observed == [false,true] && GooseDismissalReaction.fixtureChecks()
+            print("DISMISSAL_\(ok ? "OK":"FAIL") events=\(observed)")
+            return
+        }
+        if CommandLine.arguments.contains("--probe-gacha") {
+            app.setActivationPolicy(.prohibited)
+            let ok=GooseGachaFixture.render()
+            try? (ok ? "GACHA_UI_OK":"GACHA_UI_FAIL").write(toFile:"/tmp/goose-gacha-ui-result.txt",atomically:true,encoding:.utf8)
+            return
+        }
+        if CommandLine.arguments.contains("--probe-gacha-live") {GooseSettingsFixture.liveGacha();return}
         if CommandLine.arguments.contains("--probe-water-wake") {
             app.setActivationPolicy(.accessory)
             let size=CGSize(width:600,height:260)
@@ -1449,6 +1559,10 @@ final class GoosePanel: NSPanel {
             fixture.prefs.removePersistentDomain(forName:"dev.foxonwave.goose.v19-fixture")
             fixture.setSoundVolume(0.75);fixture.setHonkVolume(0.4);fixture.setSpeechVolume(0.25)
             fixture.setGooseColor(6);fixture.setSettingsTheme(2)
+            fixture.setBodyStyle(GooseBodyStyle.rubber.rawValue)
+            fixture.setRubberCustomColor(0x68c0df);fixture.setRubberPattern(RubberPattern.camo.rawValue)
+            fixture.setRubberPatternColor(0,0x263d58);fixture.setRubberPatternColor(1,0xf1f0f1);fixture.setRubberPatternColor(2,0x819db9)
+            let rubberSaved=fixture.prefs.integer(forKey:"rubberColorIndex")==12 && fixture.prefs.integer(forKey:"rubberCustomColor")==0x68c0df && fixture.prefs.integer(forKey:"rubberPattern")==5 && (fixture.prefs.array(forKey:"rubberPatternColors") as? [Int])==[0x263d58,0xf1f0f1,0x819db9] && fixture.goose.rubberColorIndex==12 && fixture.goose.rubberPattern == .camo
             fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
             fixture.coinWallet.earn(GooseHat.teemo.price+92);fixture.buyGooseHat(GooseHat.teemo.rawValue)
             let trialBefore=fixture.coinBalance
@@ -1456,11 +1570,11 @@ final class GoosePanel: NSPanel {
             let trialStarted=fixture.trialHat == .crown && fixture.goose.selectedHat == .crown && fixture.selectedHat == .teemo
             fixture.expireHatTrial(at:ProcessInfo.processInfo.systemUptime+31)
             let trialRestored=trialStarted && fixture.trialHat==nil && fixture.goose.selectedHat == .teemo && fixture.coinBalance==trialBefore && !fixture.coinWallet.owns(.crown)
-            fixture.setGooseOutline(6);fixture.setGooseAntialias(0);fixture.setGooseRenderResolution(70)
+            fixture.setGooseOutline(6);fixture.setGooseOutlineColor(0x35d6f0);fixture.setGooseAntialias(0);fixture.setGooseRenderResolution(70)
             fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
             let saved=fixture.prefs
-            let controls=trialRestored && saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
-            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil} && GooseSettingsFixture.renderShop(app:fixture)
+            let controls=rubberSaved && trialRestored && saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.integer(forKey:"gooseOutlineColor")==0x35d6f0 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil} && Goose3DView.rubberColors.indices.allSatisfy{Bundle.main.url(forResource:"RubberColor-\($0)",withExtension:"png") != nil} && RubberPattern.allCases.allSatisfy{Bundle.main.url(forResource:"RubberPattern-\($0.rawValue)",withExtension:"png") != nil} && GooseSettingsFixture.renderShop(app:fixture)
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
                 return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1
@@ -1879,8 +1993,8 @@ final class GoosePanel: NSPanel {
                 delegate.setLayerNow(under:false)
                 delegate.layerTransition=nil;delegate.goose.burrow=0;delegate.goose.syncPose()
                 var hits:[CGPoint]=[]
-                for x in stride(from:8.0,to:delegate.goose.bounds.width,by:8) {
-                    for y in stride(from:8.0,to:delegate.goose.bounds.height,by:8) {
+                for x in stride(from:8.0,to:delegate.petSize.width,by:8) {
+                    for y in stride(from:8.0,to:delegate.petSize.height,by:8) {
                         let pt=P(x,y);if delegate.goose.containsAnimal(pt){hits.append(pt)}
                     }
                 }
@@ -2196,6 +2310,7 @@ final class GoosePanel: NSPanel {
             ensure(profiles.map{$0.frequency.rawValue}==[5,4,3,2,1,0],"activity frequency direction")
             ensure(profiles.first!.sleepInterval.upperBound<profiles.last!.sleepInterval.lowerBound,"sleep less often at high activity")
             ensure(profiles.first!.prankInterval.lowerBound>profiles.last!.prankInterval.upperBound,"prank interval scales")
+            ensure(GooseDismissalReaction.fixtureChecks(),"dismissal reaction gated, temperament scales, safe delay, expiry and cooldown")
             ensure(profiles.first!.movementInterval.lowerBound>profiles.last!.movementInterval.upperBound,"movement interval scales")
             ensure(profiles.first!.muddyInterval.lowerBound>profiles.last!.muddyInterval.upperBound,"mud interval scales")
             ensure(!GooseApp.choosesContext(2,observing:true,roll:0.5,attention:0) && GooseApp.choosesContext(2,observing:true,roll:0.5,attention:5),"attentiveness affects mixed only")
@@ -2228,9 +2343,17 @@ final class GoosePanel: NSPanel {
             ensure(mallardHead.y>mallardHead.x*2 && mallardRing.x>0.9 && mallardRing.y>0.9 && mallardBody.x>0.5,"mallard green head, white ring and gray-brown body")
             let canadaNeck=Goose3DView.plumageRGB(index:4,spine:8,side:0.5),canadaCheek=Goose3DView.plumageRGB(index:4,spine:11.23,side:0.45)
             ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==7,"Canada goose black neck and white cheeks")
+            ensure(Goose3DView.rubberColors.count==12 && Goose3DView.rubberNames.count==12 && RubberPattern.allCases.map{$0.colorCount}==[0,1,1,1,2,3],"twelve rubber shades and five patterns with bounded custom color slots")
+            ensure(GooseHat.allCases.filter{$0.isTF2}.count==9 && GooseHat.crown.price==3333,"nine TF2-inspired accessories and crown pricing")
             ensure(GooseWakeTrail.fixtureChecks(),"rubber duck directional bounded wake, fade and teleport reset")
             ensure(GooseUpdateCheckPolicy.interval==3600 && GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.1")!,stored:"0.21.1") && !GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.2")!,stored:"0.21.1"),"hourly update polling and exact skip-version policy")
             ensure(GooseIdleMotion.fixtureChecks(),"five bounded idle bone animations")
+            ensure(GooseGachaReelPlan.fixtureChecks(),"gacha reel monotonic easing, exact winning center and exhausted tiers")
+            ensure(GooseGachaRock.fixtureChecks(),"gacha base-anchored rocking projection")
+            if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil || Bundle.main.url(forResource:"Hat-1",withExtension:"hat",subdirectory:"Hats3D") != nil {
+                ensure(GooseHatMeshLibrary.catalogueFixtureChecks(),"all 53 Blender meshes decode and preserve crown-relative bounds")
+            }
+            ensure(GooseWallet.gachaFixtureChecks(),"gacha exact rarity odds, no duplicates, atomic debit, persistent last reward, exhausted pool")
             ensure(GooseWallet.fixtureChecks(),"quackcoins, persistent ownership, idempotent purchases and passive time")
             ensure(GooseBodyStyle.tiny.tempo>1 && GooseBodyStyle.giant.tempo<1 && GooseBodyStyle.adult.tempo==1,"small and large geese have distinct animation tempos")
             ensure(GooseApp.idleRoutineInterval(level:2)==45...120 && GooseApp.idleRoutineInterval(level:0).lowerBound>GooseApp.idleRoutineInterval(level:5).lowerBound,"idle routine frequency varies with temperament")
