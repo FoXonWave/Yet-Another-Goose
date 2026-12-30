@@ -32,7 +32,22 @@ struct GooseGachaMachineIcon:View {
     @Published var reel:GooseGachaReelPlan?
     @Published var reelStart:Date?
     @Published var instantReveal=false
+    @Published var fireworksStart:Date?
     var task:Task<Void,Never>?
+    var fireworksTask:Task<Void,Never>?
+    var fireworksStarted=false
+    func resetFireworks(){
+        fireworksTask?.cancel();fireworksTask=nil;fireworksStart=nil;fireworksStarted=false
+    }
+    func launchFireworks(rarity:GooseRarity){
+        guard !fireworksStarted else{return}
+        fireworksStarted=true;fireworksStart=Date()
+        fireworksTask=Task{@MainActor [weak self] in
+            do {try await Task.sleep(for:.seconds(GooseFireworksPlan(rarity:rarity).duration))} catch {return}
+            guard !Task.isCancelled else{return}
+            self?.fireworksStart=nil;self?.fireworksTask=nil
+        }
+    }
     init(balance:Int,owned:[Int],last:GooseHat?,phase:GooseGachaPhase,prize:GooseHat?){
         self.balance=balance;self.owned=owned;self.last=last;self.phase=phase;self.prize=prize
     }
@@ -236,6 +251,98 @@ private struct GooseGachaBackdrop:View {
     }
 }
 
+/// Deterministic timed volleys, independent of the wallet and prize animation.
+struct GooseFireworksPlan {
+    let rarity:GooseRarity
+    var count:Int {rarity.rawValue+2}
+    let launchDuration=0.32
+    let burstDuration=1.48
+    let spacing=0.39
+    var duration:Double {Double(count-1)*spacing+launchDuration+burstDuration}
+    func center(_ index:Int)->CGPoint {
+        let locations:[CGPoint]=[.init(x:0.23,y:0.27),.init(x:0.77,y:0.22),.init(x:0.14,y:0.46),.init(x:0.86,y:0.43),.init(x:0.32,y:0.14),.init(x:0.68,y:0.13)]
+        return locations[index]
+    }
+    func localTime(_ index:Int,elapsed:Double)->Double {elapsed-Double(index)*spacing}
+    static func fixtureChecks()->Bool {
+        for (index,rarity) in GooseRarity.allCases.enumerated() {
+            let plan=Self(rarity:rarity)
+            guard plan.count==index+2,plan.duration>1,plan.duration<4,
+                  plan.localTime(0,elapsed:0)==0,
+                  abs(plan.localTime(plan.count-1,elapsed:plan.duration)-(plan.launchDuration+plan.burstDuration))<0.0001 else{return false}
+            let centers=(0..<plan.count).map{plan.center($0)}
+            guard centers.allSatisfy({(0.1...0.9).contains($0.x) && (0.1...0.5).contains($0.y)}),Set(centers.map{String(describing:$0)}).count==plan.count else{return false}
+        }
+        return true
+    }
+}
+
+/// Lightweight, original firework particles on the layer behind the cabinet.
+/// Each volley has a curved launch trace, a rapid bloom, then falling sparks.
+private struct GooseFireworksFrame:View {
+    let plan:GooseFireworksPlan
+    let elapsed:Double
+    var body:some View {
+        Canvas { context,size in
+            let w=Double(size.width),h=Double(size.height)
+            let tint=plan.rarity.tint
+            let radius=min(w*0.16,h*0.27)
+            for i in 0..<plan.count {
+                let t=plan.localTime(i,elapsed:elapsed)
+                guard t>=0,t<plan.launchDuration+plan.burstDuration else{continue}
+                let center=plan.center(i),cx=Double(center.x)*w,cy=Double(center.y)*h
+                if t<plan.launchDuration {
+                    let f=t/plan.launchDuration
+                    let e=1-pow(1-f,1.35)
+                    let sx=w*(i%2==0 ? 0.39:0.61),sy=h*0.96
+                    let x=sx+(cx-sx)*e,y=sy+(cy-sy)*e
+                    var trace=Path();trace.move(to:CGPoint(x:sx+(cx-sx)*max(0,e-0.15),y:sy+(cy-sy)*max(0,e-0.15)))
+                    trace.addLine(to:CGPoint(x:x,y:y))
+                    context.stroke(trace,with:.color(tint.opacity(0.35)),style:StrokeStyle(lineWidth:5,lineCap:.round))
+                    context.stroke(trace,with:.color(tint.opacity(0.96)),style:StrokeStyle(lineWidth:1.8,lineCap:.round))
+                    context.fill(Path(ellipseIn:CGRect(x:x-3,y:y-3,width:6,height:6)),with:.color(.white.opacity(0.88)))
+                    continue
+                }
+                let age=(t-plan.launchDuration)/plan.burstDuration
+                let expansion=1-pow(1-age,2.45)
+                let gravity=radius*0.48*age*age
+                let fade=pow(max(0,1-age),0.88)
+                let flash=max(0,1-age*7)
+                let centerRadius=7+radius*0.18*expansion
+                context.fill(Path(ellipseIn:CGRect(x:cx-centerRadius,y:cy-centerRadius,width:centerRadius*2,height:centerRadius*2)),with:.radialGradient(Gradient(colors:[tint.opacity(0.40*flash),.clear]),center:CGPoint(x:cx,y:cy),startRadius:0,endRadius:centerRadius))
+                let count=34+plan.rarity.rawValue*3
+                for p in 0..<count {
+                    let seed=Double((p*73+i*37+17)%101)/101
+                    let theta=Double(p)*2*Double.pi/Double(count)+Double(i)*0.71+seed*0.24
+                    let length=radius*(0.54+0.50*seed)
+                    let dx=cos(theta)*length,dy=sin(theta)*length
+                    let x=cx+dx*expansion,y=cy+dy*expansion+gravity
+                    let prior=max(0,age-0.115),trail=1-pow(1-prior,2.45)
+                    let tx=cx+dx*trail,ty=cy+dy*trail+radius*0.48*prior*prior
+                    let shimmer=0.76+0.24*sin(Double(p)*1.31+age*23)
+                    let alpha=fade*shimmer
+                    var ray=Path();ray.move(to:CGPoint(x:tx,y:ty));ray.addLine(to:CGPoint(x:x,y:y))
+                    let width=1.5+seed*1.0
+                    context.stroke(ray,with:.color(tint.opacity(alpha*0.40)),style:StrokeStyle(lineWidth:width*3,lineCap:.round))
+                    context.stroke(ray,with:.color(tint.opacity(alpha*0.92)),style:StrokeStyle(lineWidth:width,lineCap:.round))
+                    let s=1.8+seed*2.2
+                    context.fill(Path(ellipseIn:CGRect(x:x-s/2,y:y-s/2,width:s,height:s)),with:.color(tint.opacity(alpha)))
+                    if p%5==0 {context.fill(Path(ellipseIn:CGRect(x:x-0.7,y:y-0.7,width:1.4,height:1.4)),with:.color(.white.opacity(alpha*0.67)))}
+                }
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+private struct GooseGachaFireworks:View {
+    let plan:GooseFireworksPlan
+    let start:Date
+    var body:some View {
+        TimelineView(.animation(minimumInterval:1.0/30)) { timeline in
+            GooseFireworksFrame(plan:plan,elapsed:timeline.date.timeIntervalSince(start))
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 /// The machine opens in-place over the Settings content. Only display effects
 /// are skippable; ownership and debit were committed before the first coin.
 @MainActor struct GooseGachaView:View {
@@ -281,6 +388,10 @@ private struct GooseGachaBackdrop:View {
                     }.buttonStyle(.plain).accessibilityLabel("Закрыть автомат")
                 }.padding(.horizontal,27).padding(.top,19)
                 ZStack(alignment:.bottom) {
+                    if !reduceMotion,let start=presentation.fireworksStart,let hat=presentation.prize {
+                        GooseGachaFireworks(plan:GooseFireworksPlan(rarity:hat.rarity),start:start)
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }
                     helix(front:false)
                     GooseMachine3DView(phase:presentation.phase,prize:presentation.prize,owned:presentation.owned,animate:!fixture && !reduceMotion && !presentation.instantReveal,spin:spin)
                         .frame(maxWidth:710,maxHeight:.infinity)
@@ -321,7 +432,7 @@ private struct GooseGachaBackdrop:View {
                 }
             }}
         }
-        .onDisappear{presentation.task?.cancel()}
+        .onDisappear{presentation.task?.cancel();presentation.resetFireworks()}
         .onChange(of:initialBalance){_,new in presentation.balance=new}
         .onChange(of:initialOwned){_,new in presentation.owned=new}
     }
@@ -355,7 +466,7 @@ private struct GooseGachaBackdrop:View {
                         HStack(spacing:7){
                             Text("Получить ещё одну").font(.system(size:15,weight:.semibold,design:.rounded))
                             Image(nsImage:QuackCoinArt.image).resizable().frame(width:18,height:18)
-                            Text("50").monospacedDigit().bold()
+                            Text(GooseGacha.cost.formatted()).monospacedDigit().bold()
                         }.padding(.vertical,10).padding(.horizontal,14)
                          .background(.white.opacity(0.10),in:RoundedRectangle(cornerRadius:11))
                          .overlay{RoundedRectangle(cornerRadius:11).strokeBorder(gold.opacity(0.55),lineWidth:1)}
@@ -366,7 +477,7 @@ private struct GooseGachaBackdrop:View {
                     HStack(spacing:6){Image(systemName:"arrow.triangle.2.circlepath").font(.system(size:15,weight:.semibold))
                         Text("Повернуть ручку").font(.system(size:16,weight:.bold,design:.rounded))
                         Image(nsImage:QuackCoinArt.image).resizable().frame(width:20,height:20)
-                        Text("50").font(.system(size:17,weight:.heavy,design:.rounded)).monospacedDigit()}
+                        Text(GooseGacha.cost.formatted()).font(.system(size:17,weight:.heavy,design:.rounded)).monospacedDigit()}
                         .foregroundStyle(gold).padding(7).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(!canRoll).opacity(canRoll ? 1:0.40)
             }
@@ -396,6 +507,7 @@ private struct GooseGachaBackdrop:View {
         guard presentation.phase.rolling,let prize=presentation.prize else{return}
         presentation.task?.cancel();presentation.task=nil
         presentation.instantReveal=true
+        if !reduceMotion {presentation.launchFireworks(rarity:prize.rarity)}
         if presentation.reelStart==nil {presentation.reelStart=Date()}
         withAnimation(.easeOut(duration:0.18)){
             presentation.phase = .revealed;presentation.last=prize
@@ -406,6 +518,7 @@ private struct GooseGachaBackdrop:View {
         let previousOwned=presentation.owned
         guard let receipt=onRoll() else{return}
         presentation.task?.cancel()
+        presentation.resetFireworks()
         presentation.instantReveal=false
         presentation.balance=receipt.balance;presentation.owned=receipt.owned;presentation.prize=receipt.hat
         let duration=autoFixtureSpin ? 4.7:Double.random(in:3...7)
@@ -425,6 +538,7 @@ private struct GooseGachaBackdrop:View {
             guard await pause(duration-0.82) else{return}
             presentation.phase = .dropping
             guard await pause(0.82) else{return}
+            if !reduceMotion {presentation.launchFireworks(rarity:receipt.hat.rarity)}
             withAnimation(.easeOut(duration:0.22)){presentation.phase = .lifting}
             guard await pause(0.65) else{return}
             withAnimation(.easeInOut(duration:0.40)){presentation.phase = .opening}
@@ -445,6 +559,15 @@ private struct GooseGachaBackdrop:View {
         let img=renderer.snapshot(atTime:0,with:CGSize(width:480,height:580),antialiasingMode:.multisampling4X)
         guard let tiff=img.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff),let png=rep.representation(using:.png,properties:[:]) else{return false}
         try? png.write(to:URL(fileURLWithPath:"/tmp/goose-gacha-3d-machine.png"))
-        return png.count>10000
+        let sample=ImageRenderer(content:ZStack {
+            Color(red:0.055,green:0.045,blue:0.06)
+            GooseFireworksFrame(plan:GooseFireworksPlan(rarity:.legendary),elapsed:1.12)
+            Image(nsImage:img).resizable().scaledToFit().frame(height:480)
+        }.frame(width:760,height:540))
+        sample.scale=1
+        if let art=sample.nsImage,let tiff=art.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let bytes=bitmap.representation(using:.png,properties:[:]) {
+            try? bytes.write(to:URL(fileURLWithPath:"/tmp/goose-gacha-fireworks-preview.png"))
+        }
+        return png.count>10000 && GooseFireworksPlan.fixtureChecks()
     }
 }

@@ -70,7 +70,7 @@ extension GooseApp {
         beginDelivery(GooseRemark(text:"Смотри, что я откопал!",meme:true,source:"Случайный мем"),category:"general computer use",preferGIF:true,manual:manual)
     }
     func beginDelivery(_ remark:GooseRemark,category:String,preferGIF:Bool=false,withNote:Bool=false,rewardContent:Bool=true,manual:Bool=false) {
-        guard !hidden,!isNapping,journey==nil,dragOffset==nil else{return}
+        guard featureEnabled(.jokes),!hidden,!isNapping,journey==nil,dragOffset==nil else{return}
         releaseCursor()
         bubble.orderOut(nil);bubbleUntil=0;goose.carrying=false
         memePanel.orderOut(nil);memeUntil=0
@@ -265,7 +265,7 @@ extension GooseApp {
                         w.setFrameOrigin(P(max(j.screen.minX+8,min(j.screen.maxX-s.width-8,origin.x)),max(j.screen.minY+8,min(j.screen.maxY-s.height-8,origin.y))))
                         (w as? CarriedMemeWindow)?.beingCarried=false;w.ignoresMouseEvents=false;w.level = .normal;carriedWindow=nil
                         w.orderFrontRegardless()
-                        if j.coinEligible && w.isVisible {awardQuackCoins(5,manual:j.coinManual)}
+                        if j.coinEligible && w.isVisible {awardQuackCoins(GooseWallet.contentReward,manual:j.coinManual)}
                     }
                     speak(j.remark)
                     lastSource=(j.note ? "Записка":j.asset?.sourceName ?? "Интернет")+" · "+j.remark.source
@@ -284,6 +284,7 @@ extension GooseApp {
         return true
     }
     @objc func togglePrank() {
+        guard featureEnabled(.cursorTheft) else{return}
         if !hotkey.registered {showLocal(GooseRemark(text:"Не могу схватить курсор без работающего ⌘G. Освободи сочетание клавиш.",meme:false,source:"Безопасность"));return}
         prankEnabled.toggle()
         if prankEnabled {
@@ -304,7 +305,12 @@ extension GooseApp {
         dismissalReaction.cancel();angerStart=0
         let wasPrank=chaseAt != nil || pull != nil || manualPrank
         chaseAt=nil;pull=nil;cursorCoinAwarded=false;cursorRewardManual=false;lastWarp=nil;pullAnchor=nil;pullBodyOrigin=nil;captureReadyAt=0;manualPrank=false;manualPrankExpires=0;chaseMoving=false
-        if wasPrank {if historyPreview.first?.title==GooseAction.steal.title {recordResult("Курсор отпущен")};nextPrank=Date().timeIntervalSinceReferenceDate+Double.random(in:temperament.prankInterval)}
+        if wasPrank {
+            if historyPreview.first?.title==GooseAction.steal.title {recordResult("Курсор отпущен")}
+            let now=Date().timeIntervalSinceReferenceDate
+            nextPrank=now+Double.random(in:temperament.prankInterval)
+            goal=position;walkingSpeed=0;returningHome=false;nextMove=max(nextMove,now+1)
+        }
         mouseIdleSince=Date().timeIntervalSinceReferenceDate
         if panel != nil {applyLayer(forceFront:journey != nil)}
     }
@@ -353,7 +359,7 @@ extension GooseApp {
             if hypot(mouse.x-target.x,mouse.y-target.y)>0.8 || now-plan.start>=plan.duration {
                 if !warpCursor(to:target,mouse:mouse) {prankEnabled=false;releaseCursor();lastStatus="Захват курсора недоступен в системе";return false}
                 if !cursorCoinAwarded && hypot(target.x-plan.origin.x,target.y-plan.origin.y)>1 {
-                    cursorCoinAwarded=true;awardQuackCoins(15,manual:cursorRewardManual)
+                    cursorCoinAwarded=true;awardQuackCoins(GooseWallet.cursorReward,manual:cursorRewardManual)
                 }
             }
             lastWarp=target
@@ -374,10 +380,15 @@ extension GooseApp {
             // Stable approach offset, independent of animated head/bill.
             let offset=P(petSize.width/2+cos(heading)*34*sizeFactor,
                          petSize.height/2+sin(heading)*24*sizeFactor)
-            let dest=P(mouse.x-offset.x,mouse.y-offset.y)
+            let rawDest=P(mouse.x-offset.x,mouse.y-offset.y)
+            let dest=GooseScreenMotion.clampPoint(rawDest,to:screenFor(mouse).frame)
+            let frames=NSScreen.screens.map(\.frame)
+            guard let waypoint=GooseScreenMotion.waypoint(from:position,to:dest,frames:frames) else {releaseCursor();return false}
             let beak=goose.beakAnchor
             let close=hypot(mouse.x-position.x-beak.x,mouse.y-position.y-beak.y)
-            if close<(captureReadyAt>0 ? 30:22)*sizeFactor || moveSpecial(to:dest,dt:dt,speed:245) {
+            let nearBill=close<(captureReadyAt>0 ? 30:22)*sizeFactor
+            let atDestination=nearBill ? false:moveSpecial(to:waypoint,dt:dt,speed:245)
+            if nearBill || (atDestination && waypoint==dest && dest==rawDest) {
                 if captureReadyAt==0 {captureReadyAt=now}
                 goose.walking=false
                 if now-captureReadyAt>0.22 {

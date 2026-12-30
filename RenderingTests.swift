@@ -14,9 +14,63 @@ import Metal
             guard condition() else { fatalError(message) }
             checked += 1
         }
-        if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil {
+        if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil && !CommandLine.arguments.contains("--hatfx-only") {
             check(GooseHatMeshLibrary.directionalFixtureChecks(),"Blender directional features face bill; independent bunny ears")
         }
+        func checkHatEffects() {
+            goose.setHat(.halo)
+            let haloBase=goose.hatEffectFixture(at:0),haloPeak=goose.hatEffectFixture(at:1.25),haloTrough=goose.hatEffectFixture(at:3.75)
+            check(haloBase.positions.count==1 && !haloBase.castsShadow && haloPeak.offset>0.01 && haloTrough.offset < -0.01 && abs(haloPeak.offset)<0.025 && abs(haloTrough.offset)<0.025,"Gentle halo bob and non-shadow-casting glow")
+            check(haloPeak.opacities.first! > haloBase.opacities.first! && haloPeak.opacities.first!<0.75 && goose.hatMountValid,"Subtle halo pulse anchored to head")
+            goose.setHat(.crown)
+            let crownBase=goose.hatEffectFixture(at:0),crownNext=goose.hatEffectFixture(at:1.25)
+            check(crownBase.positions.count==2 && !crownBase.castsShadow && crownBase.positions != crownNext.positions && crownBase.opacities != crownNext.opacities && crownNext.opacities.allSatisfy{$0<=0.18} && crownNext.offset==0,"Subtle moving glints on mounted crown")
+            goose.setHat(.none);check(!goose.hasHat && goose.hatMountValid && goose.hatEffectFixture(at:1).positions.isEmpty,"Removing hat leaves no model node or effects")
+        }
+        if CommandLine.arguments.contains("--hatfx-only") {
+            goose.setBodyStyle(.adult)
+            goose.configureSafeCanvas(logicalFrame:CGRect(x:0,y:0,width:194,height:156))
+            checkHatEffects()
+            for hat in [GooseHat.halo,.crown] {
+                goose.setHat(hat)
+                check(goose.renderingFixture(outline:12,antialias:2,resolution:150,backing:2) != nil,"Native render with effect \(hat.title)")
+            }
+            print("HAT_EFFECTS_OK: \(checked) checks")
+            return
+        }
+        // Test each quality and the actual alpha of rendered shadows.
+        let shadowGoose=Goose3DView(frame:CGRect(x:0,y:0,width:194,height:156))
+        shadowGoose.configureSafeCanvas(logicalFrame:CGRect(x:0,y:0,width:194,height:156))
+        func shadowPixels(_ outline:Int)->(Int,Int,Double) {
+            guard let (image,_,_,_)=shadowGoose.renderingFixture(outline:outline,antialias:2,resolution:100,backing:2,outlineColor:0x17dfff),
+                  let tiff=image.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff) else{fatalError("Shadow render failed")}
+            var faint=0,cyan=0;var alphaSum=0.0
+            for y in 0..<rep.pixelsHigh {for x in 0..<rep.pixelsWide {
+                if let p=rep.colorAt(x:x,y:y) {
+                    if p.alphaComponent>0.012 && p.alphaComponent<0.22 && max(p.redComponent,p.greenComponent,p.blueComponent)<0.2 {faint+=1;alphaSum+=Double(p.alphaComponent)}
+                    if p.alphaComponent>0.8 && p.redComponent<0.38 && p.greenComponent>0.6 && p.blueComponent>0.7 {cyan+=1}
+                }
+            }}
+            return (faint,cyan,alphaSum)
+        }
+        shadowGoose.configureShadow(quality:0,strength:1)
+        let off=shadowPixels(0),bareStroke=shadowPixels(8).1
+        for quality in 1...4 {
+            shadowGoose.configureShadow(quality:quality,strength:1)
+            let state=shadowGoose.shadowFixture
+            check(state.quality==quality && state.visible && state.castsMesh==(quality>=2),"Shadow quality mode \(quality)")
+            let on=shadowPixels(0),stroke=shadowPixels(8)
+            print("Shadow \(quality): faint \(on.0), outline \(stroke.1), no shadow outline \(bareStroke)")
+            check(on.0>off.0+10,"Rendered shadow is visible in quality \(quality)")
+            check(abs(stroke.1-bareStroke)<max(60,bareStroke/15),"Shadow does not enter outline in mode \(quality)")
+            shadowGoose.configureShadow(quality:quality,strength:0.5)
+            let half=shadowPixels(0)
+            check(half.2<on.2 && half.2>off.2,"Intermediate shadow strength affects rendered alpha in mode \(quality)")
+            shadowGoose.configureShadow(quality:quality,strength:0)
+            check(!shadowGoose.shadowFixture.visible && !shadowGoose.shadowFixture.castsMesh,"Zero strength disables shadow")
+        }
+        shadowGoose.configureShadow(quality:4,strength:1)
+        if CommandLine.arguments.contains("--shadow-only") {print("SHADOW_TESTS_OK: \(checked) checks");return}
         goose.setPlumage(index: 5)
         for aa in 0...2 {
             for percent in [50, 70, 100, 120, 150] {
@@ -59,9 +113,15 @@ import Metal
         check(Goose3DView.plumageNames.count == 7, "Expected seven stable plumage variants")
         goose.setPlumage(index: 6)
         check(goose.renderingFixture(outline: 6, antialias: 2, resolution: 70) != nil, "Mandarin duck render failed")
-        let sizes=GooseBodyStyle.allCases.filter{!$0.isRubber}
-        check(sizes.count==5 && zip(sizes.dropFirst(),sizes).allSatisfy{$0.0.factor>$0.1.factor},"Five unique ascending sizes")
+        let sizes=GooseBodyStyle.livingPresets.filter{$0 != .custom}
+        check(sizes.count==7 && zip(sizes.dropFirst(),sizes).allSatisfy{$0.0.factor>$0.1.factor},"Seven unique ascending sizes")
         check(sizes.first!.head>sizes.last!.head && sizes.first!.neck<sizes.last!.neck && sizes.last!.torso.z>sizes.first!.torso.z,"Real proportion changes by age and build")
+        let smallest=GooseCustomBody(size:0,age:0,plumpness:0,neck:0)
+        let biggest=GooseCustomBody(size:9,age:9,plumpness:9,neck:9)
+        check(smallest.factor<biggest.factor && smallest.torso.z<biggest.torso.z && smallest.neckScale<biggest.neckScale && biggest.isSage && !smallest.isSage,"Independent custom morphology bounds")
+        goose.setCustomBody(biggest);goose.setBodyStyle(.custom)
+        check(goose.renderingFixture(outline:3,antialias:2,resolution:100) != nil,"Custom sage native rendering")
+        goose.setCustomBody(.standard)
         for style in GooseBodyStyle.allCases {
             goose.setBodyStyle(style)
             check(goose.renderingFixture(outline:3,antialias:2,resolution:70) != nil,"Shape render failed: \(style.title)")
@@ -83,19 +143,23 @@ import Metal
         check(goose.uprightVectorY < -0.99 && goose.plantedFeet.allSatisfy{!$0},"Backspin rotates the complete rig onto the back")
         goose.idleRoutineProgress=1;goose.syncPose();goose.idleRoutine=nil
         check(goose.uprightVectorY > 0.99,"Backspin recovers upright")
-        check(GooseHat.allCases.count==54 && GooseHat.make(.none)==nil,"Fifty-three accessories and no-hat default")
+        check(GooseHat.allCases.count==55 && GooseHat.make(.none)==nil,"Fifty-four accessories and no-hat default")
         for hat in GooseHat.allCases {
             goose.setHat(hat)
             check(goose.hatMountValid && goose.hasHat == (hat != .none),"Hat mount/removal: \(hat.title)")
             check(goose.renderingFixture(outline:3,antialias:2,resolution:70) != nil,"Hat render: \(hat.title)")
         }
+        goose.setHat(.mallardHelmet);goose.honk=1;goose.syncPose()
+        check(goose.mallardBillMaskActive && goose.hatMountValid,"Full mallard helmet masks the original bill even during honks")
+        goose.honk=0;goose.setHat(.none)
+        check(!goose.mallardBillMaskActive,"Removing helmet restores the original bill")
         goose.setHat(.teemo)
         for style in GooseBodyStyle.allCases {
             goose.setBodyStyle(style)
             check(goose.hatMountValid && goose.hasHat,"Accessory follows each size and the rigid duck")
             check(goose.renderingFixture(outline:12,antialias:2,resolution:70) != nil,"Accessory render on body style: \(style.title)")
         }
-        goose.setHat(.none);check(!goose.hasHat && goose.hatMountValid,"Removing hat leaves no model node")
+        checkHatEffects()
         // Exact logical anchors are invariant across the padded canvas.
         goose.setBodyStyle(.adult);goose.setPlumage(index:0);goose.setHat(.none)
         goose.idleRoutine=nil;goose.lookHeading=nil;goose.walking=false;goose.lifted=false;goose.screenHeading=0
@@ -148,7 +212,12 @@ import Metal
             if pattern != .none {check(Goose3DView.rubberPatternTexture(base:0x68c0df,pattern:pattern,colors:[0x263d58,0xf1f0f1,0x819db9]) != nil,"Pattern texture \(pattern.title)")}
             check(goose.renderingFixture(outline:6,antialias:2,resolution:150,backing:1) != nil,"Rubber custom pattern native render \(pattern.title)")
         }
-        goose.setBodyStyle(.adult);check(goose.rubberColorIndex==12 && goose.rubberPattern == .camo,"Rubber appearance survives switching to goose")
+        goose.setBodyStyle(.adult);check(goose.rubberColorIndex==12 && goose.rubberPattern == .speckles,"Rubber appearance survives switching to goose")
+        goose.setBodyStyle(.rubber)
+        for base in Goose3DView.rubberColors.indices {
+            goose.setRubberAppearance(index:base,custom:0x68c0df,pattern:.camo,patternColors:[0x123456,0x987654,0xaabbcc],customPatternColors:true)
+            check(goose.rubberColorIndex==base && goose.rubberEffectivePatternColors==[0x123456,0x987654,0xaabbcc],"Custom pattern palette independent of preset base \(base)")
+        }
         print("RENDERING_TESTS_OK: \(checked) checks")
     }
     /// Live CAMetalLayer regression: unlike texture readback, this exercises

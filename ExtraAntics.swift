@@ -182,7 +182,7 @@ final class DustView:NSView {
         dustView.frame=CGRect(origin:.zero,size:dustPanel.frame.size)
         dustPanel.contentView=dustView
         dustPanel.level=panel.level
-        fxPanel=makePanel(rect:CGRect(x:0,y:0,width:220,height:180))
+        fxPanel=makePanel(rect:CGRect(x:0,y:0,width:220,height:220))
         fxView.frame=CGRect(origin:.zero,size:fxPanel.frame.size);fxPanel.contentView=fxView
     }
     func clearTracks() {
@@ -273,7 +273,7 @@ final class DustView:NSView {
         playHonk(now:now,quietQuack:true)
     }
     func triggerHonk(now:Double,force:Bool=false) {
-        guard !hidden,!isNapping,goose.burrow<0.2,journey==nil || force else{return}
+        guard featureEnabled(.sounds),!hidden,!isNapping,goose.burrow<0.2,journey==nil || force else{return}
         guard honkEnabled || force else{return}
         honkRemaining=force ? Int.random(in:2...4) : Int.random(in:1...3)
         nextHonk=now+Double.random(in:35...85)
@@ -283,7 +283,7 @@ final class DustView:NSView {
     /// action. They never interrupt queued/manual sounds or speech synthesis.
     func updateChatQuack(now:Double,pose:GooseChatPose) {
         if chatQuackActive && now>=honkUntil {chatQuackActive=false}
-        if pose == .none || !honkEnabled {
+        if pose == .none || !honkEnabled || !featureEnabled(.sounds) {
             if chatQuackActive {
                 honkPlayer?.stop();honkUntil=0;goose.honk=0;chatQuackActive=false
             }
@@ -305,6 +305,7 @@ final class DustView:NSView {
         lastChatPose=pose
     }
     func playHonk(now:Double,quietQuack:Bool=false) {
+        guard featureEnabled(.sounds) else{honkRemaining=0;return}
         honkRemaining=max(0,honkRemaining-1)
         honkStart=now;honkUntil=now+0.85
         let testing=CommandLine.arguments.contains(where:{$0.hasPrefix("--probe-") || $0=="--smoke-ui"})
@@ -500,9 +501,11 @@ final class GooseFXView:NSView {
             // Short, non-blocking reward drift; positive rewards only. The
             // same crown/duck icon appears in the persistent wallet.
             let t=coinProgress
-            let alpha=min(1,t*11)*min(1,(1-t)*4)
+            let alpha=min(1,t*12)*min(1,(1-t)*2.6)
             let x=head.x-7+sin(t*2.2)*4
-            let y=head.y+15+42*t
+            // The reward drifts continuously upward and dissolves, with
+            // enough transparent panel height to keep it fully visible.
+            let y=head.y+15+76*t
             NSGraphicsContext.saveGraphicsState()
             let shadow=NSShadow();shadow.shadowColor=rgb(0x201006,alpha*0.44);shadow.shadowBlurRadius=3;shadow.shadowOffset=CGSize(width:0,height:-1);shadow.set()
             let label="+\(coinAmount)" as NSString
@@ -561,7 +564,7 @@ final class GooseFXView:NSView {
         let sleep=isNapping
         let anger=(now-angerStart)/1.55
         let angry=angerStart>0 && anger>0 && anger<1 && !sleep
-        let coinProgress=(now-coinRewardAt)/1.65
+        let coinProgress=(now-coinRewardAt)/1.9
         let coin=coinRewardAmount>0 && coinRewardAt>0 && coinProgress>=0 && coinProgress<1
         guard !hidden,!actualUnder,goose.burrow<0.2,(goose.honk>0 || (hearts>0 && hearts<1) || think || sleep || coin || angry) else{fxPanel.orderOut(nil);return}
         // Anchor the effect panel to the head, not the entire desktop.

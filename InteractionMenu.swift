@@ -44,7 +44,7 @@ import SwiftUI
                                    canSteal:app.prankEnabled && app.hotkey.registered,
                                    sleeping:app.isNapping,
                                    onAction:{ [weak self] action in self?.perform(action) },
-                                   onClose:{ [weak self] in self?.close() })
+                                   onClose:{ [weak self] in self?.close() },disabledFeatures:app.disabledFeatures)
         window.contentViewController = NSHostingController(rootView:view)
         panel = window
         window.orderFrontRegardless()
@@ -74,8 +74,9 @@ import SwiftUI
         guard let app else { close(); return }
         close()
         switch action {
-        case .chat: app.openGooseChat()
+        case .chat: if app.featureEnabled(.conversations){app.openGooseChat()}
         case .task(let item):
+            guard app.actionAllowed(item) else{return}
             if item.requiresObservation && !app.observing { return }
             if item.requiresInternet && !app.internetMemes { return }
             if item == .steal && (!app.prankEnabled || !app.hotkey.registered) { return }
@@ -143,6 +144,8 @@ private struct GooseRadialView: View {
     let onAction: (GooseRadialAction) -> Void
     let onClose: () -> Void
     var fixture=false
+    var disabledFeatures:Set<GooseFeature>=[]
+    private func enabled(_ feature:GooseFeature)->Bool {!disabledFeatures.contains(feature)}
     @ObservedObject private var state=RadialViewState()
     private var page:RadialPage {state.page}
     private var shown:Bool {state.shown}
@@ -160,16 +163,18 @@ private struct GooseRadialView: View {
     }
 
     private var mainItems:[RadialItem] {
-        [
-            item("Поговорить","bubble.left.and.bubble.right") {onAction(.chat)},
-            item("Принеси мем","photo.on.rectangle",enabled:internet) {if observing {navigate(.meme)} else {onAction(.task(.randomMeme))}},
-            item("Принеси GIF","play.rectangle",enabled:internet) {if observing {navigate(.gif)} else {onAction(.task(.trendingGIF))}},
-            item("Шутка","face.smiling") {if observing {navigate(.joke)} else {onAction(.task(.joke))}},
-            item("Совет","lightbulb") {if observing {navigate(.advice)} else {onAction(.task(.randomTip))}},
-            item("Га-га!","speaker.wave.2") {onAction(.task(.honk))},
-            item(sleeping ? "Разбудить":"Пусть поспит","moon.zzz"){onAction(.task(.nap))},
-            item("Укради курсор","cursorarrow.rays",enabled:canSteal){onAction(.task(.steal))}
-        ]
+        var items:[RadialItem]=[]
+        if enabled(.conversations){items.append(item("Поговорить","bubble.left.and.bubble.right"){onAction(.chat)})}
+        if enabled(.jokes) {
+            items.append(item("Принеси мем","photo.on.rectangle",enabled:internet){if observing && enabled(.observation){navigate(.meme)}else{onAction(.task(.randomMeme))}})
+            items.append(item("Принеси GIF","play.rectangle",enabled:internet){if observing && enabled(.observation){navigate(.gif)}else{onAction(.task(.trendingGIF))}})
+            items.append(item("Шутка","face.smiling"){if observing && enabled(.observation){navigate(.joke)}else{onAction(.task(.joke))}})
+            items.append(item("Совет","lightbulb"){if observing && enabled(.observation){navigate(.advice)}else{onAction(.task(.randomTip))}})
+        }
+        if enabled(.sounds){items.append(item("Га-га!","speaker.wave.2"){onAction(.task(.honk))})}
+        items.append(item(sleeping ? "Разбудить":"Пусть поспит","moon.zzz"){onAction(.task(.nap))})
+        if enabled(.cursorTheft){items.append(item("Укради курсор","cursorarrow.rays",enabled:canSteal){onAction(.task(.steal))})}
+        return items
     }
 
     private var subItems:[RadialItem] {
@@ -178,7 +183,12 @@ private struct GooseRadialView: View {
         case .gif: return [item("По контексту","play.rectangle",enabled:observing && internet){onAction(.task(.contextGIF))},item("Трендовый","sparkles.tv",enabled:internet){onAction(.task(.trendingGIF))}]
         case .joke: return [item("По контексту","text.bubble",enabled:observing){onAction(.task(.comment))},item("Случайная","shuffle"){onAction(.task(.joke))}]
         case .advice: return [item("По контексту","lightbulb",enabled:observing){onAction(.task(.tip))},item("Случайный","shuffle"){onAction(.task(.randomTip))}]
-        case .more: return [item("Записка","note.text"){onAction(.task(.note))},item("Очередь","list.bullet"){onAction(.queue)},item("Настройки","gearshape"){onAction(.settings)}]
+        case .more:
+            var items:[RadialItem]=[]
+            if enabled(.jokes){items.append(item("Записка","note.text"){onAction(.task(.note))})}
+            items.append(item("Очередь","list.bullet"){onAction(.queue)})
+            items.append(item("Настройки","gearshape"){onAction(.settings)})
+            return items
         case .main: return []
         }
     }
@@ -201,7 +211,7 @@ private struct GooseRadialView: View {
                 Color.black.opacity(0.001).onTapGesture(perform:onClose)
                 if page == .main {
                     ForEach(Array(mainItems.enumerated()),id:\.offset) { index,entry in
-                        capsule(entry).position(positions[index])
+                        capsule(entry).position(positions[min(7,Int((Double(index)*8/Double(max(1,mainItems.count))).rounded()))])
                     }
                     Button { navigate(.more) } label: {
                         Text("Ещё ···").font(.system(size:12,weight:.medium,design:.rounded))

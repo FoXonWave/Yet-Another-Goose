@@ -147,7 +147,7 @@ struct GooseQueuePreview:Identifiable,Equatable {
     let id:UUID;let title:String;let detail:String;let isManual:Bool
 }
 struct GooseHistoryPreview:Identifiable,Equatable {
-    let id:UUID;let date:Date;let title:String
+    let id:UUID;let date:Date;let title:String;let action:GooseAction
     var context:String;var searchTerms:[String];var result:String
 }
 final class CarriedMemeWindow:NSWindow {
@@ -261,12 +261,17 @@ final class GoosePanel: NSPanel {
     var rubberCustomColor=RubberAppearance.defaultCustom
     var rubberPattern:RubberPattern = .none
     var rubberPatternColors=RubberAppearance.defaultPattern
+    var rubberPatternCustomEnabled=false
+    var effectiveRubberPatternColors:[UInt32] {
+        if rubberPatternCustomEnabled || rubberColorIndex==Goose3DView.rubberColors.count {return rubberPatternColors}
+        return RubberAppearance.presetPattern(base:Goose3DView.rubberColors[rubberColorIndex],pattern:rubberPattern)
+    }
     var selectedHat:GooseHat = .none
     lazy var coinWallet=GooseWallet(prefs:prefs)
     var coinBalance:Int {coinWallet.balance}
     var ownedHatIDs:[Int] {coinWallet.ownedHatIDs}
     var lastGachaHat:GooseHat? {coinWallet.lastGachaHat}
-    func spinGacha()->GooseGachaReceipt? {coinWallet.spin()}
+    func spinGacha()->GooseGachaReceipt? {featureEnabled(.hats) && featureEnabled(.gacha) ? coinWallet.spin():nil}
     var trialHat:GooseHat?
     private var trialDeadline:Double=0
     private var trialTask:Task<Void,Never>?
@@ -279,6 +284,74 @@ final class GoosePanel: NSPanel {
     var cursorRewardManual=false
     private var lastCoinTick:Double?
     private var economyRuntimeEnabled:Bool {!CommandLine.arguments.contains(where:{$0.hasPrefix("--")})}
+    var gooseShadowQuality=4
+    var gooseShadowStrength=1.0
+    var customBody=GooseCustomBody()
+    var lastLivingBodyStyle:Int {
+        let raw=prefs.object(forKey:"lastLivingBodyStyle") as? Int ?? GooseBodyStyle.adult.rawValue
+        if let style=GooseBodyStyle(rawValue:raw),!style.isRubber{return raw}
+        return GooseBodyStyle.adult.rawValue
+    }
+    var gooseNameInput:String {prefs.string(forKey:"gooseName") ?? "Кряк"}
+    var gooseName:String {
+        let name=gooseNameInput.trimmingCharacters(in:.whitespacesAndNewlines)
+        return name.isEmpty ? "Кряк":name
+    }
+    func setGooseName(_ value:String) {
+        // Preserve an in-progress space/empty input while editing; the displayed
+        // name independently falls back to Кряк for an empty value.
+        prefs.set(String(value.prefix(40)),forKey:"gooseName")
+    }
+    var disabledFeatures:Set<GooseFeature> {
+        Set((prefs.stringArray(forKey:"disabledGooseFeatures") ?? []).compactMap(GooseFeature.init(rawValue:)))
+    }
+    func featureEnabled(_ feature:GooseFeature)->Bool {!disabledFeatures.contains(feature)}
+    func actionAllowed(_ action:GooseAction)->Bool {
+        if action.requiresObservation && !featureEnabled(.observation){return false}
+        if ["text","meme","gif","advice"].contains(action.family) && !featureEnabled(.jokes){return false}
+        if action == .honk && !featureEnabled(.sounds){return false}
+        if action == .steal && !featureEnabled(.cursorTheft){return false}
+        if action == .aiNotice && !featureEnabled(.jokes) && !featureEnabled(.conversations){return false}
+        return true
+    }
+    func setFeature(_ feature:GooseFeature,enabled:Bool){
+        var disabled=disabledFeatures
+        if enabled {disabled.remove(feature)}else{disabled.insert(feature)}
+        prefs.set(disabled.map(\.rawValue).sorted(),forKey:"disabledGooseFeatures")
+        if !enabled {
+            actionQueue.remove{!actionAllowed($0.action)}
+            switch feature {
+            case .observation:
+                clearObservationPermissionPending();clearObservationUpdateContinuation()
+                cancelContextProviderAction()
+                observing=false;observer.stopTracking();GooseContextProviderStore.shared.resetToLocal()
+                statusItem?.button?.title="🪿";lastStatus="Наблюдение выключено"
+            case .jokes:
+                generation+=1;activeTask?.cancel();activeTask=nil;contextThinking=false;goose.thinking=false
+                if panel != nil {cancelDelivery();bubble?.orderOut(nil)}
+                pendingBubbleCoinReward=false
+            case .cursorTheft:prankEnabled=false;releaseCursor()
+            case .conversations:closeGooseChat()
+            case .sounds:
+                honkPlayer?.stop();honkRemaining=0;honkUntil=0;goose.honk=0
+                if synth.isSpeaking{synth.stopSpeaking(at:.immediate)}
+            case .hats:cancelHatTrial();goose.setHat(.none)
+            case .gacha:break
+            }
+        } else {
+            if feature == .cursorTheft {prankEnabled=hotkey.registered && (prefs.object(forKey:"prankEnabled") as? Bool ?? true)}
+            if feature == .hats {goose.setHat(selectedHat)}
+            if feature == .jokes {resetContentTimers(now:Date().timeIntervalSinceReferenceDate)}
+        }
+        closeInteractionMenu()
+    }
+    func applyGraphicsPreset(_ index:Int){
+        guard GooseGraphicsPreset.all.indices.contains(index) else{return}
+        let preset=GooseGraphicsPreset.all[index]
+        setShadowQuality(preset.shadow);setGooseAntialias(preset.antialias);setGooseRenderResolution(preset.resolution)
+    }
+    func setShadowQuality(_ value:Int){gooseShadowQuality=max(0,min(4,value));prefs.set(gooseShadowQuality,forKey:"gooseShadowQuality");goose.configureShadow(quality:gooseShadowQuality,strength:gooseShadowStrength)}
+    func setShadowStrength(_ value:Double){gooseShadowStrength=value.isFinite ? max(0,min(1,value)):1;prefs.set(gooseShadowStrength,forKey:"gooseShadowStrength");goose.configureShadow(quality:gooseShadowQuality,strength:gooseShadowStrength)}
     var gooseOutline=0
     var gooseOutlineColor:UInt32=0xffffff
     var gooseAntialias=1
@@ -353,14 +426,14 @@ final class GoosePanel: NSPanel {
     }
     func recordAction(_ entry:GooseActionQueue.Entry) {
         currentHistoryID=entry.id
-        historyPreview.insert(.init(id:entry.id,date:Date(),title:entry.action.title,context:"",searchTerms:[],result:"Выполняется"),at:0)
+        historyPreview.insert(.init(id:entry.id,date:Date(),title:entry.action.title,action:entry.action,context:"",searchTerms:[],result:"Выполняется"),at:0)
         if historyPreview.count>100 {historyPreview.removeLast(historyPreview.count-100)}
     }
     func recordResult(_ result:String,context:String?=nil,terms:[String]?=nil) {
         guard let id=currentHistoryID,let i=historyPreview.firstIndex(where:{$0.id==id}) else{return}
         historyPreview[i].result=String(result.prefix(180))
-        if let context {historyPreview[i].context=String(context.prefix(120))}
-        if let terms {historyPreview[i].searchTerms=Array(terms.prefix(8))}
+        if let context,historyPreview[i].action.requiresObservation {historyPreview[i].context=String(context.prefix(120))}
+        if let terms,historyPreview[i].action.requiresInternet {historyPreview[i].searchTerms=Array(terms.prefix(8))}
     }
     @objc func clearActionHistory(){historyPreview.removeAll();currentHistoryID=nil}
     static func actionMode(_ saved:Int,observing:Bool)->Int {observing ? (saved==0 ? 0:saved==1 ? 1:2):0}
@@ -414,6 +487,7 @@ final class GoosePanel: NSPanel {
     let demoContext=ScreenContext(app:"Browser",title:"Pizza delivery",text:"Pizza menu, delivery, cart")
     func applicationDidFinishLaunching(_ n:Notification) {
         NSApp.setActivationPolicy(.accessory)
+        let freshInstall=prefs.object(forKey:"behaviorVersion")==nil && prefs.object(forKey:"gooseBodyStyle")==nil
         observationScope=prefs.integer(forKey:"observationScope")==1 ? 1:0
         sound=prefs.bool(forKey:"voice"); spicy=prefs.object(forKey:"spicy") as? Bool ?? true
         textFrequency=GooseFrequency(rawValue:prefs.object(forKey:"textFrequency") as? Int ?? 2) ?? .moderate
@@ -433,11 +507,15 @@ final class GoosePanel: NSPanel {
         rubberCustomColor=RubberAppearance.clampedHex(UInt32(clamping:prefs.object(forKey:"rubberCustomColor") as? Int ?? Int(RubberAppearance.defaultCustom)))
         rubberPattern=RubberPattern(rawValue:prefs.integer(forKey:"rubberPattern")) ?? .none
         if let saved=prefs.array(forKey:"rubberPatternColors") as? [Int],saved.count==3 {rubberPatternColors=saved.map{RubberAppearance.clampedHex(UInt32(clamping:$0))}}
+        rubberPatternCustomEnabled=prefs.object(forKey:"rubberPatternCustomEnabled") as? Bool ?? (prefs.object(forKey:"rubberPatternColors") != nil)
         selectedHat=coinWallet.equipped
         if economyRuntimeEnabled {lastCoinTick=ProcessInfo.processInfo.systemUptime}
         if prefs.integer(forKey:"plumagePaletteVersion")<2 && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}){
             prefs.set(gooseColorIndex,forKey:"gooseColorIndex");prefs.set(2,forKey:"plumagePaletteVersion")
         }
+        gooseShadowQuality=max(0,min(4,prefs.object(forKey:"gooseShadowQuality") as? Int ?? 4))
+        gooseShadowStrength=Self.clampSoundVolume(prefs.object(forKey:"gooseShadowStrength") as? Double ?? 1)
+        if let data=prefs.data(forKey:"gooseCustomBody"),let profile=try? JSONDecoder().decode(GooseCustomBody.self,from:data){customBody=profile.clamped}
         gooseOutline=Self.clampedOutline(prefs.integer(forKey:"gooseOutline"))
         gooseOutlineColor=UInt32(clamping:prefs.object(forKey:"gooseOutlineColor") as? Int ?? 0xffffff) & 0xffffff
         gooseAntialias=Self.clampedAntialias(prefs.object(forKey:"gooseAntialias") as? Int ?? 1)
@@ -452,7 +530,8 @@ final class GoosePanel: NSPanel {
         adviceContentMode=max(0,min(2,prefs.object(forKey:"adviceContentMode") as? Int ?? 2))
         autoAdviceEnabled=prefs.object(forKey:"autoAdviceEnabled") as? Bool ?? true
         bodyStyle=GooseBodyStyle.migrated(prefs.object(forKey:"gooseBodyStyle") as? Int,legacy:prefs.double(forKey:"size"))
-        sizeFactor=bodyStyle.factor
+        sizeFactor=bodyStyle == .custom ? customBody.factor:bodyStyle.factor
+        if !bodyStyle.isRubber && ordinaryLaunch {prefs.set(bodyStyle.rawValue,forKey:"lastLivingBodyStyle")}
         follow=prefs.bool(forKey:"follow")
         internetMemes=prefs.object(forKey:"internetMemes") as? Bool ?? true
         if prefs.integer(forKey:"behaviorVersion")<3 {
@@ -476,15 +555,17 @@ final class GoosePanel: NSPanel {
         nextMud=scheduleStart+Double.random(in:mudInterval)
         nextIdleRoutine=scheduleStart+Double.random(in:Self.idleRoutineInterval(level:activityLevel))
         _=hotkey.register()
-        prankEnabled=hotkey.registered && (prefs.object(forKey:"prankEnabled") as? Bool ?? true) && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")})
+        prankEnabled=featureEnabled(.cursorTheft) && hotkey.registered && (prefs.object(forKey:"prankEnabled") as? Bool ?? true) && !CommandLine.arguments.contains(where:{$0.hasPrefix("--")})
         if prankEnabled {nextPrank=scheduleStart+Double.random(in:temperament.prankInterval)}
         setupMenu()
         setupWindows()
         goose.setPlumage(index:gooseColorIndex)
         applyRubberAppearance()
+        goose.setCustomBody(customBody)
         goose.setBodyStyle(bodyStyle)
-        goose.setHat(selectedHat)
+        goose.setHat(featureEnabled(.hats) ? selectedHat:.none)
         applyGooseRendering()
+        goose.configureShadow(quality:gooseShadowQuality,strength:gooseShadowStrength)
         contextSelectionWatch=GooseContextProviderStore.shared.$selectedID.dropFirst().removeDuplicates().sink { [weak self] _ in
             self?.cancelContextProviderAction()
         }
@@ -506,8 +587,12 @@ final class GoosePanel: NSPanel {
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(screenSleep),name:NSWorkspace.sessionDidResignActiveNotification,object:nil)
         // All panels, menu and timer infrastructure are ready before restoring
         // the single pending consent after macOS's permission-triggered relaunch.
-        if restoreObservationPermission(){clearObservationUpdateContinuation();return}
-        if restoreObservationAfterUpdate(){return}
+        if restoreObservationPermission(){clearObservationUpdateContinuation();_ = GooseOnboardingController.shared.resumeIfNeeded(for:self);return}
+        if restoreObservationAfterUpdate(){_ = GooseOnboardingController.shared.resumeIfNeeded(for:self);return}
+        if ordinaryLaunch {
+            if GooseOnboardingController.shared.resumeIfNeeded(for:self){return}
+            if freshInstall {GooseOnboardingController.shared.offerFirstRun(for:self);return}
+        }
         if CommandLine.arguments.contains("--demo") { show(GooseBrain.fallback(demoContext,meme:true,spicy:true),duration:12) }
         else if aiPreviouslyAvailable==false {
             showLocal(GooseRemark(text:"Га! Я тут теперь живу. Правая кнопка мыши на гусе подозрительно полезна… Apple Intelligence пока недоступна.",meme:false,source:"AI недоступна"),duration:12)
@@ -559,32 +644,17 @@ final class GoosePanel: NSPanel {
             i.image=NSImage(systemSymbolName:icon,accessibilityDescription:nil)
             m.addItem(i)
         }
-        func section(_ title:String){m.addItem(.separator());m.addItem(item(title,enabled:false))}
         add("Открыть настройки…",#selector(openSettings),"gearshape")
-        add("Поговорить с гусем…",#selector(openGooseChat),"bubble.left.and.bubble.right")
-        add("О приложении",#selector(openAbout),"info.circle")
-        add("Проверить обновления",#selector(checkUpdatesNow),"arrow.triangle.2.circlepath")
-        section("Случайное · без анализа экрана")
-        add("Случайная шутка",#selector(demoNow),"bubble.left")
-        add("Случайная записка",#selector(enqueueNote),"note.text")
-        add("Случайный совет",#selector(enqueueRandomTip),"lightbulb")
-        add("Случайный мем",#selector(enqueueRandomMeme),"photo",enabled:internetMemes)
-        add("Случайный трендовый GIF",#selector(enqueueTrendingGIF),"sparkles.tv",enabled:internetMemes)
-        section("По контексту · "+(observationScope==0 ? "активное окно":"весь экран"))
-        add("Шутка по контексту",#selector(commentNow),"text.bubble",enabled:observing)
-        add("Мем по контексту",#selector(memeNow),"photo.on.rectangle",enabled:observing && internetMemes)
-        add("GIF по контексту",#selector(contextGIFNow),"play.rectangle",enabled:observing && internetMemes)
-        add("Совет по контексту",#selector(tipNow),"lightbulb",enabled:observing)
-        section("Гусь")
-        add("Га-га!",#selector(enqueueHonk),"speaker.wave.2")
-        add("Укради курсор",#selector(enqueueSteal),"cursorarrow.rays",enabled:prankEnabled)
-        if chaseAt != nil || pull != nil {add("Отпустить курсор",#selector(releaseCursor),"hand.raised")}
-        add(isNapping ? "Разбудить гуся" : "Пусть поспит",#selector(toggleNap),"moon.zzz")
-        add("Закрыть все принесённые окна",#selector(dismissMeme),"xmark.rectangle",enabled:!memeWindows.isEmpty || journey != nil)
-        add("Очередь и история (\(pendingActionsCount))",#selector(openQueue),"list.bullet")
+        if featureEnabled(.hats) {add("Шапки (\(coinBalance.formatted()))",#selector(openHatShop),"theatermasks")}
+        if featureEnabled(.conversations) {add("Поговорить с гусем…",#selector(openGooseChat),"bubble.left.and.bubble.right")}
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
+        add("Проверить обновления (\(version))",#selector(checkUpdatesNow),"arrow.triangle.2.circlepath")
+        m.addItem(.separator())
+        add("Убрать мусор",#selector(dismissMeme),"trash",enabled:!memeWindows.isEmpty || journey != nil || memePanel?.isVisible==true)
+        add("Очистить очередь действий",#selector(clearActionQueue),"list.bullet",enabled:pendingActionsCount>0)
         m.addItem(.separator())
         add(hidden ? "Показать гуся" : "Спрятать гуся",#selector(toggleHidden),hidden ? "eye":"eye.slash")
-        let exitItem=item("Выход",#selector(quit));exitItem.keyEquivalent="g";exitItem.keyEquivalentModifierMask=[.command];m.addItem(exitItem)
+        let exitItem=item("Выйти",#selector(quit));exitItem.keyEquivalent="g";exitItem.keyEquivalentModifierMask=[.command];m.addItem(exitItem)
     }
     private func clearObservationUpdateContinuation(){
         if ordinaryLaunch {prefs.removeObject(forKey:ObservationUpdateContinuation.key);prefs.synchronize()}
@@ -596,7 +666,7 @@ final class GoosePanel: NSPanel {
         prefs.set(ticket.storage,forKey:ObservationUpdateContinuation.key);prefs.synchronize()
     }
     @discardableResult private func restoreObservationAfterUpdate()->Bool{
-        guard ordinaryLaunch else{return false}
+        guard ordinaryLaunch,featureEnabled(.observation) else{return false}
         let ticket=ObservationUpdateContinuation(storage:prefs.dictionary(forKey:ObservationUpdateContinuation.key))
         clearObservationUpdateContinuation() // consume before any action, even if invalid
         guard let ticket,let version=Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else{return false}
@@ -633,7 +703,7 @@ final class GoosePanel: NSPanel {
         lastStatus="Ожидаю разрешение записи экрана · до 15 минут"
     }
     @discardableResult private func restoreObservationPermission()->Bool {
-        guard ordinaryLaunch else{return false}
+        guard ordinaryLaunch,featureEnabled(.observation) else{clearObservationPermissionPending();return false}
         guard let stored=PendingObservationConsent(storage:prefs.dictionary(forKey:PendingObservationConsent.key)) else{
             clearObservationPermissionPending();return false
         }
@@ -664,7 +734,7 @@ final class GoosePanel: NSPanel {
         }
     }
     @discardableResult private func activateObservation(reopenSettings:Bool)->Bool {
-        guard !observing,!hidden,CGPreflightScreenCaptureAccess() else{return false}
+        guard featureEnabled(.observation),!observing,!hidden,CGPreflightScreenCaptureAccess() else{return false}
         // Consume the ticket before enabling; no automatic observation on
         // subsequent ordinary launches, even when macOS access remains granted.
         clearObservationPermissionPending()
@@ -678,6 +748,7 @@ final class GoosePanel: NSPanel {
         return true
     }
     @objc func toggleObserve() {
+        guard featureEnabled(.observation) else{return}
         clearObservationUpdateContinuation()
         if observing {pause(reason:"Наблюдение на паузе");return}
         if observationPermissionPending {
@@ -735,6 +806,7 @@ final class GoosePanel: NSPanel {
         if synth.isSpeaking {synth.stopSpeaking(at:.immediate)}
     }
     func enqueue(_ action:GooseAction,manual:Bool=true) {
+        guard actionAllowed(action) else{return}
         if manual {cancelIdleRoutine()}
         actionQueue.push(action,manual:manual)
     }
@@ -808,24 +880,30 @@ final class GoosePanel: NSPanel {
     }
     func setRubberPatternColor(_ index:Int,_ rgb:UInt32) {
         guard rubberPatternColors.indices.contains(index) else{return}
+        if !rubberPatternCustomEnabled && rubberColorIndex != Goose3DView.rubberColors.count {
+            let current=effectiveRubberPatternColors
+            for i in current.indices where rubberPatternColors.indices.contains(i) {rubberPatternColors[i]=current[i]}
+        }
+        rubberPatternCustomEnabled=true
         rubberPatternColors[index]=RubberAppearance.clampedHex(rgb)
+        prefs.set(true,forKey:"rubberPatternCustomEnabled")
         prefs.set(rubberPatternColors.map{Int($0)},forKey:"rubberPatternColors");applyRubberAppearance()
     }
     private func applyRubberAppearance() {
-        goose.setRubberAppearance(index:rubberColorIndex,custom:rubberCustomColor,pattern:rubberPattern,patternColors:rubberPatternColors)
+        goose.setRubberAppearance(index:rubberColorIndex,custom:rubberCustomColor,pattern:rubberPattern,patternColors:rubberPatternColors,customPatternColors:rubberPatternCustomEnabled)
     }
     func setGooseHat(_ index:Int){
-        guard let hat=GooseHat(rawValue:index),coinWallet.equip(hat) else{return}
+        guard featureEnabled(.hats),let hat=GooseHat(rawValue:index),coinWallet.equip(hat) else{return}
         selectedHat=coinWallet.equipped;prefs.set(selectedHat.rawValue,forKey:"gooseHat")
         cancelHatTrial()
     }
     func buyGooseHat(_ index:Int){
-        guard let hat=GooseHat(rawValue:index),coinWallet.purchase(hat) else{return}
+        guard featureEnabled(.hats),let hat=GooseHat(rawValue:index),coinWallet.purchase(hat) else{return}
         selectedHat=coinWallet.equipped;prefs.set(selectedHat.rawValue,forKey:"gooseHat")
         cancelHatTrial()
     }
     func tryGooseHat(_ index:Int){
-        guard let hat=GooseHat(rawValue:index) else{return}
+        guard featureEnabled(.hats),let hat=GooseHat(rawValue:index) else{return}
         trialTask?.cancel();trialHat=hat;trialDeadline=ProcessInfo.processInfo.systemUptime+30
         goose.setHat(hat)
         trialTask=Task{@MainActor [weak self] in
@@ -836,7 +914,8 @@ final class GoosePanel: NSPanel {
     }
     func cancelHatTrial(){
         trialTask?.cancel();trialTask=nil;trialHat=nil;trialDeadline=0
-        if goose.selectedHat != selectedHat {goose.setHat(selectedHat)}
+        let visibleHat:GooseHat=featureEnabled(.hats) ? selectedHat:.none
+        if goose.selectedHat != visibleHat {goose.setHat(visibleHat)}
     }
     func expireHatTrial(at uptime:Double){if trialHat != nil && uptime>=trialDeadline {cancelHatTrial()}}
     private func updateQuackClock(){
@@ -853,7 +932,7 @@ final class GoosePanel: NSPanel {
     }
     private func deliverBubbleCoinIfVisible(){
         guard pendingBubbleCoinReward,bubble?.isVisible==true,bubbleUntil>Date().timeIntervalSinceReferenceDate else{return}
-        pendingBubbleCoinReward=false;awardQuackCoins(5,manual:pendingBubbleCoinManual)
+        pendingBubbleCoinReward=false;awardQuackCoins(GooseWallet.contentReward,manual:pendingBubbleCoinManual)
     }
     static func clampedOutline(_ value:Int)->Int {max(0,min(12,value))}
     static func clampedAntialias(_ value:Int)->Int {max(0,min(2,value))}
@@ -898,6 +977,7 @@ final class GoosePanel: NSPanel {
         guard !hidden,!actionBusy else{return}
         while let e=actionQueue.pop() {
             let a=e.action
+            guard actionAllowed(a) else{continue}
             if a.requiresObservation && !observing {continue}
             if a.requiresInternet && !internetMemes {continue}
             if !e.manual {
@@ -1010,25 +1090,32 @@ final class GoosePanel: NSPanel {
             if !available {enqueue(.aiNotice,manual:false)}
         }
         if isNapping {return} // absolutely no spontaneous work while asleep
+        if economyRuntimeEnabled,featureEnabled(.hats),coinWallet.isAtCap,!actionBusy,!actualUnder,
+           bubble?.isVisible != true,pendingActionsCount==0,
+           GooseHat.allCases.contains(where:{!coinWallet.owns($0) && ($0.price<=coinBalance || featureEnabled(.gacha))}),
+           coinWallet.recordCapReminderIfDue(now:now) {
+            showLocal(GooseRemark(text:"Га! Кошелёк полон. Потрать крякойны в магазине, чтобы я мог заработать ещё!",meme:false,source:"Крякойны"),duration:12)
+            return
+        }
         if manualPrank && now>=manualPrankExpires {releaseCursor()}
         var due:[(Double,GooseAction)]=[]
-        if randomRemarksEnabled && now>=nextTextAt {
+        if featureEnabled(.jokes) && randomRemarksEnabled && now>=nextTextAt {
             let context=Self.choosesContext(jokeContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
             due.append((nextTextAt,context ? .comment:.joke));nextTextAt=effectiveTextFrequency.next(after:now)
         }
-        if autoMemesEnabled && internetMemes && now>=nextAutoMeme {
+        if featureEnabled(.jokes) && autoMemesEnabled && internetMemes && now>=nextAutoMeme {
             let context=Self.choosesContext(memeContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
             due.append((nextAutoMeme,context ? .contextMeme:.randomMeme));scheduleAutoMeme(now:now)
         }
-        if autoGIFEnabled && internetMemes && now>=nextGIFAt {
+        if featureEnabled(.jokes) && autoGIFEnabled && internetMemes && now>=nextGIFAt {
             let context=Self.choosesContext(gifContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
             due.append((nextGIFAt,context ? .contextGIF:.trendingGIF));nextGIFAt=effectiveGIFFrequency.next(after:now)
         }
-        if autoAdviceEnabled && now>=nextAdviceAt {
+        if featureEnabled(.jokes) && autoAdviceEnabled && now>=nextAdviceAt {
             let context=Self.choosesContext(adviceContentMode,observing:observing,roll:Double.random(in:0..<1),attention:attentionLevel)
             due.append((nextAdviceAt,context ? .tip:.randomTip));nextAdviceAt=effectiveAdviceFrequency.next(after:now)
         }
-        if honkEnabled && now>=nextHonk {
+        if featureEnabled(.sounds) && honkEnabled && now>=nextHonk {
             due.append((nextHonk,.honk));nextHonk=now+Double.random(in:20...55)
         }
         if prankEnabled && !manualPrank && chaseAt==nil && pull==nil && now>=nextPrank {
@@ -1131,7 +1218,7 @@ final class GoosePanel: NSPanel {
         speak(r)
     }
     func speak(_ r:GooseRemark) {
-        if sound && soundVolume*speechVolume>0 {
+        if featureEnabled(.sounds) && sound && soundVolume*speechVolume>0 {
             synth.stopSpeaking(at:.immediate)
             let voice=AVSpeechUtterance(string:r.text)
             let ru=r.text.unicodeScalars.contains{ $0.value >= 0x0400 && $0.value <= 0x04FF }
@@ -1159,12 +1246,12 @@ final class GoosePanel: NSPanel {
         if hypot(bubble.frame.minX-x,bubble.frame.minY-y)>0.45 {bubble.setFrameOrigin(P(x,y))}
     }
     func screenFor(_ p:CGPoint)->NSScreen {
-        NSScreen.screens.first(where:{$0.frame.contains(p)}) ?? NSScreen.main ?? NSScreen.screens[0]
+        let screens=NSScreen.screens
+        if let index=GooseScreenMotion.nearestIndex(p,frames:screens.map(\.frame)){return screens[index]}
+        return NSScreen.main ?? screens[0]
     }
     func clampGoal(_ p:CGPoint,screen:NSScreen)->CGPoint {
-        let f=screen.visibleFrame
-        return P(min(max(p.x,f.minX+10),max(f.minX+10,f.maxX-petSize.width-10)),
-                 min(max(p.y,f.minY+7),max(f.minY+7,f.maxY-petSize.height-7)))
+        GooseScreenMotion.safeOrigin(p,visible:screen.visibleFrame,pet:petSize)
     }
     static func gaitDelta(distance:CGFloat,width:CGFloat)->CGFloat {
         // About 10% faster than the old normal gait; a larger real stride
@@ -1181,7 +1268,7 @@ final class GoosePanel: NSPanel {
         return rate*CGFloat(dt)
     }
     func advanceGait(distance:CGFloat,dt:Double=1/60,backward:Bool=false) {
-        let delta=Self.cadence(distance:distance,width:144*sizeFactor/bodyStyle.tempo,dt:dt)
+        let delta=Self.cadence(distance:distance,width:144*sizeFactor/goose.effectiveTempo,dt:dt)
         goose.updateStride(distance:distance,phaseDelta:delta)
         goose.phase += delta*(backward ? -1:1)
     }
@@ -1213,7 +1300,7 @@ final class GoosePanel: NSPanel {
         goose.thinking=(contextThinking || dialogPose == .generating) && !isNapping && dragOffset==nil && journey==nil && pull==nil && chaseAt==nil && !actualUnder
         goose.lookHeading=nil;goose.lookElevation=0
         if isNapping {
-            cancelIdleRoutine();goose.walking=false;goose.phase+=dt*1.7*bodyStyle.tempo;goose.syncPose()
+            cancelIdleRoutine();goose.walking=false;goose.phase+=dt*1.7*goose.effectiveTempo;goose.syncPose()
             updateTracks(now:now,from:previous);updateFX(now:now);updateDragHit(mouse:mouse);return
         }
         if interactionMenuVisible {
@@ -1240,7 +1327,7 @@ final class GoosePanel: NSPanel {
                 goose.liftLookHeading=liftedDirection
                 goose.dragTilt=max(-0.3,min(0.3,delta.x/100))
                 position=P(position.x+delta.x*0.45,position.y+delta.y*0.45)
-                goal=position;goose.phase+=dt*12*bodyStyle.tempo;goose.walking=false;goose.lifted=true
+                goal=position;goose.phase+=dt*12*goose.effectiveTempo;goose.walking=false;goose.lifted=true
                 placeGoose();goose.syncPose()
                 if bubble.isVisible{placeBubble()}
                 return
@@ -1248,7 +1335,7 @@ final class GoosePanel: NSPanel {
         }
         if chatInProgress && layerTransition==nil {
             cancelIdleRoutine();goal=position;walkingSpeed=0;goose.walking=false
-            goose.phase+=dt*2.6*bodyStyle.tempo
+            goose.phase+=dt*2.6*goose.effectiveTempo
             if now>nextBlink{blinkUntil=now+0.13;nextBlink=now+Double.random(in:2...6)}
             goose.blinking=now<blinkUntil
             goose.syncPose()
@@ -1262,7 +1349,18 @@ final class GoosePanel: NSPanel {
             if bubble.isVisible{placeBubble()}
             return
         }
-        if !NSScreen.screens.contains(where:{$0.frame.contains(position)}){position=clampGoal(mouse,screen:screenFor(mouse))}
+        let displays=NSScreen.screens,displayFrames=displays.map(\.frame)
+        guard !displayFrames.isEmpty else {goose.walking=false;walkingSpeed=0;return}
+        // A cursor pull, monitor removal, or stale aim can leave the logical
+        // origin just outside the desktop. Recover once at the nearest edge,
+        // discard the obsolete destination, and never teleport to the cursor.
+        let repaired=GooseScreenMotion.repair(position:position,goal:goal,frames:displayFrames,
+            visible:displays.map(\.visibleFrame),pet:petSize,fallback:mouse)
+        position=repaired.position;goal=repaired.goal
+        if repaired.relocated {
+            walkingSpeed=0;returningHome=false;goose.walking=false
+            nextMove=now+1.5
+        }
         if goose.thinking && !returningHome {goal=position}
         else if now<fleeUntil || returningHome { /* keep destination */ }
         else if follow {
@@ -1274,8 +1372,13 @@ final class GoosePanel: NSPanel {
             goal=clampGoal(proposed,screen:screenFor(P(f.midX,f.midY)))
             nextMove=now+Double.random(in:temperament.movementInterval)
         }
-        let dx=goal.x-position.x,dy=goal.y-position.y,d=hypot(dx,dy)
-        let walking=d>3
+        // Route around gaps between staggered displays; a path that cannot
+        // cross a real shared edge ends cleanly instead of running in place.
+        let waypoint=GooseScreenMotion.waypoint(from:position,to:goal,frames:displayFrames)
+        if waypoint==nil {goal=position;walkingSpeed=0;nextMove=max(nextMove,now+1.5)}
+        let target=waypoint ?? position
+        let dx=target.x-position.x,dy=target.y-position.y,d=hypot(dx,dy)
+        let walking=d>(target==goal ? 3:0.001)
         tickIdleRoutine(now:now,walking:walking)
         if returningHome && !walking {returningHome=false;nextMove=now+3}
         else if !walking && goose.walking && !follow {nextMove=max(nextMove,now+Double.random(in:temperament.movementInterval))}
@@ -1291,7 +1394,7 @@ final class GoosePanel: NSPanel {
             advanceGait(distance:step,dt:dt)
         } else {
             walkingSpeed*=exp(-CGFloat(dt)*9)
-            goose.phase += dt*2*bodyStyle.tempo
+            goose.phase += dt*2*goose.effectiveTempo
             let head=goose.headAnchor
             let mx=mouse.x-position.x-head.x,my=mouse.y-position.y-head.y
             if hypot(mx,my)<390*sizeFactor {
@@ -1324,7 +1427,7 @@ final class GoosePanel: NSPanel {
         let candidates=wakeIdlePending ? [1,1,1,3,4]:Array(0...4)
         let selected=candidates.filter{$0 != (lastIdleRoutine ?? -1)}.randomElement() ?? 1
         wakeIdlePending=false
-        idleRoutineStart=now;idleRoutineDuration=[4.5,3.4,4.2,3.3,3.8][selected]/Double(bodyStyle.tempo)
+        idleRoutineStart=now;idleRoutineDuration=[4.5,3.4,4.2,3.3,3.8][selected]/Double(goose.effectiveTempo)
         activeIdleRoutine=selected;lastIdleRoutine=selected
         nextMove=max(nextMove,now+idleRoutineDuration+1.5);nextIdleRoutine=now+idleRoutineDuration+Double.random(in:Self.idleRoutineInterval(level:activityLevel))
         goose.idleRoutine=selected;goose.idleRoutineProgress=0
@@ -1386,7 +1489,7 @@ final class GoosePanel: NSPanel {
             guard goose.containsAnimal(P(mouse.x-position.x,mouse.y-position.y)) else{return false}
             endDrag();releaseCursor();openInteractionMenu(at:mouse);return true
         case .leftMouseDown:
-            if event.clickCount==2 && goose.containsAnimal(P(NSEvent.mouseLocation.x-position.x,NSEvent.mouseLocation.y-position.y)) {endDrag();releaseCursor();openGooseChat();return true}
+            if featureEnabled(.conversations),event.clickCount==2 && goose.containsAnimal(P(NSEvent.mouseLocation.x-position.x,NSEvent.mouseLocation.y-position.y)) {endDrag();releaseCursor();openGooseChat();return true}
             return beginDrag(mouse:NSEvent.mouseLocation)
         case .leftMouseDragged:return dragOffset != nil
         case .leftMouseUp:
@@ -1425,8 +1528,10 @@ final class GoosePanel: NSPanel {
     func setBodyStyle(_ raw:Int){
         guard let style=GooseBodyStyle(rawValue:raw) else{return}
         if panel != nil {cancelDelivery();releaseCursor();cancelIdleRoutine();clearTracks()}
-        bodyStyle=style;sizeFactor=style.factor
+        bodyStyle=style;sizeFactor=style == .custom ? customBody.factor:style.factor
+        if !style.isRubber {prefs.set(style.rawValue,forKey:"lastLivingBodyStyle")}
         prefs.set(style.rawValue,forKey:"gooseBodyStyle");prefs.set(Double(sizeFactor),forKey:"size")
+        goose.setCustomBody(customBody)
         goose.setBodyStyle(style)
         // Settings fixtures do not create a desktop panel.
         guard panel != nil else{return}
@@ -1434,6 +1539,11 @@ final class GoosePanel: NSPanel {
         goose.configureSafeCanvas(logicalFrame:CGRect(x:windowPad,y:windowPad,width:petSize.width,height:petSize.height))
         panel.setFrameOrigin(P(position.x-windowPad,position.y-windowPad))
         position=clampGoal(position,screen:screenFor(position));goal=position;placeGoose()
+    }
+    func setCustomBody(_ profile:GooseCustomBody){
+        customBody=profile.clamped
+        if let data=try? JSONEncoder().encode(customBody){prefs.set(data,forKey:"gooseCustomBody")}
+        setBodyStyle(GooseBodyStyle.custom.rawValue)
     }
     @objc func toggleHidden(){
         hidden.toggle()
@@ -1563,6 +1673,11 @@ final class GoosePanel: NSPanel {
             fixture.setRubberCustomColor(0x68c0df);fixture.setRubberPattern(RubberPattern.camo.rawValue)
             fixture.setRubberPatternColor(0,0x263d58);fixture.setRubberPatternColor(1,0xf1f0f1);fixture.setRubberPatternColor(2,0x819db9)
             let rubberSaved=fixture.prefs.integer(forKey:"rubberColorIndex")==12 && fixture.prefs.integer(forKey:"rubberCustomColor")==0x68c0df && fixture.prefs.integer(forKey:"rubberPattern")==5 && (fixture.prefs.array(forKey:"rubberPatternColors") as? [Int])==[0x263d58,0xf1f0f1,0x819db9] && fixture.goose.rubberColorIndex==12 && fixture.goose.rubberPattern == .camo
+            fixture.setRubberColor(3)
+            fixture.setRubberPatternColor(0,0x106d99)
+            let independentPattern=fixture.goose.rubberColorIndex==3 && fixture.goose.rubberEffectivePatternColors.first==0x106d99 && fixture.prefs.bool(forKey:"rubberPatternCustomEnabled")
+            fixture.setRubberColor(5)
+            let retainedPattern=fixture.goose.rubberColorIndex==5 && fixture.goose.rubberEffectivePatternColors.first==0x106d99
             fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
             fixture.coinWallet.earn(GooseHat.teemo.price+92);fixture.buyGooseHat(GooseHat.teemo.rawValue)
             let trialBefore=fixture.coinBalance
@@ -1573,8 +1688,26 @@ final class GoosePanel: NSPanel {
             fixture.setGooseOutline(6);fixture.setGooseOutlineColor(0x35d6f0);fixture.setGooseAntialias(0);fixture.setGooseRenderResolution(70)
             fixture.setContentPriority(family:1,value:4);fixture.setContentPriority(family:3,value:0)
             let saved=fixture.prefs
-            let controls=rubberSaved && trialRestored && saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.integer(forKey:"gooseOutlineColor")==0x35d6f0 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
-            let visuals=GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil} && Goose3DView.rubberColors.indices.allSatisfy{Bundle.main.url(forResource:"RubberColor-\($0)",withExtension:"png") != nil} && RubberPattern.allCases.allSatisfy{Bundle.main.url(forResource:"RubberPattern-\($0.rawValue)",withExtension:"png") != nil} && GooseSettingsFixture.renderShop(app:fixture)
+            fixture.setGooseName("  Кряк Тест  ")
+            fixture.setShadowQuality(2);fixture.setShadowStrength(0.35)
+            fixture.setFeature(.jokes,enabled:false);fixture.setFeature(.gacha,enabled:false)
+            let gates = !fixture.actionAllowed(.joke) && !fixture.actionAllowed(.contextMeme) && fixture.actionAllowed(.nap) && fixture.spinGacha()==nil
+            fixture.setFeature(.jokes,enabled:true);fixture.setFeature(.gacha,enabled:true)
+            fixture.setCustomBody(GooseCustomBody(size:9,age:9,plumpness:7,neck:8))
+            let customStored=(try? JSONDecoder().decode(GooseCustomBody.self,from:saved.data(forKey:"gooseCustomBody") ?? Data())) == fixture.customBody
+            let testMenu=NSMenu();fixture.rebuildMenu(testMenu)
+            let menuItems=testMenu.items.filter{!$0.isSeparatorItem}.map(\.title)
+            let menuOK=menuItems.count==8 && menuItems[0]=="Открыть настройки…" && menuItems[1]=="Шапки (\(fixture.coinBalance.formatted()))" && menuItems[2]=="Поговорить с гусем…" && menuItems[3].hasPrefix("Проверить обновления (") && Array(menuItems[4...7])==["Убрать мусор","Очистить очередь действий","Спрятать гуся","Выйти"]
+            let historyEntries=(0..<103).map{_ in GooseActionQueue.Entry(action:.honk,manual:false)}
+            for entry in historyEntries {fixture.recordAction(entry);fixture.recordResult("Га-га!",context:"ignored",terms:["ignored"])}
+            let historyOK=fixture.historyPreview.count==100 && fixture.historyPreview.first?.id==historyEntries.last?.id && fixture.historyPreview.last?.id==historyEntries[3].id && fixture.historyPreview.allSatisfy{$0.context.isEmpty && $0.searchTerms.isEmpty}
+            let contextEntry=GooseActionQueue.Entry(action:.contextGIF,manual:true)
+            fixture.recordAction(contextEntry);fixture.recordResult("GIF",context:"Кошки",terms:["cat"])
+            let contextHistoryOK=fixture.historyPreview.count==100 && fixture.historyPreview.first?.context=="Кошки" && fixture.historyPreview.first?.searchTerms==["cat"]
+            let configOK=menuOK && historyOK && contextHistoryOK && gates && fixture.actionAllowed(.joke) && fixture.gooseName=="Кряк Тест" && saved.integer(forKey:"gooseShadowQuality")==2 && abs(saved.double(forKey:"gooseShadowStrength")-0.35)<0.001 && customStored && fixture.bodyStyle == .custom
+            fixture.setBodyStyle(GooseBodyStyle.young.rawValue)
+            let controls=configOK && rubberSaved && independentPattern && retainedPattern && trialRestored && saved.double(forKey:"soundVolume")==0.75 && saved.double(forKey:"honkVolume")==0.4 && saved.double(forKey:"speechVolume")==0.25 && saved.integer(forKey:"gooseColorIndex")==6 && saved.integer(forKey:"gooseBodyStyle")==GooseBodyStyle.young.rawValue && saved.integer(forKey:"gooseHat")==5 && saved.integer(forKey:"gooseOutline")==6 && saved.integer(forKey:"gooseOutlineColor")==0x35d6f0 && saved.object(forKey:"gooseAntialias") as? Int == 0 && saved.integer(forKey:"gooseRenderResolution")==70 && saved.integer(forKey:"settingsTheme")==2 && (saved.array(forKey:"contentPriorities") as? [Int])==[4,2,0,2]
+            let visuals=GooseChatController.fixturePreview(app:fixture,to:URL(fileURLWithPath:"/tmp/goose-v23-chat-continue.png"),reply:true,continuing:true) && GooseOnboardingController.renderFixture(app:fixture) && GooseSettingsFixture.render(app:fixture) && Goose3DView.plumageNames.indices.allSatisfy{Bundle.main.url(forResource:"Plumage-\($0)",withExtension:"png") != nil} && GooseBodyStyle.allCases.allSatisfy{Bundle.main.url(forResource:"BodyStyle-\($0.rawValue)",withExtension:"png") != nil} && GooseHat.allCases.allSatisfy{Bundle.main.url(forResource:"Hat-\($0.rawValue)",withExtension:"png") != nil} && Goose3DView.rubberColors.indices.allSatisfy{Bundle.main.url(forResource:"RubberColor-\($0)",withExtension:"png") != nil} && RubberPattern.allCases.allSatisfy{Bundle.main.url(forResource:"RubberPattern-\($0.rawValue)",withExtension:"png") != nil} && GooseSettingsFixture.renderShop(app:fixture)
             let sounds=["honk","quack","honk-low","honk-high"].allSatisfy{name in
                 guard let url=Bundle.main.url(forResource:name,withExtension:"wav"),let sound=try? AVAudioPlayer(contentsOf:url) else{return false}
                 return sound.duration>0.12 && sound.duration<0.8 && sound.numberOfChannels==1
@@ -2270,6 +2403,7 @@ final class GoosePanel: NSPanel {
             ensure(!GooseBrain.sanitize("Password:\nsecret123\nPizza menu").contains("secret123"),"credential field redacted")
             ensure((9.5...10.5).contains(GooseApp.gaitDelta(distance:82,width:144)),"restored natural cadence plus 10 percent")
             ensure(GooseApp.gaitDelta(distance:0,width:144)==0,"no sliding gait when stationary")
+            ensure(GooseScreenMotion.fixtureChecks(),"safe origins and continuous paths across connected displays")
             ensure(MemeProvider.safeGIFURL("https://media2.giphy.com/media/ABC123/200.gif") != nil,"GIPHY public media URL")
             ensure(MemeProvider.safeGIFURL("https://evil.giphy.com/media/ABC123/200.gif")==nil,"reject non-media host")
             ensure(MemeProvider.safeGIFURL("https://media2.giphy.com/media/ABC123/200.gif?x=1")==nil,"reject query")
@@ -2335,6 +2469,9 @@ final class GoosePanel: NSPanel {
             ensure(GooseApp.clampSoundVolume(-1)==0 && GooseApp.clampSoundVolume(2)==1 && GooseApp.clampSoundVolume(0.42)==0.42 && GooseApp.clampSoundVolume(.nan)==1,"safe master sound volume bounds")
             ensure((0...5).map{GooseApp.migratedPlumageIndex($0,version:1)} == [0,1,2,3,5,0] && (0...5).map{GooseApp.migratedPlumageIndex($0,version:2)} == Array(0...5),"old black preserved and removed blue returns to white")
             ensure(GooseApp.migratedPlumageIndex(6,version:2)==6,"new Mandarin duck keeps independent palette index")
+            ensure(GooseSetupDraft.selfTest(),"first-run draft persistence and feature selections")
+            ensure(GooseGraphicsPreset.all.map{$0.resolution}==[50,100,100,125,150] && GooseGraphicsPreset.all.map{$0.shadow}==[0,1,3,4,4] && GooseGraphicsPreset.all.map{$0.antialias}==[0,0,1,1,2],"five graphics presets use exact requested quality")
+            ensure(GooseBodyStyle.livingPresets.count==8 && GooseBodyStyle.custom.rawValue==8 && GooseCustomBody(size:9,age:9,plumpness:9,neck:9).isSage,"custom goose dimensions and stable original body IDs")
             ensure(GooseBodyStyle.migrated(nil,legacy:0.70) == .young && GooseBodyStyle.migrated(nil,legacy:1) == .adult && GooseBodyStyle.migrated(nil,legacy:1.6) == .giant && GooseBodyStyle.migrated(5,legacy:1) == .rubber,"size migration preserves approximate scale and rigid toy selection")
             ensure(GooseApp.clampedOutline(-2)==0 && GooseApp.clampedOutline(40)==12,"outline clamps to 0–12 px")
             ensure(GooseApp.clampedAntialias(-1)==0 && GooseApp.clampedAntialias(12)==2,"antialias clamps to available levels")
@@ -2343,11 +2480,13 @@ final class GoosePanel: NSPanel {
             ensure(mallardHead.y>mallardHead.x*2 && mallardRing.x>0.9 && mallardRing.y>0.9 && mallardBody.x>0.5,"mallard green head, white ring and gray-brown body")
             let canadaNeck=Goose3DView.plumageRGB(index:4,spine:8,side:0.5),canadaCheek=Goose3DView.plumageRGB(index:4,spine:11.23,side:0.45)
             ensure(canadaNeck.x<0.2 && canadaCheek.x>0.9 && Goose3DView.plumageNames.count==7,"Canada goose black neck and white cheeks")
-            ensure(Goose3DView.rubberColors.count==12 && Goose3DView.rubberNames.count==12 && RubberPattern.allCases.map{$0.colorCount}==[0,1,1,1,2,3],"twelve rubber shades and five patterns with bounded custom color slots")
-            ensure(GooseHat.allCases.filter{$0.isTF2}.count==9 && GooseHat.crown.price==3333,"nine TF2-inspired accessories and crown pricing")
+            ensure(Goose3DView.rubberColors.count==12 && Goose3DView.rubberNames.count==12 && RubberPattern.allCases.map{$0.colorCount}==[0,1,1,1,2,3,1,2,1,2],"twelve rubber shades and five patterns with bounded custom color slots")
+            ensure(GooseHatSort.fixtureChecks(),"rarity and price sorting and new prices")
+            ensure(GooseHat.allCases.filter{$0.isTF2}.count==9 && GooseHat.crown.price==6666,"nine TF2-inspired accessories and crown pricing")
             ensure(GooseWakeTrail.fixtureChecks(),"rubber duck directional bounded wake, fade and teleport reset")
             ensure(GooseUpdateCheckPolicy.interval==3600 && GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.1")!,stored:"0.21.1") && !GooseUpdateCheckPolicy.isSkipped(GooseUpdateVersion("0.21.2")!,stored:"0.21.1"),"hourly update polling and exact skip-version policy")
             ensure(GooseIdleMotion.fixtureChecks(),"five bounded idle bone animations")
+            ensure(GooseFireworksPlan.fixtureChecks(),"rarity fireworks count and timing")
             ensure(GooseGachaReelPlan.fixtureChecks(),"gacha reel monotonic easing, exact winning center and exhausted tiers")
             ensure(GooseGachaRock.fixtureChecks(),"gacha base-anchored rocking projection")
             if ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] != nil || Bundle.main.url(forResource:"Hat-1",withExtension:"hat",subdirectory:"Hats3D") != nil {

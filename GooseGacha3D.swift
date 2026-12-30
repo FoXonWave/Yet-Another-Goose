@@ -170,7 +170,7 @@ enum GooseGachaRock {
         let coin=SCNNode();coin.name="gacha-knob";coin.simdPosition=SIMD3(0.76,1.32,0.84);cabinet.addChildNode(coin)
         plate(0.34,0.55,0.035,0.055,SIMD3(0,0,0),dark,parent:coin)
         plate(0.25,0.25,0.022,0.035,SIMD3(0,0.12,0.041),mintGlow,parent:coin)
-        _=label("50",width:0.19,position:SIMD3(0,0.12,0.075),color:ink,parent:coin)
+        _=label(String(GooseGacha.cost),width:0.19,position:SIMD3(0,0.12,0.075),color:ink,parent:coin)
         plate(0.21,0.045,0.013,0.029,SIMD3(0,-0.095,0.048),ink,parent:coin)
         disc(0.045,0.016,SIMD3(-0.83,1.55,0.846),redGlow)
         // Outlet on the lower-left front, like the reference. A dark

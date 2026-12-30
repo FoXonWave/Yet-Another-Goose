@@ -8,9 +8,9 @@ enum GooseHat: Int, CaseIterable {
     case sailor, beret, baseball, beanie, topHat, mushroom, astronaut, chef, samurai, flowers
     case frog, ushanka, trafficCone
     case tfScout,tfSoldier,tfPyro,tfDemoman,tfHeavy,tfEngineer,tfMedic,tfSniper,tfSpy
-    case detective,knight,viking,jester,headphones,catEars,bunnyEars,foxHood,panda,aviator,graduate,straw,kasa,sombrero,bucket,firefighter,police,bandana,party,cake,ufo
+    case detective,knight,viking,jester,headphones,catEars,bunnyEars,foxHood,panda,aviator,graduate,straw,kasa,sombrero,bucket,firefighter,police,bandana,party,cake,ufo,mallardHelmet
     var title:String {
-        ["Без головного убора","Колпак Санты","Красные рожки","Нимб","Козлиные рога","Шапка Тимо","Колпак мага","Шляпа ведьмы","Корона","Треуголка","Ковбойская шляпа","Бескозырка","Берет","Бейсболка","Вязаная шапка","Цилиндр","Мухомор","Шлем астронавта","Колпак повара","Кабуто","Венок","Лягушачья шапка","Ушанка","Дорожный конус","Разведчик · TF2","Солдат · TF2","Поджигатель · TF2","Подрывник · TF2","Пулемётчик · TF2","Инженер · TF2","Медик · TF2","Снайпер · TF2","Шпион · TF2","Детектив","Рыцарский шлем","Шлем викинга","Колпак шута","Наушники","Кошачьи ушки","Заячьи ушки","Лисий капюшон","Панда","Лётчик","Академическая шапочка","Соломенная шляпа","Каса","Сомбреро","Панама","Пожарный","Фуражка","Бандана","Праздничный колпак","Торт","НЛО"][rawValue]
+        ["Без головного убора","Колпак Санты","Красные рожки","Нимб","Козлиные рога","Шапка Тимо","Колпак мага","Шляпа ведьмы","Корона","Треуголка","Ковбойская шляпа","Бескозырка","Берет","Бейсболка","Вязаная шапка","Цилиндр","Мухомор","Шлем астронавта","Колпак повара","Кабуто","Венок","Лягушачья шапка","Ушанка","Дорожный конус","Разведчик · TF2","Солдат · TF2","Поджигатель · TF2","Подрывник · TF2","Пулемётчик · TF2","Инженер · TF2","Медик · TF2","Снайпер · TF2","Шпион · TF2","Детектив","Рыцарский шлем","Шлем викинга","Колпак шута","Наушники","Кошачьи ушки","Заячьи ушки","Лисий капюшон","Панда","Лётчик","Академическая шапочка","Соломенная шляпа","Каса","Сомбреро","Панама","Пожарный","Фуражка","Бандана","Праздничный колпак","Торт","НЛО","Селезень"][rawValue]
     }
     var isTF2:Bool {(GooseHat.tfScout.rawValue...GooseHat.tfSpy.rawValue).contains(rawValue)}
     /// Tight crown-relative fit for every head, including helmets and eyewear.
@@ -21,7 +21,7 @@ enum GooseHat: Int, CaseIterable {
         case .teemo,.wizard,.witch,.cowboy,.sombrero,.kasa,.pirate:return 0.135
         case .bunnyEars:return 0.125
         case .tfScout,.tfEngineer,.tfMedic,.tfSniper,.aviator,.headphones,.tfDemoman:return 0.125
-        case .tfPyro,.tfSpy,.knight:return 0.115
+        case .tfPyro,.tfSpy,.knight,.mallardHelmet:return 0.115
         case .devil,.goat,.catEars,.flowers:return 0.135
         default:return 0.118
         }
@@ -36,6 +36,8 @@ enum GooseHat: Int, CaseIterable {
         case .bunnyEars:return SIMD3(1.02,1.32,1.05)
         case .catEars:return SIMD3(1.0,1.08,1.0)
         case .pirate,.cowboy,.sombrero,.kasa:return SIMD3(1.10,1.06,1.10)
+        case .baseball,.beanie,.topHat:return SIMD3(repeating:1.08)
+        case .knight,.mallardHelmet:return SIMD3(repeating:1.04)
         case .crown,.graduate,.ufo,.trafficCone:return SIMD3(repeating:1.10)
         case .halo:return SIMD3(repeating:0.98)
         case .devil,.flowers:return SIMD3(repeating:0.95)
@@ -486,6 +488,16 @@ enum GooseHat: Int, CaseIterable {
             sphere(dome,SIMD3(0,0.115,0),SIMD3(0.124,0.117,0.120));ring(alloy,SIMD3(0,0.08,0),0.124,0.015)
             for i in 0..<12{let a=Float(i)*2*Float.pi/12;sphere(i%2==0 ? light:gold,SIMD3(0.238*cos(a),0.066,0.221*sin(a)),SIMD3(repeating:0.024))}
             for z:Float in [-1,1] {sphere(light,SIMD3(0.102,0.142,0.050*z),SIMD3(0.014,0.032,0.023));sphere(black,SIMD3(0.113,0.142,0.050*z),SIMD3(0.009,0.022,0.013))}
+        case .mallardHelmet:
+            // Fallback only; Blender asset is the hollow sculpted hood.
+            let emerald=mat(0x226951),cream=mat(0xf6efe0),mustard=mat(0xe8b842)
+            sphere(emerald,SIMD3(-0.02,-0.01,0),SIMD3(0.24,0.27,0.23))
+            band(cream,-0.21,0.195,0.038)
+            sphere(mustard,SIMD3(0.24,-0.10,0),SIMD3(0.17,0.047,0.12))
+            for z:Float in [-1,1] {
+                sphere(black,SIMD3(0.09,-0.018,0.217*z),SIMD3(0.042,0.040,0.024))
+                sphere(white,SIMD3(0.105,0.001,0.235*z),SIMD3(repeating:0.009))
+            }
         case .flowers:
             let leaf=mat(0x60864b),pink=mat(0xe27d95),lavender=mat(0xb494cf)
             ring(green,SIMD3(0,0.025,0),0.161,0.020)
@@ -508,7 +520,7 @@ enum GooseHat: Int, CaseIterable {
 /// No Blender installation or heavyweight interchange parser at runtime.
 enum GooseHatMeshLibrary {
     private static let cache:NSCache<NSNumber,SCNNode>={
-        let c=NSCache<NSNumber,SCNNode>();c.countLimit=54;c.totalCostLimit=64*1024*1024;return c
+        let c=NSCache<NSNumber,SCNNode>();c.countLimit=55;c.totalCostLimit=64*1024*1024;return c
     }()
     private static func source(_ hat:GooseHat)->URL? {
         if let path=ProcessInfo.processInfo.environment["GOOSE_HAT_ASSET_DIR"] {
@@ -561,7 +573,7 @@ enum GooseHatMeshLibrary {
         func bounds(_ hat:GooseHat,_ hex:Int)->(SCNVector3,SCNVector3)? {
             make(hat)?.childNodes.first(where:{$0.name==String(format:"c%06x",hex)})?.boundingBox
         }
-        let forward:[(GooseHat,Int)]=[(.teemo,0xdf4d4b),(.frog,0xfffde9),(.aviator,0x58798e),(.foxHood,0x2c292e),(.witch,0xf4bd43),(.police,0xf4bd43)]
+        let forward:[(GooseHat,Int)]=[(.teemo,0xdf4d4b),(.frog,0xfffde9),(.aviator,0x58798e),(.foxHood,0x2c292e),(.witch,0xf4bd43),(.police,0xf4bd43),(.mallardHelmet,0xe8b842)]
         for (hat,color) in forward {
             guard let b=bounds(hat,color),b.0.x>0.025 else{return false}
         }

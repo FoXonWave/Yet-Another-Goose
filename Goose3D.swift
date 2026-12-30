@@ -127,7 +127,9 @@ struct GooseIdleMotion {
 private enum GooseSticker {
     static let mask = CIColorKernel(source: """
         kernel vec4 stickerMask(__sample p) {
-            float a = smoothstep(0.27, 0.77, p.a);
+            // Only the model layer reaches this kernel; soft antialiased
+            // silhouette edges can therefore be preserved.
+            float a = smoothstep(0.20, 0.80, p.a);
             return vec4(a,a,a,a);
         }
         """)
@@ -136,14 +138,25 @@ private enum GooseSticker {
     // this also removes narrow spikes between the bill, legs and feathers.
     static let roundEdge = CIColorKernel(source: """
         kernel vec4 roundedSticker(__sample p, float red, float green, float blue) {
-            float a = smoothstep(0.40, 0.60, p.a);
+            float a = smoothstep(0.32, 0.68, p.a);
             return vec4(red*a,green*a,blue*a,a);
         }
         """)
-    static func composite(_ image:CIImage, radius:CGFloat,color:UInt32=0xffffff)->CIImage {
-        guard radius > 0, let mask=mask?.apply(extent:image.extent, arguments:[image]) else {return image}
+    // Recover only what was under the model using Porter-Duff over.
+    // Fully opaque model pixels don't need a reconstructed shadow.
+    static let shadowOnly = CIColorKernel(source: """
+        kernel vec4 isolateShadow(__sample scene, __sample body) {
+            float transmission = 1.0 - body.a;
+            if (transmission < 0.012) return vec4(0.0);
+            float alpha = clamp((scene.a - body.a) / transmission, 0.0, 1.0);
+            return vec4(0.0, 0.0, 0.0, alpha);
+        }
+        """)
+    static func composite(_ image:CIImage, model:CIImage?=nil, radius:CGFloat,color:UInt32=0xffffff)->CIImage {
+        let body=model ?? image
+        guard radius > 0, let mask=mask?.apply(extent:image.extent, arguments:[body]) else {return image}
         let expanded=mask.applyingFilter("CIMorphologyMaximum",parameters:[kCIInputRadiusKey:radius])
-        let rounding=max(0.7,min(6,radius*0.27))
+        let rounding=max(0.9,min(8,radius*0.34))
         let soft=expanded.applyingFilter("CIGaussianBlur",parameters:[kCIInputRadiusKey:rounding]).cropped(to:image.extent)
         // Core Image processes premultiplied linear RGB. Convert the user's
         // sRGB picker value and tint the smooth stroke without changing alpha.
@@ -152,7 +165,10 @@ private enum GooseSticker {
             return s<=0.04045 ? s/12.92:pow((s+0.055)/1.055,2.4)
         }
         guard let stroke=roundEdge?.apply(extent:image.extent,arguments:[soft,linear((color>>16)&255),linear((color>>8)&255),linear(color&255)]) else{return image}
-        return image.composited(over:stroke).cropped(to:image.extent)
+        if let model,let shadow=shadowOnly?.apply(extent:image.extent,arguments:[image,model]) {
+            return body.composited(over:stroke.composited(over:shadow)).cropped(to:image.extent)
+        }
+        return body.composited(over:stroke).cropped(to:image.extent)
     }
 }
 
@@ -164,13 +180,14 @@ private enum GooseSticker {
     let renderer:SCNRenderer
     let ci:CIContext
     let metal:CAMetalLayer
-    private var color:MTLTexture?, depth:MTLTexture?, multisample:MTLTexture?
+    private var color:MTLTexture?, modelColor:MTLTexture?, depth:MTLTexture?, multisample:MTLTexture?
+    private weak var shadowCatcher:SCNNode?
     private var samples=1
     private let flight=DispatchSemaphore(value:1)
     override var isOpaque:Bool {false}
-    init?(scene:SCNScene,camera:SCNNode,frame:NSRect) {
+    init?(scene:SCNScene,camera:SCNNode,shadow:SCNNode,frame:NSRect) {
         guard let gpu=MTLCreateSystemDefaultDevice(),let queue=gpu.makeCommandQueue() else{return nil}
-        self.gpu=gpu;self.queue=queue;renderer=SCNRenderer(device:gpu,options:nil)
+        self.gpu=gpu;self.queue=queue;self.shadowCatcher=shadow;renderer=SCNRenderer(device:gpu,options:nil)
         ci=CIContext(mtlDevice:gpu,options:[.cacheIntermediates:false,.workingColorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB)!])
         metal=CAMetalLayer();metal.device=gpu;metal.pixelFormat = .bgra8Unorm
         metal.framebufferOnly=false;metal.isOpaque=false;metal.allowsNextDrawableTimeout=true
@@ -215,34 +232,53 @@ private enum GooseSticker {
                 return gpu.makeTexture(descriptor:d)
             }
             color=texture(.bgra8Unorm,1,[.renderTarget,.shaderRead])
+            modelColor=nil
             depth=texture(.depth32Float,count,.renderTarget)
             multisample=count>1 ? texture(.bgra8Unorm,count,.renderTarget):nil
         }
         guard let color,let depth else{return nil}
-        let pass=MTLRenderPassDescriptor()
-        let c=pass.colorAttachments[0]!
-        c.texture=multisample ?? color;c.resolveTexture=multisample == nil ? nil:color
-        c.loadAction = .clear;c.clearColor=MTLClearColorMake(0,0,0,0)
-        c.storeAction=multisample == nil ? .store:.multisampleResolve
-        pass.depthAttachment.texture=depth;pass.depthAttachment.loadAction = .clear
-        pass.depthAttachment.storeAction = .dontCare;pass.depthAttachment.clearDepth=1
-        renderer.render(atTime:ProcessInfo.processInfo.systemUptime,viewport:CGRect(x:0,y:0,width:w,height:h),commandBuffer:command,passDescriptor:pass)
+        let time=ProcessInfo.processInfo.systemUptime
+        func render(to texture:MTLTexture) {
+            let pass=MTLRenderPassDescriptor()
+            let c=pass.colorAttachments[0]!
+            c.texture=multisample ?? texture;c.resolveTexture=multisample == nil ? nil:texture
+            c.loadAction = .clear;c.clearColor=MTLClearColorMake(0,0,0,0)
+            c.storeAction=multisample == nil ? .store:.multisampleResolve
+            pass.depthAttachment.texture=depth;pass.depthAttachment.loadAction = .clear
+            pass.depthAttachment.storeAction = .dontCare;pass.depthAttachment.clearDepth=1
+            renderer.render(atTime:time,viewport:CGRect(x:0,y:0,width:w,height:h),commandBuffer:command,passDescriptor:pass)
+        }
+        render(to:color)
         let space=CGColorSpace(name:CGColorSpace.linearSRGB)!
         guard let input=CIImage(mtlTexture:color,options:[.colorSpace:space]) else{return nil}
         let target=CGRect(x:0,y:0,width:outW,height:outH)
-        let scaled:CIImage
-        if w==outW && h==outH {scaled=input}
-        else {
+        func scale(_ image:CIImage)->CIImage {
+            if w==outW && h==outH {return image}
             let sx=CGFloat(outW)/CGFloat(w),sy=CGFloat(outH)/CGFloat(h)
-            // Bicubic reconstruction below native; Lanczos low-pass for
-            // supersampling above native. Both keep premultiplied alpha.
             let filter=resolution>100 ? "CILanczosScaleTransform":"CIBicubicScaleTransform"
-            scaled=input.applyingFilter(filter,parameters:["inputScale":sy,"inputAspectRatio":sx/sy]).cropped(to:target)
+            return image.applyingFilter(filter,parameters:["inputScale":sy,"inputAspectRatio":sx/sy]).cropped(to:target)
         }
-        // Outline is applied AFTER resampling at the final display's actual
-        // pixel density. Its thickness and smoothness no longer depend on MSAA
-        // or the intermediate 50–150% framebuffer resolution.
-        return GooseSticker.composite(scaled,radius:CGFloat(outline)*backing,color:outlineColor).cropped(to:target)
+        // For a sticker, capture the exact model silhouette without the
+        // contact shadow. Neither shadow strength nor quality can grow the
+        // stroke. The second pass happens only with a visible outline.
+        var model:CIImage?
+        if outline>0,let shadow=shadowCatcher,!shadow.isHidden {
+            if modelColor == nil {
+                let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:h,mipmapped:false)
+                d.storageMode = .private;d.usage=[.renderTarget,.shaderRead]
+                modelColor=gpu.makeTexture(descriptor:d)
+            }
+            if let modelColor {
+                SCNTransaction.begin();SCNTransaction.animationDuration=0
+                shadow.isHidden=true;SCNTransaction.commit()
+                render(to:modelColor)
+                SCNTransaction.begin();SCNTransaction.animationDuration=0
+                shadow.isHidden=false;SCNTransaction.commit()
+                if let clean=CIImage(mtlTexture:modelColor,options:[.colorSpace:space]) {model=scale(clean)}
+            }
+        }
+        // Composite at actual display pixel density after resampling.
+        return GooseSticker.composite(scale(input),model:model,radius:CGFloat(outline)*backing,color:outlineColor).cropped(to:target)
     }
     /// The same Metal pass used by the overlay, with a private output texture
     /// instead of a drawable, so QA never opens a window or captures a screen.
@@ -271,44 +307,76 @@ private enum GooseSticker {
 /// Named size presets carry real morphology, not just panel magnification.
 /// Raw values are stable persisted IDs. The rubber duck is a distinct model.
 enum GooseBodyStyle:Int,CaseIterable {
-    case tiny, young, adult, big, giant, rubber
+    // Never reorder persisted IDs. Display order is independent.
+    case tiny=0, young=1, adult=2, big=3, giant=4, rubber=5, teen=6, large=7, custom=8
+    static let livingPresets:[Self]=[.tiny,.young,.teen,.adult,.big,.large,.giant,.custom]
     var title:String {
         switch self {
         case .tiny:return "Кроха"
         case .young:return "Птенчик"
+        case .teen:return "Юный кряк"
         case .adult:return "Взрослый кряк"
         case .big:return "Важный гусак"
+        case .large:return "Кряк-богатырь"
         case .giant:return "Крякендель"
         case .rubber:return "Уточка для ванны"
+        case .custom:return "Свой"
         }
     }
-    var factor:CGFloat { [0.55,0.75,1,1.30,1.60,0.86][rawValue] }
-    var tempo:CGFloat { [1.14,1.07,1,0.94,0.86,1][rawValue] }
+    var factor:CGFloat { [0.55,0.75,1,1.30,1.60,0.86,0.88,1.45,1][rawValue] }
+    var tempo:CGFloat { [1.14,1.07,1,0.94,0.86,1,1.035,0.90,1][rawValue] }
     var torso:SIMD3<Float> {
-        switch self {case .tiny:return SIMD3(0.86,0.90,1.00)
+        switch self {
+        case .tiny:return SIMD3(0.86,0.90,1.00)
         case .young:return SIMD3(0.94,0.96,1.03)
-        case .adult,.rubber:return SIMD3(1,1,1)
-        case .big:return SIMD3(1.07,1.07,1.15)
-        case .giant:return SIMD3(1.18,1.12,1.33)}
+        case .teen:return SIMD3(0.97,0.98,1.01)
+        case .adult,.rubber,.custom:return SIMD3(1,1,1)
+        case .big:return SIMD3(1.08,1.07,1.15)
+        case .large:return SIMD3(1.18,1.12,1.31)
+        case .giant:return SIMD3(1.30,1.17,1.48)
+        }
     }
-    var neck:Float { [0.68,0.83,1,0.97,0.91,1][rawValue] }
-    var head:Float { [1.28,1.13,1,0.99,0.93,1][rawValue] }
-    var drop:Float { [-0.045,-0.024,0,0.010,-0.020,0][rawValue] }
+    var neck:Float { [0.57,0.72,1.11,1.14,1.03,1,0.91,1.13,1][rawValue] }
+    var head:Float { [1.28,1.13,1,0.99,0.94,1,1.055,0.96,1][rawValue] }
+    var drop:Float { [-0.045,-0.024,0,0.010,-0.020,0,-0.012,-0.012,0][rawValue] }
     var isRubber:Bool {self == .rubber}
     static func migrated(_ saved:Int?,legacy:Double)->Self {
         if let saved,let style=Self(rawValue:saved){return style}
         guard legacy.isFinite,legacy>0 else{return .adult}
-        return allCases.filter{!$0.isRubber}.min{abs(Double($0.factor)-legacy)<abs(Double($1.factor)-legacy)} ?? .adult
+        // Historical percent-based values must map as they did before.
+        return [.tiny,.young,.adult,.big,.giant].min{ abs(Double($0.factor)-legacy)<abs(Double($1.factor)-legacy) } ?? .adult
     }
+}
+
+/// Each dimension stores an independent ten-step integer (0...9).
+/// Values are clamped when evaluated, so old/malformed persisted data remains safe.
+struct GooseCustomBody:Codable, Equatable {
+    var size:Int=4
+    var age:Int=4
+    var plumpness:Int=4
+    var neck:Int=4
+    static let standard=Self()
+    private func fraction(_ value:Int)->Float {Float(min(9,max(0,value)))/9}
+    var clamped:Self {Self(size:min(9,max(0,size)),age:min(9,max(0,age)),plumpness:min(9,max(0,plumpness)),neck:min(9,max(0,neck)))}
+    var factor:CGFloat {CGFloat(0.40+fraction(size)*1.35)}
+    var tempo:CGFloat {CGFloat(1.22-fraction(size)*0.36)}
+    var torso:SIMD3<Float> {
+        let weight=fraction(plumpness),maturity=fraction(age)
+        return SIMD3(0.76+weight*0.52+maturity*0.07,0.86+weight*0.25,0.73+weight*0.75)
+    }
+    var neckScale:Float {0.45+fraction(neck)*0.88+fraction(age)*0.22}
+    var head:Float {1.30-fraction(age)*0.36}
+    var drop:Float {0.025-fraction(plumpness)*0.055}
+    var isSage:Bool {age>=9}
 }
 
 /// Original native 3D goose. The scene is deliberately small: a hand-shaped
 /// silhouette, a soft shadow, and independently articulated legs and neck.
 /// No image textures, third-party models, or desktop access are needed.
 enum RubberPattern:Int,CaseIterable {
-    case none,dots,stripes,hearts,waves,camo
-    var title:String {["Без узора","Горошек","Полоски","Сердечки","Волны","Камуфляж"][rawValue]}
-    var colorCount:Int {[0,1,1,1,2,3][rawValue]}
+    case none,dots,stripes,hearts,waves,camo,siamese,gradient,stars,speckles
+    var title:String {["Без узора","Горошек","Полоски","Сердечки","Волны","Камуфляж","Сиамский","Градиент","Звёздочки","Крапинки"][rawValue]}
+    var colorCount:Int {[0,1,1,1,2,3,1,2,1,2][rawValue]}
 }
 struct RubberAppearance {
     static let defaultCustom:UInt32=0xffd328
@@ -448,9 +516,115 @@ final class Goose3DView: NSView {
     private(set) var bodyStyle:GooseBodyStyle = .adult
     private(set) var selectedHat:GooseHat = .none
     private var hatNode:SCNNode?
+    private var hatRestPosition=SIMD3<Float>(repeating:0)
+    private var hatEffectOrigin=ProcessInfo.processInfo.systemUptime
+    private var hatEffects=[SCNNode]()
     func setHat(_ hat:GooseHat){
+        // Effects are children of the current hat, never part of its cached
+        // shared asset. Dropping the hat drops every glow and glint with it.
         selectedHat=hat;hatNode?.removeFromParentNode();hatNode=GooseHat.make(hat)
+        hatEffects.removeAll();hatEffectOrigin=ProcessInfo.processInfo.systemUptime
+        installHatEffects()
+        // The mallard costume has a complete sculpted bill of its own. Hide
+        // the original bill and nostrils even during honks so its moving jaw
+        // cannot poke through the helmet; the actual head/bill anchors remain.
+        let helmet=hat == .mallardHelmet
+        for node in headRig.childNodes where node.name == "Upper orange bill" || node.name == "Nostril" {node.isHidden=helmet}
+        mandible.isHidden=helmet
+        rubberRoot.childNode(withName:"Fixed rubber bill",recursively:false)?.isHidden=helmet
         attachHat();renderFrame()
+    }
+    var mallardBillMaskActive:Bool {
+        mandible.isHidden && headRig.childNode(withName:"Upper orange bill",recursively:false)?.isHidden==true && rubberRoot.childNode(withName:"Fixed rubber bill",recursively:false)?.isHidden==true
+    }
+    /// A soft translucent annulus follows the existing raised gold ring.
+    /// No lights, bloom post-processing, particle system or shadow map cost.
+    private static let haloGlowTexture:NSImage={
+        NSImage(size:CGSize(width:128,height:128),flipped:false){rect in
+            guard let ctx=NSGraphicsContext.current?.cgContext else{return false}
+            let amber=NSColor(srgbRed:1,green:0.81,blue:0.30,alpha:0.24)
+            let clear=amber.withAlphaComponent(0)
+            guard let gradient=CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),
+                    colors:[clear.cgColor,clear.cgColor,amber.withAlphaComponent(0.09).cgColor,amber.cgColor,amber.withAlphaComponent(0.12).cgColor,clear.cgColor,clear.cgColor] as CFArray,
+                    locations:[0,0.54,0.62,0.70,0.77,0.92,1]) else{return false}
+            let c=CGPoint(x:rect.midX,y:rect.midY)
+            ctx.drawRadialGradient(gradient,startCenter:c,startRadius:0,endCenter:c,endRadius:rect.width/2,options:[])
+            return true
+        }
+    }()
+    private static let crownGlintTexture:NSImage={
+        NSImage(size:CGSize(width:64,height:64),flipped:false){rect in
+            guard let ctx=NSGraphicsContext.current?.cgContext else{return false}
+            let center=CGPoint(x:rect.midX,y:rect.midY)
+            let light=NSColor(srgbRed:1,green:0.94,blue:0.64,alpha:0.8)
+            if let gradient=CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),colors:[light.withAlphaComponent(0.5).cgColor,light.withAlphaComponent(0).cgColor] as CFArray,locations:[0,1]){
+                ctx.drawRadialGradient(gradient,startCenter:center,startRadius:0,endCenter:center,endRadius:rect.width/2,options:[])
+            }
+            // Use tapered, rounded points rather than a large flat flare.
+            let path=CGMutablePath()
+            path.move(to:CGPoint(x:32,y:62))
+            path.addQuadCurve(to:CGPoint(x:62,y:32),control:CGPoint(x:34,y:34))
+            path.addQuadCurve(to:CGPoint(x:32,y:2),control:CGPoint(x:34,y:30))
+            path.addQuadCurve(to:CGPoint(x:2,y:32),control:CGPoint(x:30,y:30))
+            path.addQuadCurve(to:CGPoint(x:32,y:62),control:CGPoint(x:30,y:34))
+            path.closeSubpath()
+            ctx.addPath(path);ctx.setFillColor(light.cgColor);ctx.fillPath()
+            return true
+        }
+    }()
+    private func installHatEffects() {
+        guard let root=hatNode else{return}
+        func effect(_ image:NSImage,size:CGFloat)->SCNNode {
+            let g=SCNPlane(width:size,height:size),m=SCNMaterial()
+            m.lightingModel = .constant;m.diffuse.contents=image
+            m.blendMode = .alpha;m.isDoubleSided=true;m.writesToDepthBuffer=false
+            g.firstMaterial=m
+            let n=SCNNode(geometry:g);n.castsShadow=false;n.renderingOrder=10
+            root.addChildNode(n);hatEffects.append(n);return n
+        }
+        if selectedHat == .halo {
+            let glow=effect(Self.haloGlowTexture,size:0.50)
+            glow.name="Soft halo aura";glow.opacity=0.65
+            glow.simdPosition=SIMD3(0,0.21,0)
+            glow.simdOrientation=simd_quatf(angle:0.13,axis:SIMD3<Float>(0,0,1))*simd_quatf(angle:-.pi/2,axis:SIMD3<Float>(1,0,0))
+        } else if selectedHat == .crown {
+            for index in 0..<2 {
+                let glint=effect(Self.crownGlintTexture,size:0.065)
+                glint.name="Crown rim glint \(index+1)"
+                glint.constraints=[SCNBillboardConstraint()]
+                glint.opacity=0
+            }
+        }
+    }
+    private func applyHatEffects(at elapsed:Double) {
+        guard let hatNode,!hatEffects.isEmpty else{return}
+        let t=Float(max(0,elapsed).truncatingRemainder(dividingBy:120))
+        if selectedHat == .halo {
+            // Gentle hovering relative to the mounted head, independent of
+            // locomotion speed. At rest the movement is only a few pixels.
+            let delta=0.014*sin(t*Float.pi*2/5)
+            hatNode.simdPosition=hatRestPosition+SIMD3(0,delta*(bodyStyle.isRubber ? 1.45:1),0)
+            hatEffects.first?.opacity=CGFloat(0.62+0.09*sin(t*Float.pi*2/6))
+        } else if selectedHat == .crown {
+            hatNode.simdPosition=hatRestPosition
+            for (i,glint) in hatEffects.enumerated() {
+                let a=t*0.48+Float(i)*Float.pi
+                // Travel just along the scalloped gold crest; the deeper
+                // glints naturally occlude behind the opaque crown.
+                let peak=pow((1+cos(a*8))/2,3)
+                glint.simdPosition=SIMD3(0.194*cos(a),0.088+0.112*peak,0.194*sin(a))
+                let pulse=pow(max(0,sin(t*1.15+Float(i)*2.4)),5)
+                glint.opacity=CGFloat(0.18*pulse)
+                glint.simdScale=SIMD3(repeating:0.62+0.38*pulse)
+            }
+        }
+    }
+    /// Pure, deterministic inspection of the accessory animation for native
+    /// fixtures; no wall-clock waits or shared material mutations.
+    func hatEffectFixture(at time:Double)->(offset:Float,positions:[SIMD3<Float>],opacities:[CGFloat],castsShadow:Bool) {
+        applyHatEffects(at:time)
+        return ((hatNode?.simdPosition.y ?? hatRestPosition.y)-hatRestPosition.y,
+            hatEffects.map(\.simdPosition),hatEffects.map(\.opacity),hatEffects.contains{$0.castsShadow})
     }
     private func attachHat(){
         guard let hatNode else{return}
@@ -463,6 +637,8 @@ final class Goose3DView: NSView {
             // different juvenile/adult head proportions and the Mandarin crest.
             hatNode.simdPosition=SIMD3(0.015,selectedHat.mountHeight+(currentPlumage==6 ? 0.025:0),0);hatNode.simdScale=selectedHat.mountScale
         }
+        hatRestPosition=hatNode.simdPosition
+        applyHatEffects(at:ProcessInfo.processInfo.systemUptime-hatEffectOrigin)
     }
     var hasHat:Bool {hatNode != nil}
     var hatMountValid:Bool {
@@ -472,15 +648,30 @@ final class Goose3DView: NSView {
     var uprightVectorY:Float {yawRoot.simdOrientation.act(SIMD3<Float>(0,1,0)).y}
     static let rubberColors:[UInt32]=[0xffd328,0xf6f5f0,0x292b32,0xff842b,0xe8474f,0xf788b3,0xa58aeb,0x69b9f6,0x3563bd,0x6ce2cc,0x70bc69,0xc99870]
     static let rubberNames=["Жёлтый","Белый","Чёрный","Оранжевый","Красный","Розовый","Лавандовый","Голубой","Синий","Мятный","Зелёный","Карамельный"]
+    private(set) var customBody=GooseCustomBody.standard
+    var effectiveFactor:CGFloat {bodyStyle == .custom ? customBody.factor:bodyStyle.factor}
+    var effectiveTempo:CGFloat {bodyStyle == .custom ? customBody.tempo:bodyStyle.tempo}
+    private var effectiveTorso:SIMD3<Float> {bodyStyle == .custom ? customBody.torso:bodyStyle.torso}
+    private var effectiveNeck:Float {bodyStyle == .custom ? customBody.neckScale:bodyStyle.neck}
+    private var effectiveHead:Float {bodyStyle == .custom ? customBody.head:bodyStyle.head}
+    private var effectiveDrop:Float {bodyStyle == .custom ? customBody.drop:bodyStyle.drop}
+    private let sageBeard=SCNNode()
+    func setCustomBody(_ profile:GooseCustomBody){
+        customBody=profile.clamped
+        sageBeard.isHidden=bodyStyle != .custom || !customBody.isSage
+        if bodyStyle == .custom {syncPose()}
+    }
     private(set) var rubberColorIndex=0
     private(set) var rubberCustomColor=RubberAppearance.defaultCustom
     private(set) var rubberPattern:RubberPattern = .none
     private(set) var rubberPatternColors=RubberAppearance.defaultPattern
+    private(set) var rubberEffectivePatternColors:[UInt32]=[]
+    private var rubberUsesCustomPatternColors=false
     private var rubberBodyMaterial:SCNMaterial?,rubberWingMaterial:SCNMaterial?,rubberBillMaterial:SCNMaterial?
     func setRubberColor(_ index:Int){
-        setRubberAppearance(index:index,custom:rubberCustomColor,pattern:rubberPattern,patternColors:rubberPatternColors)
+        setRubberAppearance(index:index,custom:rubberCustomColor,pattern:rubberPattern,patternColors:rubberPatternColors,customPatternColors:rubberUsesCustomPatternColors)
     }
-    func setRubberAppearance(index:Int,custom:UInt32,pattern:RubberPattern,patternColors:[UInt32]){
+    func setRubberAppearance(index:Int,custom:UInt32,pattern:RubberPattern,patternColors:[UInt32],customPatternColors:Bool?=nil){
         rubberColorIndex=max(0,min(Self.rubberColors.count,index))
         rubberCustomColor=RubberAppearance.clampedHex(custom)
         rubberPattern=pattern
@@ -493,7 +684,9 @@ final class Goose3DView: NSView {
         }
         let wing:UInt32=rubberColorIndex==0 ? 0xf5c32a:shade(base,0.91)
         let bill:UInt32=rubberColorIndex==3 || rubberColorIndex==4 ? 0xffc335:0xf58b21
-        let patternPalette=customSelected ? Array(rubberPatternColors.prefix(pattern.colorCount)):RubberAppearance.presetPattern(base:base,pattern:pattern)
+        rubberUsesCustomPatternColors=(customPatternColors ?? false) || customSelected
+        let patternPalette=rubberUsesCustomPatternColors ? Array(rubberPatternColors.prefix(pattern.colorCount)):RubberAppearance.presetPattern(base:base,pattern:pattern)
+        rubberEffectivePatternColors=patternPalette
         if pattern != .none,let texture=Self.rubberPatternTexture(base:base,pattern:pattern,colors:patternPalette) {
             rubberBodyMaterial?.diffuse.contents=texture
             rubberBodyMaterial?.diffuse.wrapS = .clamp;rubberBodyMaterial?.diffuse.wrapT = .repeat
@@ -505,6 +698,20 @@ final class Goose3DView: NSView {
         rubberBodyMaterial?.specular.contents=Self.color(rubberColorIndex==0 ? 0xffef9a:0xf9f6ed)
         rubberBillMaterial?.diffuse.contents=Self.color(bill)
         renderFrame()
+    }
+    /// Preview-only rainbow custom-colour swatch. Seven colours run around
+    /// the shell; no changes are made to persisted custom/pattern values.
+    func setRubberRainbowPreview(){
+        let palette:[UInt32]=[0xe75555,0xffa43b,0xffdf4d,0x68c96a,0x66c6e6,0x557ccd,0xb087d6]
+        guard let ctx=CGContext(data:nil,width:384,height:384,bitsPerComponent:8,bytesPerRow:1536,
+             space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return}
+        let stops=(palette+[palette[0]]).map{Self.color($0).cgColor}
+        if let gradient=CGGradient(colorsSpace:CGColorSpace(name:CGColorSpace.sRGB),colors:stops as CFArray,locations:nil){
+            ctx.drawLinearGradient(gradient,start:CGPoint(x:0,y:0),end:CGPoint(x:384,y:384),options:[])
+            rubberBodyMaterial?.diffuse.contents=ctx.makeImage()
+            rubberWingMaterial?.diffuse.contents=Self.color(0x7acbcf)
+            renderFrame()
+        }
     }
     /// Generated locally from flat, clean vector motifs; no downloads or
     /// per-frame regeneration. Colors are the base plus exactly N accents.
@@ -567,6 +774,37 @@ final class Goose3DView: NSView {
                 }
                 path.closeSubpath();ctx.addPath(path);ctx.fillPath()
             }
+        case .siamese:
+            // Longitudinal UV: tip of tail and face are darker, middle
+            // remains the base. Soft edges span the entire longitude.
+            let stops=[color(0),Self.color(base).cgColor,Self.color(base).cgColor,color(0)]
+            if let gradient=CGGradient(colorsSpace:CGColorSpace(name:CGColorSpace.sRGB),colors:stops as CFArray,locations:[0,0.29,0.71,1]){
+                ctx.drawLinearGradient(gradient,start:CGPoint(x:0,y:0),end:CGPoint(x:1,y:0),options:[])
+            }
+        case .gradient:
+            let stops=[color(0),Self.color(base).cgColor,color(1)]
+            if let gradient=CGGradient(colorsSpace:CGColorSpace(name:CGColorSpace.sRGB),colors:stops as CFArray,locations:[0,0.5,1]){
+                ctx.drawLinearGradient(gradient,start:CGPoint(x:0,y:0),end:CGPoint(x:1,y:0),options:[])
+            }
+        case .stars:
+            for row in -1...5 {for col in -1...5 {
+                let x=Double(col)*0.23+Double(row&1)*0.115,y=Double(row)*0.20
+                let star=CGMutablePath()
+                for i in 0..<10 {
+                    let a=Double(i)*Double.pi/5+0.4,r=i%2==0 ? 0.055:0.022
+                    let pt=CGPoint(x:x+cos(a)*r,y:y+sin(a)*r)
+                    if i==0 {star.move(to:pt)} else {star.addLine(to:pt)}
+                }
+                star.closeSubpath();ctx.addPath(star);ctx.fillPath()
+            }}
+        case .speckles:
+            for i in 0..<100 {
+                let x=Double((i*79+11)%103)/103,y=Double((i*47+27)%107)/107
+                let r=0.008+Double(i%5)*0.003
+                ctx.setFillColor(color(i%2))
+                ctx.fillEllipse(in:CGRect(x:x-r,y:y-r,width:r*2,height:r*2))
+            }
+
         }
         return ctx.makeImage()
     }
@@ -574,6 +812,7 @@ final class Goose3DView: NSView {
     var hasFeet:Bool {!bodyStyle.isRubber}
     func setBodyStyle(_ style:GooseBodyStyle){
         bodyStyle=style;bodyRig.isHidden=style.isRubber;rubberRoot.isHidden = !style.isRubber
+        sageBeard.isHidden=style != .custom || !customBody.isSage
         for leg in legs {leg.thigh.isHidden=style.isRubber}
         // Reset the rigid duck's gait immediately and preserve normal skin.
         if style.isRubber {planted=[false,false];trackingHead=false}
@@ -663,7 +902,7 @@ final class Goose3DView: NSView {
         rendererView.antialiasingMode=[SCNAntialiasingMode.none,.multisampling2X,.multisampling4X][renderAntialias]
         let custom=stickerOutline>0 || renderResolution != 100
         if custom && metalSurface==nil {
-            if let surface=GooseMetalSurface(scene:world,camera:cameraNode,frame:bounds) {
+            if let surface=GooseMetalSurface(scene:world,camera:cameraNode,shadow:shadowNode,frame:bounds) {
                 surface.autoresizingMask=[.width,.height];surface.renderer.delegate=rendererView.delegate;addSubview(surface);metalSurface=surface
             }
         }
@@ -685,6 +924,41 @@ final class Goose3DView: NSView {
     private let note = SCNNode()
     private let cameraNode = SCNNode()
     private let shadowNode = SCNNode()
+    private var meshShadow:SCNGeometry?
+    private var circleShadow:SCNGeometry?
+    private(set) var shadowQuality=4
+    private(set) var shadowStrength:Double=1
+    private var shadowTuck:Float=0
+
+    /// 0: off, 1: inexpensive radial contact shadow, 2…4: live mesh
+    /// at increasing shadow-map resolution and filter sample counts.
+    func configureShadow(quality:Int,strength:Double) {
+        shadowQuality=max(0,min(4,quality))
+        shadowStrength=max(0,min(1,strength.isFinite ? strength:1))
+        shadowNode.geometry=shadowQuality==1 ? circleShadow:meshShadow
+        shadowNode.isHidden=shadowQuality==0 || shadowStrength<=0
+        if let light=shadowLight {
+            light.castsShadow=shadowQuality>=2 && shadowStrength>0
+            let maps=[128,128,128,256,512]
+            let side=maps[shadowQuality]
+            light.shadowMapSize=CGSize(width:side,height:side)
+            light.shadowSampleCount=[1,1,2,4,6][shadowQuality]
+        }
+        applyShadowPose(lift:max(0,shadowLift),tuck:shadowTuck)
+        renderFrame()
+    }
+    private func applyShadowPose(lift:CGFloat,tuck:Float) {
+        let envelope=CGFloat(1-0.85*tuck)*(1-lift*0.28)
+        let strength=CGFloat(shadowStrength)
+        shadowNode.opacity=envelope*(shadowQuality==1 ? strength:1)
+        shadowNode.simdScale=SIMD3(repeating:Float(1+lift*0.18))
+        shadowNode.simdPosition=SIMD3(0,-0.018-Float(lift)*0.06,0)
+        shadowLight?.shadowRadius=([2,2,2.0,4.0,6.0][shadowQuality] as CGFloat)+lift*2.5
+        shadowLight?.shadowColor=NSColor.black.withAlphaComponent((0.095-lift*0.025)*CGFloat(1-0.85*tuck)*strength)
+    }
+    var shadowFixture:(quality:Int,strength:Double,visible:Bool,castsMesh:Bool,mapSize:Int,samples:Int) {
+        (shadowQuality,shadowStrength,!shadowNode.isHidden,shadowLight?.castsShadow ?? false,Int(shadowLight?.shadowMapSize.width ?? 0),shadowLight?.shadowSampleCount ?? 0)
+    }
     private var planted: [Bool] = [true, true]
 
     private struct Leg {
@@ -1074,6 +1348,18 @@ final class Goose3DView: NSView {
                     SIMD2(0.018, 0.072), SIMD2(0.009, 0.051)],
             material: lowerOrange, subdivisions: 5))
         mandible.addChildNode(jaw)
+        let beardMaterial=Self.material("Sage beard ivory feather",0xf2ece1,roughness:0.86,specular:0.04)
+        sageBeard.name="Sage beard";sageBeard.isHidden=true;headRig.addChildNode(sageBeard)
+        for i in -2...2 {
+            let z=Float(i)*0.050, center=1-Float(abs(i))*0.12
+            let tuft=SCNNode(geometry:Self.smoothLoft(
+                [SIMD3(0.08,-0.10,z),SIMD3(0.115,-0.22,z*0.9),
+                 SIMD3(0.11,-0.29*center,z*0.78),SIMD3(0.065,-0.37*center,z*0.35)],
+                radii:[SIMD2(0.055,0.046),SIMD2(0.065,0.046),SIMD2(0.039,0.029),SIMD2(0.003,0.003)],
+                material:beardMaterial,subdivisions:5))
+            sageBeard.addChildNode(tuft)
+        }
+
         for side: Float in [-1, 1] {
             ellipsoid("Nostril", parent: headRig,
                       center: SIMD3(0.234, -0.024, side * 0.100),
@@ -1292,6 +1578,21 @@ final class Goose3DView: NSView {
         m.isDoubleSided=true
         m.writesToDepthBuffer=false
         g.firstMaterial=m
+        meshShadow=g
+        // One constant material on a plane: no shadow maps, extra lights or
+        // geometry projection needed for the lowest-cost visible mode.
+        let circle=SCNPlane(width:1.25,height:0.92)
+        let radial=NSImage(size:CGSize(width:128,height:128),flipped:false){rect in
+            guard let ctx=NSGraphicsContext.current?.cgContext,
+                  let gradient=CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),colors:[NSColor.black.withAlphaComponent(0.115).cgColor,NSColor.black.withAlphaComponent(0.075).cgColor,NSColor.clear.cgColor] as CFArray,locations:[0,0.48,1]) else{return false}
+            let center=CGPoint(x:rect.midX,y:rect.midY)
+            ctx.drawRadialGradient(gradient,startCenter:center,startRadius:0,endCenter:center,endRadius:rect.width/2,options:[])
+            return true
+        }
+        let material=SCNMaterial()
+        material.lightingModel = .constant;material.diffuse.contents=radial
+        material.blendMode = .alpha;material.isDoubleSided=true;material.writesToDepthBuffer=false
+        circle.firstMaterial=material;circleShadow=circle
         shadowNode.geometry=g
         shadowNode.name="Live mesh shadow catcher"
         shadowNode.simdPosition=SIMD3(0,-0.018,0)
@@ -1396,6 +1697,7 @@ final class Goose3DView: NSView {
         let sway = walk * 0.016 * sin(p)
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
+        if !hatEffects.isEmpty {applyHatEffects(at:ProcessInfo.processInfo.systemUptime-hatEffectOrigin)}
         let digging = Float(max(0,min(1,burrow)))
         let calling = Float(max(0,min(1,honk)))
         let tuck = Self.ease(digging)
@@ -1417,27 +1719,26 @@ final class Goose3DView: NSView {
         let backRotation=simd_quatf(angle:roll,axis:SIMD3<Float>(1,0,0))
         let wholeRotation=yawRotation*backRotation
         // Rotate the complete rig (legs included) around its torso, not the ground origin.
-        let pivot=SIMD3<Float>(0,bodyStyle.isRubber ? 0.52:0.72*bodyStyle.torso.y,0)
+        let pivot=SIMD3<Float>(0,bodyStyle.isRubber ? 0.52:0.72*effectiveTorso.y,0)
         let pivotCompensation=pivot-wholeRotation.act(pivot)
         yawRoot.simdPosition=SIMD3(0,-1.28*tuck+Float(liftBlend)*0.23+routine.height,0)+pivotCompensation
         yawRoot.simdScale=SIMD3(repeating:1)
         yawRoot.simdOrientation=wholeRotation
-        shadowNode.opacity=CGFloat(1-0.85*tuck)*(1-liftBlend*0.28)
-        shadowNode.simdScale=SIMD3(repeating:Float(1+liftBlend*0.18))
-        shadowNode.simdPosition=SIMD3(0,-0.018-Float(liftBlend)*0.06,0)
-        if abs(shadowLift-liftBlend)>0.025 || digging>0.001 {
-            shadowLift=liftBlend
-            shadowLight?.shadowRadius=6.0+liftBlend*2.5
-            shadowLight?.shadowColor=NSColor.black.withAlphaComponent((0.095-liftBlend*0.025)*CGFloat(1-0.85*tuck))
+        if abs(shadowLift-liftBlend)>0.025 || digging>0.001 || abs(shadowTuck-tuck)>0.001 {
+            shadowLift=liftBlend;shadowTuck=tuck;applyShadowPose(lift:liftBlend,tuck:tuck)
+        } else {
+            shadowNode.opacity=CGFloat(1-0.85*tuck)*(1-liftBlend*0.28)*(shadowQuality==1 ? CGFloat(shadowStrength):1)
+            shadowNode.simdScale=SIMD3(repeating:Float(1+liftBlend*0.18))
+            shadowNode.simdPosition=SIMD3(0,-0.018-Float(liftBlend)*0.06,0)
         }
         if bodyStyle.isRubber {
             // A floating toy gently pitches and rolls on water rather than
             // stepping or jumping. The head, eyes and bill remain rigid.
-            let swim=p*0.26
-            let buoyancy=(0.007+walk*0.019)*sin(swim)
+            let swim=p*0.85
+            let buoyancy=(0.016+walk*0.015)*sin(swim)
             rubberRoot.simdPosition=SIMD3(0,buoyancy+dance*0.035*motion.bob-rest*0.025,0)
             rubberRoot.simdEulerAngles=SIMD3((0.025+walk*0.055)*sin(swim*0.83)+dance*0.12*motion.sway,
-                                            0,walk*0.045*cos(swim)-0.022*walk+0.05*calling+Float(liftBlend)*0.12*Float(liftTilt)-0.21*dive+0.08*emerge)
+                                            0,(0.020+walk*0.025)*cos(swim)-0.022*walk+0.05*calling+Float(liftBlend)*0.12*Float(liftTilt)-0.21*dive+0.08*emerge)
             rubberRoot.simdScale=SIMD3(repeating:1)
             planted=[false,false]
             groundBackspin(roll)
@@ -1446,8 +1747,8 @@ final class Goose3DView: NSView {
         let bodyHeight:Float = bob*(1-tuck)-rest*0.31+rest*0.008*sin(p)+routine.bodyHeight-0.16*dive-0.08*tuck
         let dancingHeight:Float = dance*0.027*motion.bob
         let bodySway:Float = sway*(1-tuck)+dance*0.035*motion.sway
-        bodyRig.simdPosition = SIMD3(0, bodyHeight+dancingHeight+bodyStyle.drop, bodySway)
-        let torso=bodyStyle.torso
+        bodyRig.simdPosition = SIMD3(0, bodyHeight+dancingHeight+effectiveDrop, bodySway)
+        let torso=effectiveTorso
         bodyRig.simdScale = torso * SIMD3(1+0.035*calling,1-0.035*calling,1+0.025*calling)
         bodyRig.simdEulerAngles.z = walk * 0.035 * sin(p)+rest*0.015*sin(p)+talk*0.018*motion.nod+routine.lean-0.19*dive+0.08*emerge
         bodyRig.simdEulerAngles.x = walk * 0.037 * sin(p)+dance*0.065*motion.sway+routine.roll+0.045*scratch
@@ -1455,10 +1756,10 @@ final class Goose3DView: NSView {
         neckRig.simdEulerAngles.y=Float(neckTurn)*(1-rest) - rest*0.18
         neckRig.simdEulerAngles.x=Float(neckTurn)*0.16*(1-rest)-dance*0.045*motion.sway
         neckRig.simdEulerAngles.z = walk * -0.055 * sin(p + 0.5) - Float(carryBlend) * 0.10 - 0.12*tuck - 0.47*dive - 0.24*peck + 0.18*emerge + routine.neck + 1.52*backTuck + 0.07*calling + rest*1.25 + Float(gazePitch)*0.35*(1-rest)
-        let duckNeck:Float=(currentPlumage==6 ? 0.84:1)*bodyStyle.neck
+        let duckNeck:Float=(currentPlumage==6 ? 0.84:1)*effectiveNeck
         neckRig.simdScale = SIMD3(1,max(0.22,duckNeck+0.105*calling-0.10*tuck-rest*0.34+routine.neckReach-0.24*backTuck),1)
         headRig.simdPosition=SIMD3(0.30-rest*0.10-0.37*backTuck,0.80-rest*0.09-0.08*backTuck,rest*0.14-0.42*backTuck)
-        let head=bodyStyle.head
+        let head=effectiveHead
         headRig.simdScale=SIMD3(head/torso.x,head/(torso.y*duckNeck),head/torso.z)
         headRig.simdEulerAngles.y=Float(headTurn)*(1-rest)+Float(thinkBlend)*0.10*sin(p*2.1)+routine.headYaw+0.40*backTuck
         headRig.simdEulerAngles.x=Float(thinkBlend)*0.10*cos(p*1.7)-Float(liftBlend)*0.04-dance*0.060*motion.sway
@@ -1616,7 +1917,7 @@ final class Goose3DView: NSView {
     var shadowState:(CGFloat,Float,Float) {(shadowNode.opacity,shadowNode.simdScale.x,shadowNode.simdPosition.z - shadowNode.simdPosition.y)}
 
     func renderingFixture(outline:Int,antialias:Int,resolution:Int,backing:CGFloat=2,outlineColor:UInt32=0xffffff)->(NSImage,Int,Int,Int)? {
-        GooseMetalSurface(scene:world,camera:cameraNode,frame:bounds)?.fixture(outline:outline,antialias:antialias,resolution:resolution,backing:backing,outlineColor:outlineColor)
+        GooseMetalSurface(scene:world,camera:cameraNode,shadow:shadowNode,frame:bounds)?.fixture(outline:outline,antialias:antialias,resolution:resolution,backing:backing,outlineColor:outlineColor)
     }
     /// Offscreen scene-only snapshot. Does not take a screen capture or read
     /// any desktop content, and therefore needs no permissions.
@@ -1630,8 +1931,15 @@ final class Goose3DView: NSView {
         renderer.scene = world
         renderer.pointOfView = cameraNode
         let image=renderer.snapshot(atTime:0,with:size,antialiasingMode:[SCNAntialiasingMode.none,.multisampling2X,.multisampling4X][renderAntialias])
-        guard stickerOutline>0,let tiff=image.tiffRepresentation,let source=CIImage(data:tiff),
-              let cg=CIContext(mtlDevice:device).createCGImage(GooseSticker.composite(source,radius:CGFloat(stickerOutline)*size.height/max(1,bounds.height),color:stickerColor),from:source.extent) else{return image}
+        guard stickerOutline>0,let tiff=image.tiffRepresentation,let source=CIImage(data:tiff) else{return image}
+        var model:CIImage?
+        if !shadowNode.isHidden {
+            shadowNode.isHidden=true
+            let clean=renderer.snapshot(atTime:0,with:size,antialiasingMode:[SCNAntialiasingMode.none,.multisampling2X,.multisampling4X][renderAntialias])
+            shadowNode.isHidden=false
+            if let data=clean.tiffRepresentation {model=CIImage(data:data)}
+        }
+        guard let cg=CIContext(mtlDevice:device).createCGImage(GooseSticker.composite(source,model:model,radius:CGFloat(stickerOutline)*size.height/max(1,bounds.height),color:stickerColor),from:source.extent) else{return image}
         return NSImage(cgImage:cg,size:size)
     }
 }

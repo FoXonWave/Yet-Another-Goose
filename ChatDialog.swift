@@ -625,7 +625,7 @@ struct GooseConversation: Identifiable, Equatable, Codable {
     func finishReveal(){revealTask?.cancel();revealTask=nil;revealCount=nil}
     func continueChat() {
         guard !busy else{return}
-        if isSpeaking{finishReveal();return}
+        if isSpeaking{finishReveal()}
         composing=true;refreshAvailability();onLayoutChange?()
     }
 
@@ -749,6 +749,29 @@ private struct GooseChatView: View {
     private let sage=Color(red:0.40,green:0.51,blue:0.39)
     private let cream=Color(red:0.99,green:0.975,blue:0.94)
     private let green=Color(red:0.87,green:0.91,blue:0.84)
+    private var replyContent:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:8) {
+            if let bytes=model.latestReply?.imagePNG,let art=NSImage(data:bytes) {
+                Image(nsImage:art).resizable().scaledToFit()
+                    .frame(maxWidth:.infinity,maxHeight:230).clipShape(RoundedRectangle(cornerRadius:10))
+                HStack(spacing:10) {
+                    Button("Открыть"){GooseChatImage.open(bytes)}.buttonStyle(.borderless)
+                    Button("Сохранить"){GooseChatImage.save(bytes)}.buttonStyle(.borderless)
+                }.font(.system(size:11)).foregroundStyle(sage)
+            }
+            GooseRichChatText(text:model.displayedReply,fontSize:13,onProseTap:model.composing ? nil:{model.continueChat();focused=true})
+                .foregroundStyle(ink).frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.vertical,3)
+            if model.showProviderSettings {
+                HStack(spacing:10) {
+                    Button("Настройки модели"){model.openProviderSettings()}.buttonStyle(.borderless)
+                    if model.showChatGPTUsage {Button("Открыть ChatGPT"){model.openChatGPTUsage()}.buttonStyle(.borderless)}
+                }.font(.system(size:11)).foregroundStyle(sage)
+            }
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }.frame(maxHeight:.infinity)
+    }
     var body:some View {
         VStack(spacing:0) {
             if model.tailAbove {GooseBubbleTail().fill(cream)
@@ -767,6 +790,7 @@ private struct GooseChatView: View {
                         .buttonStyle(.plain).foregroundStyle(sage).help("Закрыть")
                 }
                 if model.composing {
+                    if model.latestReply != nil {replyContent}
                     HStack(spacing:7) {
                         TextField("Напиши гусю…",text:$model.draft,axis:.vertical)
                             .font(.system(size:13)).lineLimit(1...3).textFieldStyle(.plain)
@@ -829,27 +853,7 @@ private struct GooseChatView: View {
                         Spacer()
                     }.padding(8)
                 } else {
-                    ScrollView {
-                        VStack(alignment:.leading,spacing:8) {
-                        if let bytes=model.latestReply?.imagePNG,let art=NSImage(data:bytes) {
-                            Image(nsImage:art).resizable().scaledToFit()
-                                .frame(maxWidth:.infinity,maxHeight:230).clipShape(RoundedRectangle(cornerRadius:10))
-                            HStack(spacing:10) {
-                                Button("Открыть"){GooseChatImage.open(bytes)}.buttonStyle(.borderless)
-                                Button("Сохранить"){GooseChatImage.save(bytes)}.buttonStyle(.borderless)
-                            }.font(.system(size:11)).foregroundStyle(sage)
-                        }
-                        GooseRichChatText(text:model.displayedReply,fontSize:13,onProseTap:{model.continueChat();focused=true})
-                            .foregroundStyle(ink).frame(maxWidth:.infinity,alignment:.leading)
-                            .padding(.vertical,3)
-                        if model.showProviderSettings {
-                            HStack(spacing:10) {
-                                Button("Настройки модели"){model.openProviderSettings()}.buttonStyle(.borderless)
-                                if model.showChatGPTUsage {Button("Открыть ChatGPT"){model.openChatGPTUsage()}.buttonStyle(.borderless)}
-                            }.font(.system(size:11)).foregroundStyle(sage)
-                        }
-                        }.frame(maxWidth:.infinity,alignment:.leading)
-                    }.frame(maxHeight:.infinity)
+                    replyContent
                     Button {model.continueChat();focused=true} label:{
                         HStack(spacing:5) {Image(systemName:"bubble.left");Text("Продолжить беседу");Spacer();Image(systemName:"arrow.turn.down.right")}
                             .font(.system(size:11,weight:.medium)).foregroundStyle(sage).padding(.vertical,4)
@@ -898,14 +902,17 @@ private final class GooseChatPanel:NSPanel {
         // changing the actual compact card/canvas dimensions.
         let extra=GooseChatBubbleLayout.addedTailRoom
         guard let model else{return 154+extra}
-        if model.composing{return 146+extra}
+        if model.composing && model.latestReply == nil{return 146+extra}
         if model.isDrawing{return 270+extra}
         if model.busy{return 120+extra}
-        if model.latestReply?.imagePNG != nil{return 390+extra}
+        // Open the editor below the reply, preserving a scrollable area for
+        // longer answers and images rather than replacing the reply with input.
+        let inputRoom:CGFloat=model.composing ? 84:0
+        if model.latestReply?.imagePNG != nil{return 390+extra+inputRoom}
         let answer=model.latestReply?.text ?? ""
         let paragraph=NSMutableParagraphStyle();paragraph.lineSpacing=3
         let measured=(answer as NSString).boundingRect(with:CGSize(width:300,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:NSFont.systemFont(ofSize:13),.paragraphStyle:paragraph])
-        return min(340,max(148,ceil(measured.height)+116))+extra
+        return min(340,max(148,ceil(measured.height)+116))+extra+inputRoom
     }
     func updateAnchor() {
         guard let window,let app,model?.imageSheetPresented != true else{return}
@@ -976,17 +983,22 @@ private final class GooseChatPanel:NSPanel {
         model?.onLayoutChange=nil;model?.clear();model=nil;window=nil
         app?.chatInProgress=false;app=nil
     }
-    static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false,drawing:Bool=false,tailAbove:Bool=false,tailOffset:CGFloat=0)->Bool {
+    static func fixturePreview(app:GooseApp,to url:URL,reply:Bool=false,drawing:Bool=false,tailAbove:Bool=false,tailOffset:CGFloat=0,continuing:Bool=false)->Bool {
         let dir=URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("goose-bubble-preview-"+UUID().uuidString,isDirectory:true)
         defer {try? FileManager.default.removeItem(at:dir)}
         let model=GooseChatModel(app:app,archive:GooseConversationStore(url:dir.appendingPathComponent("fixture.json")),fixtureLocal:true)
         if reply {
             model.messages=[.init(text:"Га-га! Вот небольшой совет: удели минуту отдыху и возвращайся к одному конкретному делу.",human:false,notice:false)]
             model.composing=false
+            if continuing {
+                let previous=model.displayedReply
+                model.continueChat()
+                guard model.composing && model.displayedReply==previous else{return false}
+            }
         }
         if drawing {model.fixtureCanvas()}
         model.tailAbove=tailAbove;model.tailOffset=tailOffset
-        let size=NSSize(width:GooseChatBubbleLayout.width,height:(drawing ? 270:(reply ? 196:146))+GooseChatBubbleLayout.addedTailRoom)
+        let size=NSSize(width:GooseChatBubbleLayout.width,height:(drawing ? 270:(reply ? (continuing ? 280:196):146))+GooseChatBubbleLayout.addedTailRoom)
         let view=NSHostingView(rootView:GooseChatView(model:model,onClose:{}).frame(width:size.width,height:size.height))
         view.frame=NSRect(origin:.zero,size:size)
         view.appearance=NSAppearance(named:.aqua)
@@ -1019,7 +1031,7 @@ private final class GooseChatPanel:NSPanel {
     }
 }
 @MainActor extension GooseApp {
-    @objc func openGooseChat(){GooseChatController.shared.open(for:self)}
+    @objc func openGooseChat(){guard featureEnabled(.conversations) else{return};GooseChatController.shared.open(for:self)}
     func closeGooseChat(){GooseChatController.shared.close()}
     func updateGooseChatAnchor(){GooseChatController.shared.updateAnchor()}
     var gooseChatIsVisible:Bool{GooseChatController.shared.isVisible}
